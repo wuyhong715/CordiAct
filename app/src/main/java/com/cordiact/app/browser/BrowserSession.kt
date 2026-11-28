@@ -38,8 +38,8 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class BrowserSession(
     private val context: Context,
-    val id: String,
-) {
+    override val id: String,
+) : BrowserPage {
     private val main = Handler(Looper.getMainLooper())
     private val ready = CountDownLatch(1)
 
@@ -49,15 +49,15 @@ class BrowserSession(
     private var viewportHeight = DEFAULT_HEIGHT
 
     @Volatile
-    var currentUrl: String = ""
+    override var currentUrl: String = ""
         private set
 
     @Volatile
-    var pageTitle: String? = null
+    override var pageTitle: String? = null
         private set
 
     @Volatile
-    var lastError: String? = null
+    override var lastError: String? = null
         private set
 
     fun start(initialUrl: String?, width: Int = DEFAULT_WIDTH, height: Int = DEFAULT_HEIGHT) {
@@ -142,10 +142,10 @@ class BrowserSession(
         return onMain { view.loadUrl(url) } != null
     }
 
-    fun awaitLoaded(timeoutMs: Long): Boolean = ready.await(timeoutMs, TimeUnit.MILLISECONDS)
+    override fun awaitLoaded(timeoutMs: Long): Boolean = ready.await(timeoutMs, TimeUnit.MILLISECONDS)
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun evaluate(script: String, timeoutMs: Long = DEFAULT_SCRIPT_TIMEOUT_MS): String? {
+    override fun evaluate(script: String, timeoutMs: Long): String? {
         val view = webView ?: return null
         val result = AtomicReference<String?>()
         val latch = CountDownLatch(1)
@@ -163,7 +163,7 @@ class BrowserSession(
         return if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) result.get() else null
     }
 
-    fun capture(): Bitmap? {
+    override fun capture(): Bitmap? {
         val view = webView ?: return null
         val result = AtomicReference<Bitmap?>()
         val latch = CountDownLatch(1)

@@ -10,6 +10,7 @@ import com.cordiact.core.plugin.AuthoredPluginForeground
 import com.cordiact.core.plugin.PluginState
 import com.cordiact.core.plugin.ContextPlugin
 import com.cordiact.core.plugin.ExtensionPackageSource
+import com.cordiact.core.plugin.PackageAgentContributions
 import com.cordiact.core.plugin.PackageScriptSession
 import com.cordiact.core.plugin.PackageTurnPolicies
 import com.cordiact.core.plugin.PluginContext
@@ -106,6 +107,47 @@ class ToolTurnLifecycleTest {
         submit(spec)
         assertEquals(1, generated)
         assertEquals(listOf("private prompt", "answer"), sessions.stored.map { it.content })
+    }
+
+    @Test fun `retiring a text only session preset cancels the provider and rejects late events`() {
+        val manifest = ExtensionPackageSource.compile("""
+            {"schemaVersion":17,"id":"session-review","version":"1.0.0","title":"Review","description":"Review turns",
+            "host":{"api":1,"minVersion":"0.1.0"},"capabilities":["agent.session-preset.publish"],"tools":[],"commands":[],
+            "agent":{"presets":[{"name":"review","title":"Review","instructions":"Review facts.","tools":[]}]}}
+        """.trimIndent().encodeToByteArray())
+        val kernel = PluginKernel()
+        val owner = PluginInstanceId("pkg.session-review", "ws")
+        val contributions = PackageAgentContributions()
+        kernel.register(owner, object : ContextPlugin {
+            override fun start(context: PluginContext) {
+                contributions.register(context, manifest, admitted = { true }, publicationId = "publication")
+            }
+        })
+        kernel.enable(owner)
+        val preset = contributions.sessionPresets("ws").single()
+        val sessions = Sessions()
+        val events = mutableListOf<ModelEvent>()
+        var cancelled = false
+        lateinit var providerEvent: (ModelEvent) -> Unit
+        val service = ConversationTurnService(sessions, object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                providerEvent = onEvent
+                assertTrue(request.tools.isEmpty())
+                return ModelCall { cancelled = true }
+            }
+        })
+        service.submitWithTools("s", ModelId("p", "m"), "review this", emptyList(), loop(),
+            ToolDispatcher { _, _ -> error("No tools") }, ToolInvocationContext("ws", sessionId = "s"),
+            sessionPreset = preset, onEvent = events::add)
+        assertTrue(service.isTurnActive("s"))
+        kernel.disable(owner)
+        providerEvent(ModelEvent.Delta("late"))
+        providerEvent(ModelEvent.Completed())
+        assertTrue(cancelled)
+        assertFalse(service.isTurnActive("s"))
+        assertEquals("session_preset_withdrawn", events.filterIsInstance<ModelEvent.Failed>().single().code)
+        assertEquals(listOf(MessageRole.USER), sessions.stored.map { it.role })
     }
 
     @Test fun `completed is emitted once after tools and persistence with summed usage`() {

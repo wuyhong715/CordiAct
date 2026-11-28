@@ -23,23 +23,51 @@ export function packExtension(manifestPath) {
   }
   if (client !== undefined) {
     requireKeys(client, ['settingsPage', 'sessionActions', 'workbenchPanel', 'conversation', 'components'], 'client');
-    if (client.settingsPage?.controls !== undefined) throw new Error('Controls are only available in workbench panels.');
+    if (client.settingsPage !== undefined) validateSettingsPage(client.settingsPage);
+    if (client.workbenchPanel !== undefined) validateSettingsPage(client.workbenchPanel, true);
     if (!client.settingsPage && !client.sessionActions?.length && !client.workbenchPanel && client.conversation === undefined && client.components === undefined) {
       throw new Error('The client section must declare a contribution.');
     }
   }
 
+  const fields = client?.settingsPage?.fields;
   const names = new Set();
   const compiled = tools.map(tool => {
-    requireKeys(tool, ['name', 'description', 'entry'], 'tool');
-    if (!matches(tool.name, SLUG) || names.has(tool.name)) throw new Error('Invalid or duplicate tool name.');
+    const kind = tool?.kind ?? 'text_script';
+    const base = ['name', 'description', 'kind'];
+    if (!matches(tool?.name, SLUG) || names.has(tool.name)) throw new Error('Invalid or duplicate tool name.');
     names.add(tool.name);
     requireText(tool.description, 480, 'tool description');
-    return { name: tool.name, description: tool.description, kind: 'text_script', source: compileEntry(root, tool.entry, 'return exports.default;') };
+    const identity = { name: tool.name, description: tool.description, kind };
+    if (kind === 'static_text') {
+      requireKeys(tool, [...base, 'text'], 'static tool');
+      requireText(tool.text, 4096, 'tool text', true);
+      return { ...identity, text: tool.text };
+    }
+    if (kind === 'text_transform') {
+      requireKeys(tool, [...base, 'operation'], 'transform tool');
+      if (!['trim', 'uppercase', 'lowercase'].includes(tool.operation)) throw new Error('Unknown text transform operation.');
+      return { ...identity, operation: tool.operation };
+    }
+    if (kind !== 'text_script') throw new Error('Unknown package tool kind.');
+    requireKeys(tool, [...base, 'entry', 'useSettings'], 'script tool');
+    if (tool.useSettings !== undefined && tool.useSettings !== true) throw new Error('useSettings must be true when present.');
+    if (tool.useSettings && !fields?.length) throw new Error('A configured script requires settings fields.');
+    const bridge = tool.useSettings
+      ? 'return (input) => { const { text, settings } = JSON.parse(input); return exports.default(text, Object.freeze(settings)); };'
+      : 'return exports.default;';
+    return { ...identity, source: compileEntry(root, tool.entry, bridge), useSettings: tool.useSettings };
   });
   const capabilities = [];
-  if (compiled.length) capabilities.push('tool.publish', 'tool.script.execute');
+  const hasScript = compiled.some(tool => tool.kind === 'text_script');
+  if (compiled.length) capabilities.push('tool.publish');
+  if (hasScript) capabilities.push('tool.script.execute');
   if (commands.length) capabilities.push('command.publish');
+  if (client?.sessionActions !== undefined && (!Array.isArray(client.sessionActions) || !client.sessionActions.length)) {
+    throw new Error('Declare at least one session action.');
+  }
+  validateCommands(commands, client?.sessionActions);
+  if (fields?.length) capabilities.push('ui.settings-fields.publish');
   if (client?.settingsPage) capabilities.push('ui.settings.publish');
   if (client?.sessionActions?.length) capabilities.push('ui.session-action.publish');
   if (client?.workbenchPanel) capabilities.push('ui.workbench-panel.publish');
@@ -58,9 +86,10 @@ export function packExtension(manifestPath) {
   }
   let agentEntries;
   if (agent !== undefined) {
-    requireKeys(agent, ['skills', 'context', 'beforeTool', 'subagents', 'beforeTurn'], 'agent');
+    requireKeys(agent, ['skills', 'context', 'beforeTool', 'subagents', 'beforeTurn', 'presets'], 'agent');
     const beforeTool = agent.beforeTool === undefined ? undefined : compileToolPolicies(root, agent.beforeTool);
-    const subagents = agent.subagents === undefined ? undefined : validateSubagents(agent.subagents);
+    const subagents = agent.subagents === undefined ? undefined : validatePresets(agent.subagents, 'subagent');
+    const presets = agent.presets === undefined ? undefined : validatePresets(agent.presets, 'session');
     const beforeTurn = agent.beforeTurn === undefined ? undefined : compileTurnPolicy(root, agent.beforeTurn);
     if (agent.context !== undefined) {
       requireText(agent.context, 1024, 'Agent context', true);
@@ -72,11 +101,12 @@ export function packExtension(manifestPath) {
     }
     if (beforeTool) capabilities.push('agent.tool-policy.publish');
     if (beforeTurn) capabilities.push('agent.turn-policy.publish');
+    if (presets) capabilities.push('agent.session-preset.publish');
     if (subagents) capabilities.push('agent.subagent-preset.publish');
-    if (agent.context === undefined && agent.skills === undefined && beforeTool === undefined && subagents === undefined && beforeTurn === undefined) {
+    if (agent.context === undefined && agent.skills === undefined && beforeTool === undefined && subagents === undefined && beforeTurn === undefined && presets === undefined) {
       throw new Error('The agent section must declare a contribution.');
     }
-    agentEntries = { context: agent.context, skills: agent.skills, beforeTool, subagents, beforeTurn };
+    agentEntries = { context: agent.context, skills: agent.skills, beforeTool, subagents, beforeTurn, presets };
   }
   const providerEntries = providers === undefined ? undefined : compileProviders(root, providers);
   const workflowEntries = workflows === undefined ? undefined : compileWorkflows(root, workflows);
@@ -84,13 +114,67 @@ export function packExtension(manifestPath) {
   if (providerEntries?.search) capabilities.push('provider.search.publish');
   if (providerEntries?.model) capabilities.push('provider.model.publish');
   const output = JSON.stringify({
-    schemaVersion: client?.components ? 14 : panelControls ? 13 : agentEntries?.beforeTurn ? 12 : client?.conversation ? 11 : agentEntries?.subagents ? 10 : workflowEntries ? 9 : agentEntries?.beforeTool ? 8 :
-      providerEntries?.model ? 7 : providerEntries?.search ? 6 : agentEntries ? 5 : compiled.length ? 4 : client?.workbenchPanel ? 3 : client ? 2 : 1,
+    schemaVersion: agentEntries?.presets ? 17 : client?.components?.some(component => ['workspace.sidebar', 'session.inspector'].includes(component.slot)) ? 16 :
+      fields ? 15 : client?.components ? 14 : panelControls ? 13 : agentEntries?.beforeTurn ? 12 : client?.conversation ? 11 : agentEntries?.subagents ? 10 : workflowEntries ? 9 : agentEntries?.beforeTool ? 8 :
+      providerEntries?.model ? 7 : providerEntries?.search ? 6 : agentEntries ? 5 : hasScript ? 4 : client?.workbenchPanel ? 3 : client ? 2 : 1,
     id, version, title, description,
     host: { api: 1, minVersion: '0.1.0' }, capabilities, tools: compiled, commands, client, agent: agentEntries, providers: providerEntries, workflows: workflowEntries,
   }, null, 2) + '\n';
   if (Buffer.byteLength(output) > MAX_PACKAGE_BYTES) throw new Error('Extension exceeds the 32 KiB package limit.');
   return output;
+}
+
+function validateSettingsPage(page, panel = false) {
+  requireKeys(page, ['title', 'description', 'rows', panel ? 'controls' : 'fields'], 'settings page');
+  requireText(page.title, 120, 'page title');
+  requireText(page.description, 480, 'page description');
+  if (page.rows !== undefined) {
+    if (!Array.isArray(page.rows) || page.rows.length > 4) throw new Error('Declare at most four settings rows.');
+    for (const row of page.rows) {
+      requireKeys(row, ['label', 'value'], 'settings row');
+      requireText(row.label, 120, 'row label');
+      requireText(row.value, 480, 'row value');
+    }
+  }
+  if (page.fields === undefined) return;
+  if (!Array.isArray(page.fields) || page.fields.length < 1 || page.fields.length > 4) {
+    throw new Error('Declare one to four settings fields.');
+  }
+  const ids = new Set();
+  for (const field of page.fields) {
+    requireKeys(field, ['id', 'label', 'type', 'default', 'options'], 'settings field');
+    if (!matches(field.id, SLUG) || ids.has(field.id)) throw new Error('Invalid or duplicate settings field ID.');
+    ids.add(field.id);
+    requireText(field.label, 120, 'field label');
+    if (field.type === 'boolean' && typeof field.default === 'boolean' && field.options === undefined) continue;
+    if (field.type !== 'enum' || !Array.isArray(field.options) || field.options.length < 2 || field.options.length > 8 ||
+        new Set(field.options).size !== field.options.length || !field.options.every(option => matches(option, SLUG)) ||
+        !field.options.includes(field.default)) throw new Error('Invalid settings field type, options or default.');
+  }
+}
+
+function validateCommands(commands, actions = []) {
+  const names = new Set();
+  for (const command of commands) {
+    requireKeys(command, ['name', 'aliases', 'description', 'text'], 'command');
+    if (!Array.isArray(command.aliases) || command.aliases.length > 4) throw new Error('Declare at most four command aliases.');
+    for (const name of [command.name, ...command.aliases]) {
+      if (!matches(name, SLUG) || names.has(name)) throw new Error('Invalid or duplicate command name or alias.');
+      names.add(name);
+    }
+    requireText(command.description, 480, 'command description');
+    requireText(command.text, 4096, 'command text', true);
+  }
+  if (!Array.isArray(actions) || actions.length > 2) throw new Error('Declare at most two session actions.');
+  const ids = new Set();
+  for (const action of actions) {
+    requireKeys(action, ['id', 'label', 'command'], 'session action');
+    if (!matches(action.id, SLUG) || ids.has(action.id) || !commands.some(command => command.name === action.command)) {
+      throw new Error('Session action must name a primary command from this package and have a unique ID.');
+    }
+    ids.add(action.id);
+    requireText(action.label, 120, 'session action label');
+  }
 }
 
 function validateComponents(components, actions) {
@@ -101,7 +185,7 @@ function validateComponents(components, actions) {
   for (const component of components) {
     requireKeys(component, ['id', 'slot', 'label', 'nodes'], 'slot component');
     if (!matches(component.id, SLUG) || ids.has(component.id)) throw new Error('Invalid or duplicate component ID.');
-    if (!['session.toolbar', 'composer.accessories'].includes(component.slot) || slots.has(component.slot)) {
+    if (!['session.toolbar', 'composer.accessories', 'workspace.sidebar', 'session.inspector'].includes(component.slot) || slots.has(component.slot)) {
       throw new Error('Unknown or duplicate client component slot.');
     }
     ids.add(component.id);
@@ -117,7 +201,7 @@ function validateComponents(components, actions) {
         if (keys.length === 1 && keys.includes('text')) {
           requireText(node.text, 480, 'component text', true);
         } else if (keys.length === 1 && keys.includes('action')) {
-          if (!matches(node.action, SLUG) || !actions.some(action => action?.id === node.action)) {
+          if (component.slot === 'workspace.sidebar' || !matches(node.action, SLUG) || !actions.some(action => action?.id === node.action)) {
             throw new Error('Component must name a session action from this package.');
           }
         } else if (keys.length === 2 && keys.includes('label') && keys.includes('children')) {
@@ -174,12 +258,12 @@ function validateViews(views, selector, allowed) {
   }
 }
 
-function validateSubagents(presets) {
-  if (!Array.isArray(presets) || presets.length < 1 || presets.length > 4) throw new Error('Declare one to four subagent presets.');
+function validatePresets(presets, label) {
+  if (!Array.isArray(presets) || presets.length < 1 || presets.length > 4) throw new Error(`Declare one to four ${label} presets.`);
   const names = new Set();
   for (const preset of presets) {
-    requireKeys(preset, ['name', 'title', 'instructions', 'tools'], 'subagent preset');
-    if (!matches(preset.name, SLUG) || names.has(preset.name)) throw new Error('Invalid or duplicate subagent preset name.');
+    requireKeys(preset, ['name', 'title', 'instructions', 'tools'], `${label} preset`);
+    if (!matches(preset.name, SLUG) || names.has(preset.name)) throw new Error(`Invalid or duplicate ${label} preset name.`);
     names.add(preset.name);
     requireText(preset.title, 120, 'subagent title');
     requireText(preset.instructions, 4096, 'subagent instructions', true);

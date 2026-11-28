@@ -131,6 +131,20 @@ v9 要求 `workflow.publish` 和 `workflows` 中的一到四个工作流。每�
 
 `client.components` 可为 `session.toolbar` 和 `composer.accessories` 各贡献一个菜单。使用 `text` 显示说明，使用 `label` 和 `children` 构建可展开组，或用 `action` 引用同包会话动作。每个菜单最多十二个节点、三层。工作区每个插槽最多同时接收两个扩展包组件。宿主按当前会话渲染，切换会话或停用时撤回旧菜单。命令按钮填入空草稿并返回会话，由用户确认是否发送。打包入口见 [SDK 示例](../../plugin-sdk/examples/session-components.json)。
 
+### 清单 v15 插件设置
+
+在 `client.settingsPage.fields` 声明一到四项设置并请求 `ui.settings-fields.publish`。每项有 `id`、`label`、`type` 和 `default`。布尔字段使用 `boolean` 和 JSON 布尔值。枚举字段使用 `enum` 和二到八个不同的 slug 作为 `options`，默认值必须在其中。宿主按工作区、来源、包 ID 和摘要保存这些值。
+
+声明 `useSettings: true` 的文本脚本每次调用得到本包的设置快照。打包器把 UTF-8 JSON 输入转换成 `(text, settings)`，布尔值保持布尔类型，枚举值为字符串。JSON 输入连同封装和设置的总限额为 4 KiB。旧脚本继续接收单个字符串。
+
+### 清单 v16 工作区侧栏与会话检查器
+
+`client.components` 增加 `workspace.sidebar` 和 `session.inspector`，继续使用 `ui.components.publish` 和每包最多两个组件的上限。工作区侧栏可贡献文本及分组。会话检查器也可引用同包草稿动作。宿主复用现有会话和注册身份检查后交给草稿控制器。
+
+### 清单 v17 前台会话预设
+
+在 `agent.presets` 声明一到四个预设并请求 `agent.session-preset.publish`。每项包含 `name`、`title`、`instructions` 和最多 16 个精确工具 ID。空列表运行纯文本会话。选择由用户在当前会话显式保存，绑定版本、摘要与有效发布。工具按当时宿主授权过滤。撤回时结束依赖旧发布的回合，用户可重选或恢复默认，原会话仍可读取。后台和委托回合使用各自的配置。
+
 ## 安装、升级、回滚、迁移
 
 [ExtensionPackageInstaller](../../core/src/main/kotlin/com/cordiact/core/plugin/ExtensionPackageInstaller.kt) 只记录已验证的清单，不激活贡献：

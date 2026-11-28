@@ -38,6 +38,8 @@ enum class ExtensionPackageCapability(val wireName: String) {
     AGENT_TURN_POLICY_PUBLISH("agent.turn-policy.publish"),
     UI_WORKBENCH_CONTROLS_PUBLISH("ui.workbench-controls.publish"),
     UI_COMPONENTS_PUBLISH("ui.components.publish"),
+    UI_SETTINGS_FIELDS_PUBLISH("ui.settings-fields.publish"),
+    AGENT_SESSION_PRESET_PUBLISH("agent.session-preset.publish"),
 }
 
 /** One host-executed tool. [operation] is null for a fixed-text tool. */
@@ -47,10 +49,12 @@ data class ExtensionPackageTool(
     val text: String,
     val operation: AuthoredTextOperation? = null,
     val script: String? = null,
+    val useSettings: Boolean = false,
 ) {
     init {
         require(operation == null || text.isEmpty())
         require(script == null || (operation == null && text.isEmpty()))
+        require(!useSettings || script != null)
     }
 }
 
@@ -73,6 +77,7 @@ data class ExtensionPackageClient(
 
 enum class ExtensionPackageComponentSlot(val wireName: String) {
     SESSION_TOOLBAR("session.toolbar"), COMPOSER_ACCESSORIES("composer.accessories"),
+    WORKSPACE_SIDEBAR("workspace.sidebar"), SESSION_INSPECTOR("session.inspector"),
 }
 
 data class ExtensionPackageComponent(
@@ -99,7 +104,27 @@ data class ExtensionPackageSettingsPage(
     val description: String,
     val rows: List<ExtensionPackageSettingsRow> = emptyList(),
     val controls: List<ExtensionPackagePanelControl> = emptyList(),
+    val fields: List<ExtensionPackageSetting> = emptyList(),
 )
+
+sealed interface ExtensionPackageSetting {
+    val id: String
+    val label: String
+    val default: String
+
+    data class Toggle(override val id: String, override val label: String, val initial: Boolean) : ExtensionPackageSetting {
+        override val default: String get() = initial.toString()
+    }
+
+    data class Choice(
+        override val id: String, override val label: String, override val default: String, val options: Set<String>,
+    ) : ExtensionPackageSetting
+
+    fun accepts(value: String): Boolean = when (this) {
+        is Toggle -> value == "true" || value == "false"
+        is Choice -> value in options
+    }
+}
 
 data class ExtensionPackageSettingsRow(val label: String, val value: String)
 
@@ -120,6 +145,7 @@ data class ExtensionPackageAgent(
     val beforeTool: List<ExtensionPackageToolPolicy> = emptyList(),
     val subagents: List<ExtensionPackageSubagent> = emptyList(),
     val beforeTurn: ExtensionPackageTurnPolicy? = null,
+    val presets: List<ExtensionPackageSubagent> = emptyList(),
 )
 
 data class ExtensionPackageSubagent(val name: String, val title: String, val instructions: String, val tools: Set<String>)
@@ -340,12 +366,35 @@ object ExtensionPackageSource {
             "Workbench controls require schema version 13 or later"
         }
         val hasComponents = !client?.components.isNullOrEmpty()
-        require(hasComponents == (compiledSchema == 14)) { "Slot components require schema version 14" }
+        require((!hasComponents || compiledSchema >= 14) && (compiledSchema != 14 || hasComponents)) {
+            "Slot components require schema version 14 or later"
+        }
+        val hasSettingsFields = !client?.settingsPage?.fields.isNullOrEmpty()
+        require((!hasSettingsFields || compiledSchema >= 15) && (compiledSchema != 15 || hasSettingsFields)) {
+            "Settings fields require schema version 15 or later"
+        }
+        val hasNewSlots = client?.components.orEmpty().any {
+            it.slot == ExtensionPackageComponentSlot.WORKSPACE_SIDEBAR || it.slot == ExtensionPackageComponentSlot.SESSION_INSPECTOR
+        }
+        require((!hasNewSlots || compiledSchema >= 16) && (compiledSchema != 16 || hasNewSlots)) {
+            "Workspace and inspector slots require schema version 16 or later"
+        }
+        val hasPresets = !agent?.presets.isNullOrEmpty()
+        require((!hasPresets || compiledSchema >= 17) && (compiledSchema != 17 || hasPresets)) {
+            "Session presets require schema version 17"
+        }
         require(fields.size == 9 + listOfNotNull(client, agent, providers, workflows.takeIf { it.isNotEmpty() }).size) { "Missing package field" }
         val compiledTools = Collections.unmodifiableList(requireNotNull(tools))
         val compiledCommands = Collections.unmodifiableList(requireNotNull(commands))
         val required = requireNotNull(capabilities)
         val hasScript = compiledTools.any { it.script != null }
+        require(hasSettingsFields || compiledTools.none { it.useSettings }) { "Configured tools require settings fields" }
+        require((ExtensionPackageCapability.UI_SETTINGS_FIELDS_PUBLISH in required) == hasSettingsFields) {
+            "ui.settings-fields.publish must exactly match the settings fields"
+        }
+        require((ExtensionPackageCapability.AGENT_SESSION_PRESET_PUBLISH in required) == hasPresets) {
+            "agent.session-preset.publish must exactly match the session presets"
+        }
         require((!hasScript || compiledSchema >= 4) && (compiledSchema != 4 || hasScript)) {
             "Script tools require schema version 4 or later"
         }
@@ -419,18 +468,18 @@ object ExtensionPackageSource {
             require(client.workbenchPanel?.controls.orEmpty().all { control ->
                 control.action == null || client.sessionActions.any { it.id == control.action }
             }) { "Workbench control must name a session action from this package" }
-            fun validateComponentActions(nodes: List<ExtensionPackageComponentNode>) {
+            fun validateComponentActions(nodes: List<ExtensionPackageComponentNode>, allowActions: Boolean) {
                 nodes.forEach { node ->
                     when (node) {
-                        is ExtensionPackageComponentNode.Action -> require(client.sessionActions.any { it.id == node.action }) {
+                        is ExtensionPackageComponentNode.Action -> require(allowActions && client.sessionActions.any { it.id == node.action }) {
                             "Component must name a session action from this package"
                         }
-                        is ExtensionPackageComponentNode.Group -> validateComponentActions(node.children)
+                        is ExtensionPackageComponentNode.Group -> validateComponentActions(node.children, allowActions)
                         is ExtensionPackageComponentNode.Text -> Unit
                     }
                 }
             }
-            client.components.forEach { validateComponentActions(it.nodes) }
+            client.components.forEach { validateComponentActions(it.nodes, it.slot != ExtensionPackageComponentSlot.WORKSPACE_SIDEBAR) }
         }
         return ExtensionPackageManifest(
             schemaVersion = compiledSchema,
@@ -470,6 +519,9 @@ object ExtensionPackageSource {
             "12" -> 12
             "13" -> 13
             "14" -> 14
+            "15" -> 15
+            "16" -> 16
+            "17" -> 17
             else -> throw IllegalArgumentException("Unsupported package schema version")
         }
     }
@@ -622,20 +674,22 @@ object ExtensionPackageSource {
         var beforeTool: List<ExtensionPackageToolPolicy> = emptyList()
         var subagents: List<ExtensionPackageSubagent> = emptyList()
         var beforeTurn: ExtensionPackageTurnPolicy? = null
+        var presets: List<ExtensionPackageSubagent> = emptyList()
         reader.readClientObject("agent") { field ->
             when (field) {
                 "skills" -> skills = readSkills(reader)
                 "context" -> context = reader.readString().validatedText(MAX_CONTEXT_BYTES, multiline = true, error = "Invalid agent context")
                 "beforeTool" -> beforeTool = readToolPolicies(reader)
-                "subagents" -> subagents = readSubagents(reader)
+                "subagents" -> subagents = readPresets(reader, "subagent")
+                "presets" -> presets = readPresets(reader, "session")
                 "beforeTurn" -> beforeTurn = readTurnPolicy(reader)
                 else -> throw IllegalArgumentException("Unknown package agent field")
             }
         }
-        require(skills.isNotEmpty() || context != null || beforeTool.isNotEmpty() || subagents.isNotEmpty() || beforeTurn != null) {
+        require(skills.isNotEmpty() || context != null || beforeTool.isNotEmpty() || subagents.isNotEmpty() || beforeTurn != null || presets.isNotEmpty()) {
             "Package agent must declare a contribution"
         }
-        return ExtensionPackageAgent(skills, context, beforeTool, subagents, beforeTurn)
+        return ExtensionPackageAgent(skills, context, beforeTool, subagents, beforeTurn, presets)
     }
 
     private fun readTurnPolicy(reader: JsonReader): ExtensionPackageTurnPolicy {
@@ -653,32 +707,32 @@ object ExtensionPackageSource {
         return ExtensionPackageTurnPolicy(requireNotNull(name), requireNotNull(script))
     }
 
-    private fun readSubagents(reader: JsonReader): List<ExtensionPackageSubagent> {
+    private fun readPresets(reader: JsonReader, kind: String): List<ExtensionPackageSubagent> {
         val presets = mutableListOf<ExtensionPackageSubagent>()
         val names = mutableSetOf<String>()
         reader.beginArray()
         while (reader.hasNext()) {
-            require(presets.size < 4) { "Too many subagent presets" }
+            require(presets.size < 4) { "Too many $kind presets" }
             var name: String? = null
             var title: String? = null
             var instructions: String? = null
             var tools: Set<String>? = null
-            reader.readClientObject("subagent preset") { field ->
+            reader.readClientObject("$kind preset") { field ->
                 when (field) {
                     "name" -> name = reader.readString().also {
-                        validateSlug(it, "Invalid subagent preset name")
-                        require(names.add(it)) { "Duplicate subagent preset name" }
+                        validateSlug(it, "Invalid $kind preset name")
+                        require(names.add(it)) { "Duplicate $kind preset name" }
                     }
-                    "title" -> title = reader.readClientText(MAX_TITLE_BYTES, "subagent preset title")
+                    "title" -> title = reader.readClientText(MAX_TITLE_BYTES, "$kind preset title")
                     "instructions" -> instructions = reader.readString().validatedText(MAX_TEXT_BYTES, multiline = true, error = "Invalid subagent instructions")
                     "tools" -> tools = readExactToolIds(reader)
-                    else -> throw IllegalArgumentException("Unknown subagent preset field")
+                    else -> throw IllegalArgumentException("Unknown $kind preset field")
                 }
             }
             presets += ExtensionPackageSubagent(requireNotNull(name), requireNotNull(title), requireNotNull(instructions), requireNotNull(tools))
         }
         reader.endArray()
-        require(presets.isNotEmpty()) { "Subagent presets must not be empty" }
+        require(presets.isNotEmpty()) { "Declare at least one $kind preset" }
         return Collections.unmodifiableList(presets)
     }
 
@@ -896,6 +950,7 @@ object ExtensionPackageSource {
         var description: String? = null
         var rows: List<ExtensionPackageSettingsRow> = emptyList()
         var controls: List<ExtensionPackagePanelControl> = emptyList()
+        var fields: List<ExtensionPackageSetting> = emptyList()
         reader.readClientObject(name) { field ->
             when (field) {
                 "title" -> title = reader.readClientText(MAX_TITLE_BYTES, "$name title")
@@ -915,6 +970,10 @@ object ExtensionPackageSource {
                     require(allowControls) { "Controls are only available in workbench panels" }
                     controls = readPanelControls(reader)
                 }
+                "fields" -> {
+                    require(!allowControls) { "Editable fields are only available in settings pages" }
+                    fields = readSettingsFields(reader)
+                }
                 else -> throw IllegalArgumentException("Unknown package $name field")
             }
         }
@@ -923,7 +982,65 @@ object ExtensionPackageSource {
             description = requireNotNull(description) { "Missing package $name description" },
             rows = rows,
             controls = controls,
+            fields = fields,
         )
+    }
+
+    private fun readSettingsFields(reader: JsonReader): List<ExtensionPackageSetting> {
+        val fields = mutableListOf<ExtensionPackageSetting>()
+        val ids = mutableSetOf<String>()
+        reader.beginArray()
+        while (reader.hasNext()) {
+            require(fields.size < MAX_SETTINGS_ROWS) { "Too many settings fields" }
+            var id: String? = null
+            var label: String? = null
+            var type: String? = null
+            var toggle: Boolean? = null
+            var choice: String? = null
+            var options: Set<String>? = null
+            reader.readClientObject("settings field") { field ->
+                when (field) {
+                    "id" -> id = reader.readString().also {
+                        validateSlug(it, "Invalid settings field ID")
+                        require(ids.add(it)) { "Duplicate settings field ID" }
+                    }
+                    "label" -> label = reader.readClientText(MAX_TITLE_BYTES, "field label")
+                    "type" -> type = reader.readString()
+                    "default" -> if (reader.peek() == JsonToken.BOOLEAN) toggle = reader.nextBoolean()
+                        else choice = reader.readString()
+                    "options" -> {
+                        val values = linkedSetOf<String>()
+                        reader.beginArray()
+                        while (reader.hasNext()) {
+                            val option = reader.readString()
+                            validateSlug(option, "Invalid settings option")
+                            require(values.size < 8 && values.add(option)) { "Too many or duplicate settings options" }
+                        }
+                        reader.endArray()
+                        options = Collections.unmodifiableSet(values)
+                    }
+                    else -> throw IllegalArgumentException("Unknown settings field")
+                }
+            }
+            val key = requireNotNull(id)
+            val title = requireNotNull(label)
+            fields += when (type) {
+                "boolean" -> {
+                    require(options == null) { "Boolean fields do not take options" }
+                    ExtensionPackageSetting.Toggle(key, title, requireNotNull(toggle))
+                }
+                "enum" -> {
+                    val values = requireNotNull(options)
+                    val default = requireNotNull(choice)
+                    require(values.size >= 2 && default in values) { "Invalid enum options or default" }
+                    ExtensionPackageSetting.Choice(key, title, default, values)
+                }
+                else -> throw IllegalArgumentException("Unknown settings field type")
+            }
+        }
+        reader.endArray()
+        require(fields.isNotEmpty()) { "Declare at least one settings field" }
+        return Collections.unmodifiableList(fields)
     }
 
     private fun readPanelControls(reader: JsonReader): List<ExtensionPackagePanelControl> {
@@ -1093,6 +1210,7 @@ object ExtensionPackageSource {
         var kind: String? = null
         var operation: String? = null
         var script: String? = null
+        var useSettings = false
         while (reader.hasNext()) {
             val field = reader.nextName()
             require(fields.add(field)) { "Duplicate package tool field" }
@@ -1103,6 +1221,10 @@ object ExtensionPackageSource {
                 "text" -> text = reader.readString()
                     .validatedText(MAX_TEXT_BYTES, multiline = true, error = "Invalid tool text")
                 "kind" -> kind = reader.readString()
+                "useSettings" -> {
+                    require(reader.peek() == JsonToken.BOOLEAN && reader.nextBoolean()) { "useSettings must be true" }
+                    useSettings = true
+                }
                 "operation" -> operation = reader.readString()
                 "source" -> script = reader.readString()
                     .validatedText(PACKAGE_SCRIPT_MAX_SOURCE_BYTES, multiline = true, error = "Invalid package script source")
@@ -1112,7 +1234,7 @@ object ExtensionPackageSource {
         reader.endObject()
         return when (requireNotNull(kind) { "Missing package tool kind" }) {
             "static_text" -> {
-                require(operation == null && script == null) { "static_text accepts only text" }
+                require(operation == null && script == null && !useSettings) { "static_text accepts only text" }
                 ExtensionPackageTool(
                     name = requireNotNull(name) { "Missing package tool field" },
                     description = requireNotNull(description) { "Missing package tool field" },
@@ -1120,7 +1242,7 @@ object ExtensionPackageSource {
                 )
             }
             "text_transform" -> {
-                require(text == null && script == null) { "text_transform accepts only operation" }
+                require(text == null && script == null && !useSettings) { "text_transform accepts only operation" }
                 val action = ExtensionPackageTransform.find(operation)
                     ?: throw IllegalArgumentException("Unknown text transform operation")
                 ExtensionPackageTool(
@@ -1137,6 +1259,7 @@ object ExtensionPackageSource {
                     description = requireNotNull(description) { "Missing package tool field" },
                     text = "",
                     script = requireNotNull(script) { "text_script requires source" },
+                    useSettings = useSettings,
                 )
             }
             else -> throw IllegalArgumentException("Unknown package tool kind")

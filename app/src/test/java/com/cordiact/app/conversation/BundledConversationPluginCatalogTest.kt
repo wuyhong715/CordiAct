@@ -28,6 +28,9 @@ import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolManagerException
 import com.cordiact.core.tool.ToolValue
+import com.cordiact.core.file.WorkspaceFileBackend
+import com.cordiact.core.file.WorkspaceFileEntry
+import com.cordiact.core.file.WorkspaceFilePage
 import com.cordiact.core.security.EffectiveSecurityProfile
 import com.cordiact.core.security.Principal
 import com.cordiact.core.security.SecurityContext
@@ -83,6 +86,96 @@ class BundledConversationPluginCatalogTest {
         conversationStore.close()
         context.deleteDatabase(LIFECYCLE_DB)
         context.deleteDatabase(CONVERSATION_DB)
+    }
+
+    @Test
+    fun nativeFileBackendAndTitleAreUsedThroughAppConsumers() {
+        val providerFile = WorkspaceFileEntry("provided.txt", false, 5, "rev")
+        val backend = object : WorkspaceFileBackend {
+            override fun list(root: java.io.File, relativeDirectory: String, cursor: String?, limit: Int): WorkspaceFilePage =
+                WorkspaceFilePage(listOf(providerFile), null)
+
+            override fun read(root: java.io.File, relativePath: String, offset: Long, maxBytes: Int) = error("Unexpected read")
+            override fun write(root: java.io.File, relativePath: String, bytes: ByteArray, expectedRevision: String?) = error("Unexpected write")
+            override fun delete(root: java.io.File, relativePath: String, expectedRevision: String) = error("Unexpected delete")
+            override fun move(root: java.io.File, sourceRelativePath: String, destinationRelativePath: String, expectedRevision: String) =
+                error("Unexpected move")
+        }
+        val titles = com.cordiact.core.conversation.SessionTitleProvider { "Native title" }
+        val replacementStore = AndroidConversationSessionStore(context, CONVERSATION_DB, titleProvider = titles)
+        replacementStore.use { store ->
+            val catalog = BundledConversationPlugins.create(store, context.noBackupFilesDir, fileBackend = backend)
+            val plugins = catalog.create(
+                stateLookup = object : ToolPluginStateLookup {
+                    override fun state(pluginId: String) = manager.get(pluginId)?.state
+                },
+                capabilityGate = com.cordiact.core.tool.ToolCapabilityGate { _, _ -> true },
+            )
+            plugins.forEach { manager.registerBundledSystem(it); manager.enable(it.spec.id) }
+            val workspace = catalog.workspaceManager.create("Injected file workspace")
+            val sessions = plugins.filterIsInstance<SessionManagerService>().single()
+            val session = sessions.createSession(workspace.id, "Session")
+            sessions.appendMessage(session.id, com.cordiact.core.conversation.MessageRole.USER, "original")
+            sessions.updateFirstUserTitleFromOriginal(session.id, "original")
+            assertEquals("Native title", store.get(session.id)?.title)
+            assertEquals(listOf("provided.txt"),
+                catalog.interactionDirectory.children(InteractionContext(session.id, workspace.id), workspace.id).map { it.label })
+            val security = SecurityContext(workspace.id, session.id, "run", "turn", "call", listOf(Principal("main")),
+                EffectiveSecurityProfile.fullAccess(workspace.id))
+            val result = catalog.toolManagerService.invoke(ToolInvocationContext(workspace.id, sessionId = session.id, securityContext = security),
+                "workspace.files.list", ToolArguments())
+            val entries = result.values["entries"] as ToolValue.ArrayValue
+            val file = entries.values.single() as ToolValue.ObjectValue
+            assertEquals(ToolValue.StringValue("provided.txt"), file.values["name"])
+        }
+    }
+
+    @Test
+    fun searchToolAndSettingsProbeFollowTheSameReplacement() {
+        val catalog = BundledConversationPlugins.create(conversationStore, context.noBackupFilesDir)
+        val plugins = catalog.create(
+            stateLookup = object : ToolPluginStateLookup {
+                override fun state(pluginId: String) = manager.get(pluginId)?.state
+            },
+            capabilityGate = com.cordiact.core.tool.ToolCapabilityGate { _, _ -> true },
+        )
+        plugins.forEach { manager.registerBundledSystem(it); manager.enable(it.spec.id) }
+        val workspace = catalog.workspaceManager.create("Search backend workspace")
+        val sessions = plugins.filterIsInstance<SessionManagerService>().single()
+        val session = sessions.createSession(workspace.id, "Search session")
+        val security = SecurityContext(workspace.id, session.id, "run", "turn", "call", listOf(Principal("main")),
+            EffectiveSecurityProfile.fullAccess(workspace.id))
+        val invocation = ToolInvocationContext(workspace.id, sessionId = session.id, securityContext = security)
+        val registry = requireNotNull(catalog.searchRegistry)
+        val kernel = catalog.pluginKernel
+        val owner = com.cordiact.core.plugin.PluginInstanceId("pkg.fixture-search", workspace.id)
+        val providerId = "pkg.fixture-search.sample"
+        catalog.searchPolicyStore.save(workspace.id, com.cordiact.core.search.WorkspaceSearchPolicy(
+            mode = com.cordiact.core.search.SearchMode.TOOL, searchProviderId = providerId, enabledProviders = setOf(providerId),
+        ))
+        for (title in listOf("First implementation", "Replacement implementation")) {
+            kernel.register(owner, object : com.cordiact.core.plugin.ContextPlugin {
+                override fun start(context: com.cordiact.core.plugin.PluginContext) {
+                    registry.registerSearch(context, object : com.cordiact.core.search.SearchProvider {
+                        override val id = providerId
+                        override fun available() = true
+                        override fun ready(route: com.cordiact.core.search.ModelRoute?) = true
+                        override fun search(request: com.cordiact.core.search.SearchRequest, signal: com.cordiact.core.search.CancellationSignal) =
+                            com.cordiact.core.search.SearchResult(content = title,
+                                sources = listOf(com.cordiact.core.search.SearchSource("https://example.test", title)))
+                    })
+                }
+            })
+            kernel.enable(owner)
+            val arguments = ToolArguments(mapOf("queries" to ToolValue.ArrayValue(listOf(ToolValue.StringValue("fixture")))))
+            val result = catalog.toolManagerService.invoke(invocation, com.cordiact.core.search.SEARCH_TOOL_ID, arguments)
+            assertEquals(ToolValue.StringValue(title), result.values["answer"])
+            assertEquals(listOf(title), com.cordiact.app.experience.settings.testSelectedSearchProvider(
+                registry, catalog.searchPolicyStore, catalog.searchUsageStore, workspace.id, providerId,
+            ))
+            kernel.unregister(owner)
+            assertEquals(null, registry.searchProvider(providerId, workspace.id))
+        }
     }
 
     @Test

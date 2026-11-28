@@ -60,6 +60,7 @@ internal fun AllSessionsPane(
     onSessionPlugins: (InteractionContext) -> Unit = {},
     onSessionAction: (SessionActionOffer) -> Unit = {},
     onSessionMemory: (InteractionContext) -> Unit = {},
+    workspaceSidebar: @Composable (String, Boolean) -> Unit = { _, _ -> },
     overviewSegments: @Composable () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -161,6 +162,7 @@ internal fun AllSessionsPane(
                             state.sidebar.forEach { group ->
                                 WorkspaceScopeRow(group.name, selectedWorkspace?.id == group.id) { changeWorkspace(group.id) }
                             }
+                            (selectedWorkspace?.id ?: state.workspace?.id)?.let { workspaceSidebar(it, true) }
                             Text("会话状态", Modifier.padding(top = 10.dp, bottom = 2.dp).semantics { heading() },
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             // Use stable Row/Column APIs: the packaged Compose lacks the FlowRow overflow overload.
@@ -210,6 +212,7 @@ internal fun AllSessionsPane(
                     } else Spacer(Modifier.weight(1f))
                     manage()
                 }
+                if (!archived) (selectedWorkspace?.id ?: state.workspace?.id)?.let { workspaceSidebar(it, false) }
                 resultList(Modifier.weight(1f))
             }
         }

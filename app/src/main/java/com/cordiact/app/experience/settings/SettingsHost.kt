@@ -65,7 +65,7 @@ fun SettingsHost(vm: SettingsViewModel, initialLink: String? = null, onBack: () 
     var switchingPackageScope by remember { mutableStateOf(false) }
     LaunchedEffect(busy, switchingPackageScope) { if (switchingPackageScope && !vm.busy.value) switchingPackageScope = false }
     val packagePage = remember(route, packageApp, workspace?.id, switchingPackageScope) {
-        if (route == SettingsRoute.WORKSPACE_PACKAGES && workspace != null && !switchingPackageScope) packageApp?.workspaceExtensionPackages?.openPage(workspaceId)
+        if ((route == SettingsRoute.WORKSPACE_PACKAGES || route == SettingsRoute.WORKSPACE_PACKAGE_DESCRIPTION) && workspace != null && !switchingPackageScope) packageApp?.workspaceExtensionPackages?.openPage(workspaceId)
         else null
     }
     DisposableEffect(packagePage) { onDispose { packagePage?.close() } }
@@ -292,6 +292,9 @@ fun SettingsHost(vm: SettingsViewModel, initialLink: String? = null, onBack: () 
                     SettingsRoute.WORKSPACE_PACKAGE_DESCRIPTION -> if (description != null) {
                         if (!wide) WorkspaceScopePicker(state, scopePickerDisabled, ::selectScope)
                         WorkspacePackageDescription(description.ownerPluginId, description.description)
+                        if (packageApp != null && packagePage != null && description.description.fields.isNotEmpty()) {
+                            WorkspacePackageFields(packagePage, description, packageApp.conversationCatalog.packageSettings)
+                        }
                     }
                     SettingsRoute.PROVIDER_DRAFTS, SettingsRoute.MCP_DRAFTS -> {
                         val provider = route == SettingsRoute.PROVIDER_DRAFTS

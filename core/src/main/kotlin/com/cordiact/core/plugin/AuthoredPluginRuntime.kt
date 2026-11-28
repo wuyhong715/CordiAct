@@ -77,6 +77,19 @@ class AuthoredPluginRuntime(
         return compile(caller, pluginId).also { requireCaller(context) }
     }
 
+    fun requestPackagePreview(
+        context: ToolInvocationContext, pluginId: String, previews: AuthoredPackagePreviews,
+    ): ExtensionPackageManifest {
+        val caller = requireCaller(context)
+        val turn = context.authoredPluginTurn ?: unavailable()
+        val source = files.read(caller.workspaceId, ExtensionPackageSource.path(pluginId),
+            maxBytes = ExtensionPackageSource.MAX_SOURCE_BYTES + 1)
+        val artifact = ExtensionPackageArtifact.decode(source.bytes)
+        require(artifact.manifest.id == pluginId) { "Package ID must match the workspace draft path" }
+        requireCaller(context)
+        return previews.offer(turn, artifact)
+    }
+
     fun list(context: ToolInvocationContext): List<AuthoredPluginReceipt> {
         val caller = requireCaller(context)
         return listForSession(caller.workspaceId, caller.sessionId).also { requireCaller(context) }

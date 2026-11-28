@@ -9,6 +9,9 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WorkspaceExtensionPackagesTest {
@@ -28,6 +31,37 @@ class WorkspaceExtensionPackagesTest {
         assertContentEquals(expected, fixture.page.list().single().artifact.copySource())
         assertTrue(other.list().isEmpty())
         assertFailsWith<IllegalStateException> { confirmed.commit() }
+    }
+
+    @Test
+    fun `Agent offer permits an exact install after turn completion and expires on session switch`() {
+        val fixture = Fixture()
+        val foreground = AuthoredPluginForeground()
+        foreground.resume(fixture.activity)
+        foreground.select("ws", "session")
+        val reviews = AuthoredPackagePreviews(foreground)
+        val candidate = ExtensionPackageArtifact.decode(source())
+        val turn = assertNotNull(foreground.openTurn("ws", "session"))
+        reviews.offer(turn, candidate)
+        turn.close()
+        val first = assertNotNull(reviews.current.value)
+        val approve = fixture.page.approveInstall(fixture.page.previewAgentPackage(first))
+        assertTrue(fixture.page.list().isEmpty())
+        foreground.select("ws", "other")
+        assertNull(reviews.current.value)
+        assertFailsWith<IllegalStateException> { approve.commit() }
+        assertTrue(fixture.page.list().isEmpty())
+
+        val next = assertNotNull(foreground.openTurn("ws", "other"))
+        reviews.offer(next, candidate)
+        next.close()
+        val offer = assertNotNull(reviews.current.value)
+        val confirmed = assertIs<ExtensionPackageChange.Applied>(
+            fixture.page.approveInstall(fixture.page.previewAgentPackage(offer)).commit(),
+        )
+        assertFalse(confirmed.record.enableIntent)
+        assertContentEquals(candidate.copySource(), confirmed.record.artifact.copySource())
+        assertNull(reviews.current.value)
     }
 
     @Test

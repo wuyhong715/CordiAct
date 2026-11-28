@@ -11,7 +11,9 @@ import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.tool.ToolValueType
 
 /** Agent authoring surface. Source creation uses the existing workspace.files.write_text tool. */
-fun registerAuthoredPluginTool(registry: ToolDefinitionRegistry, runtime: AuthoredPluginRuntime) {
+fun registerAuthoredPluginTool(
+    registry: ToolDefinitionRegistry, runtime: AuthoredPluginRuntime, packagePreviews: AuthoredPackagePreviews? = null,
+) {
     registry.register(ToolDefinition(ToolDescriptor(
         id = AUTHORED_PLUGIN_TOOL_ID,
         name = "Author a session plugin",
@@ -27,10 +29,18 @@ fun registerAuthoredPluginTool(registry: ToolDefinitionRegistry, runtime: Author
             Inspect validates the draft and returns its SHA-256. Activate and deactivate require that SHA-256 and
             human approval. New tools appear on the next foreground turn in this session; list shows only this
             session's live plugins. Source edits never hot-reload an active plugin. Restart ends activation, not the draft.
-        """.trimIndent(),
+        """.trimIndent() + if (packagePreviews == null) "" else """
+
+            For a persistent workspace package, write plugins/packages/<plugin_id>.json in CordiAct extension-package format
+            (include host, capabilities, tools, and commands), then call preview_package. This only offers exact bytes for
+            the user to review under Workspace Plugins. Installation and enabling are separate user actions.
+        """.trimIndent().let { "\n\n$it" },
         inputSchema = ToolInputSchema(listOf(
             ToolParameter("action", ToolValueType.STRING, required = true,
-                enumValues = listOf("inspect", "activate", "deactivate", "list")),
+                enumValues = buildList {
+                    addAll(listOf("inspect", "activate", "deactivate", "list"))
+                    if (packagePreviews != null) add("preview_package")
+                }),
             ToolParameter("plugin_id", ToolValueType.STRING, maxLength = 24),
             ToolParameter("sha256", ToolValueType.STRING, maxLength = 64),
         )),
@@ -48,6 +58,15 @@ fun registerAuthoredPluginTool(registry: ToolDefinitionRegistry, runtime: Author
                     val receipt = AuthoredPluginReceipt(candidate.id, candidate.sha256,
                         candidate.tools.map { AuthoredPluginNames.tool(candidate.id, it.name) })
                     ToolResult(mapOf("draft" to receiptValue(receipt), "state" to ToolValue.StringValue("draft_only")))
+                }
+                "preview_package" -> {
+                    val previews = requireNotNull(packagePreviews) { "Package previews unavailable" }
+                    val manifest = runtime.requestPackagePreview(context, required("plugin_id"), previews)
+                    ToolResult(mapOf(
+                        "state" to ToolValue.StringValue("review_requested"),
+                        "package" to ToolValue.StringValue("${manifest.id}@${manifest.version}"),
+                        "sha256" to ToolValue.StringValue(manifest.sha256),
+                    ))
                 }
                 "activate" -> result("active_next_turn", runtime.activate(context, required("plugin_id"), required("sha256")))
                 "deactivate" -> result("inactive", runtime.deactivate(context, required("plugin_id"), required("sha256")))

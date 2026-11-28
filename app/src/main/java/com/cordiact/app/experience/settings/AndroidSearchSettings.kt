@@ -66,9 +66,6 @@ class AndroidSearchSettings(private val app: CordiActApplication) : SearchSettin
     override suspend fun test(workspaceId: String, id: String): List<String> = withContext(Dispatchers.IO) {
         require(app.workspaceManager.findSessionWorkspace(workspaceId) != null) { "SEARCH_WORKSPACE_UNAVAILABLE" }
         val registry = checkNotNull(app.conversationCatalog.searchRegistry)
-        val provider = registry.searchProvider(id, workspaceId) ?: error("SEARCH_PROVIDER_UNAVAILABLE")
-        require(id in THIRD_PARTY || provider.requiresExplicitSelection)
-        require(provider.ready(null)) { "SEARCH_PROVIDER_NOT_CONFIGURED" }
         // Explicit one-provider test. Re-read the selected workspace's gates, without changing its saved policy.
         val probePolicy = object : SearchPolicyStore {
             override fun policy(workspaceId: String): WorkspaceSearchPolicy {
@@ -77,16 +74,11 @@ class AndroidSearchSettings(private val app: CordiActApplication) : SearchSettin
                 require(policy.mode != SearchMode.OFF) { "SEARCH_DISABLED" }
                 require(policy.enabledProviders?.contains(id) != false) { "SEARCH_PROVIDER_DISABLED" }
                 require(com.cordiact.app.settings.CapabilitySettingsStore(app).enabled(workspaceId, "search")) { "SEARCH_CAPABILITY_DISABLED" }
-                return policy.copy(mode = SearchMode.TOOL, searchProviderId = id, enabledProviders = setOf(id), providerOrder = listOf(id))
+                return policy
             }
         }
-        com.cordiact.search.providers.DefaultSearchService(
-            registry, probePolicy,
-            app.conversationCatalog.searchUsageStore, expectedSearchProvider = provider,
-        ).use { service ->
-            service.search(workspaceId, null, listOf("CordiAct connectivity test"), null, 3, 10_000)
-                .sources.take(3).map { it.title ?: it.url }
-        }
+        testSelectedSearchProvider(registry, probePolicy, app.conversationCatalog.searchUsageStore, workspaceId, id,
+            builtInSelectable = id in THIRD_PARTY)
     }
     private fun savedPackageIds(policy: WorkspaceSearchPolicy): List<String> =
         (policy.providerOrder + policy.enabledProviders.orEmpty() + listOfNotNull(policy.searchProviderId))
@@ -96,5 +88,27 @@ class AndroidSearchSettings(private val app: CordiActApplication) : SearchSettin
     companion object {
         val THIRD_PARTY = listOf("tavily", "brave", "exa", "bocha", "searxng")
         val IDS = listOf("deepseek-search") + THIRD_PARTY
+    }
+}
+
+
+// Both the settings probe and the model tool resolve the current publication in SearchProviderRegistry.
+internal fun testSelectedSearchProvider(
+    registry: SearchProviderRegistry, currentPolicy: SearchPolicyStore, usage: SearchUsageStore,
+    workspaceId: String, id: String, builtInSelectable: Boolean = false,
+): List<String> {
+    val provider = registry.searchProvider(id, workspaceId) ?: error("SEARCH_PROVIDER_UNAVAILABLE")
+    require(builtInSelectable || provider.requiresExplicitSelection)
+    require(provider.ready(null)) { "SEARCH_PROVIDER_NOT_CONFIGURED" }
+    val probePolicy = object : SearchPolicyStore {
+        override fun policy(workspaceId: String): WorkspaceSearchPolicy = currentPolicy.policy(workspaceId).copy(
+            mode = SearchMode.TOOL, searchProviderId = id, enabledProviders = setOf(id), providerOrder = listOf(id),
+        )
+    }
+    return com.cordiact.search.providers.DefaultSearchService(
+        registry, probePolicy, usage, expectedSearchProvider = provider,
+    ).use { service ->
+        service.search(workspaceId, null, listOf("CordiAct connectivity test"), null, 3, 10_000)
+            .sources.take(3).map { it.title ?: it.url }
     }
 }

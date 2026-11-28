@@ -1,8 +1,26 @@
 package com.cordiact.app.browser
 
 import android.content.Context
+import android.graphics.Bitmap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+
+interface BrowserPage {
+    val id: String
+    val currentUrl: String
+    val pageTitle: String?
+    val lastError: String?
+    fun awaitLoaded(timeoutMs: Long): Boolean
+    fun evaluate(script: String, timeoutMs: Long = BrowserSession.DEFAULT_SCRIPT_TIMEOUT_MS): String?
+    fun capture(): Bitmap?
+}
+
+interface BrowserSessions {
+    fun open(url: String, width: Int = BrowserSession.DEFAULT_WIDTH, height: Int = BrowserSession.DEFAULT_HEIGHT): Result<BrowserPage>
+    fun get(id: String): BrowserPage?
+    fun close(id: String): Boolean
+    fun closeAll()
+}
 
 /**
  * Owns browser sessions.
@@ -11,16 +29,16 @@ import java.util.concurrent.atomic.AtomicInteger
  * `browser_close`, and the pool refuses to grow past [maxSessions] so a runaway
  * model cannot exhaust memory with WebViews.
  */
-class BrowserSessionPool(private val context: Context) {
+class BrowserSessionPool(private val context: Context) : BrowserSessions {
 
     private val sessions = ConcurrentHashMap<String, BrowserSession>()
     private val counter = AtomicInteger(0)
     val maxSessions: Int = 3
 
-    fun open(
+    override fun open(
         url: String,
-        width: Int = BrowserSession.DEFAULT_WIDTH,
-        height: Int = BrowserSession.DEFAULT_HEIGHT,
+        width: Int,
+        height: Int,
     ): Result<BrowserSession> {
         if (sessions.size >= maxSessions) {
             return Result.failure(IllegalStateException("Too many browser sessions; close one first"))
@@ -32,15 +50,15 @@ class BrowserSessionPool(private val context: Context) {
         return Result.success(session)
     }
 
-    fun get(id: String): BrowserSession? = sessions[id]
+    override fun get(id: String): BrowserSession? = sessions[id]
 
-    fun close(id: String): Boolean {
+    override fun close(id: String): Boolean {
         val session = sessions.remove(id) ?: return false
         session.destroy()
         return true
     }
 
-    fun closeAll() {
+    override fun closeAll() {
         sessions.keys.toList().forEach(::close)
     }
 
