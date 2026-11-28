@@ -22,6 +22,7 @@ import com.cordiact.core.tool.ToolValueType
 import com.cordiact.core.workspace.Workspace
 import com.cordiact.core.workspace.WorkspaceManagerService
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -32,6 +33,42 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class AuthoredPluginRuntimeTest {
+    @Test
+    fun `authoring tool offers a package preview through the validated invocation path`() {
+        val foreground = AuthoredPluginForeground().apply { resume(Any()); select("a", "s") }
+        val previews = AuthoredPackagePreviews(foreground)
+        val f = Fixture(packagePreviews = previews)
+        val bytes = """
+            {"schemaVersion":1,"id":"$ID","version":"1.0.0","title":"Checklist","description":"Checklist",
+             "host":{"api":1,"minVersion":"0.1.0"},"capabilities":["tool.publish"],"commands":[],
+             "tools":[{"name":"show","description":"Show checklist","kind":"static_text","text":"literal"}]}
+        """.trimIndent().encodeToByteArray()
+        f.files.write("a", ExtensionPackageSource.path(ID), bytes)
+        val turn = assertNotNull(foreground.openTurn("a", "s"))
+        val result = f.call(f.context().copy(authoredPluginTurn = turn), "preview_package", ID)
+        turn.close()
+
+        val offer = assertNotNull(previews.current.value)
+        assertEquals(ToolValue.StringValue("review_requested"), result.values["state"])
+        assertEquals(ToolValue.StringValue("$ID@1.0.0"), result.values["package"])
+        assertEquals(ToolValue.StringValue(offer.manifest.sha256), result.values["sha256"])
+        assertEquals("a", offer.workspaceId)
+        assertEquals("s", offer.sessionId)
+        assertContentEquals(bytes, offer.artifact.copySource())
+        assertTrue(f.runtime.listForSession("a", "s").isEmpty())
+        f.assertNoApproval()
+    }
+
+    @Test
+    fun `authoring tool rejects package previews when unavailable`() {
+        val f = Fixture()
+        val failure = assertFailsWith<ToolManagerException> {
+            f.call(f.context(), "preview_package", ID)
+        }
+        assertEquals(ToolManagerException.Code.INVALID_ARGUMENT, failure.code)
+        assertEquals(0, f.files.reads)
+    }
+
     @Test
     fun `agent source becomes a tool only after approving its exact version and refreshing the catalog`() {
         val f = Fixture()
@@ -703,7 +740,7 @@ class AuthoredPluginRuntimeTest {
         f.assertNoApproval()
     }
 
-    private class Fixture(val files: Files = Files()) {
+    private class Fixture(val files: Files = Files(), packagePreviews: AuthoredPackagePreviews? = null) {
         val approval = Approval()
         val registry = InMemoryToolDefinitionRegistry()
         val kernel = PluginKernel()
@@ -714,7 +751,7 @@ class AuthoredPluginRuntimeTest {
         val manager = ToolManagerPlugin(registry, Preferences(), Workspaces(), { PluginState.ENABLED },
             sessionWorkspace = mapOf("s" to "a", "s2" to "a", "other" to "b")::get)
 
-        init { registerAuthoredPluginTool(registry, runtime); manager.onEnable() }
+        init { registerAuthoredPluginTool(registry, runtime, packagePreviews); manager.onEnable() }
 
         fun assertNoApproval() {
             assertTrue(approval.requests.isEmpty())

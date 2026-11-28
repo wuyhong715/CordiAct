@@ -37,7 +37,10 @@ fun registerAuthoredPluginTool(
         """.trimIndent().let { "\n\n$it" },
         inputSchema = ToolInputSchema(listOf(
             ToolParameter("action", ToolValueType.STRING, required = true,
-                enumValues = listOf("inspect", "activate", "deactivate", "list")),
+                enumValues = buildList {
+                    addAll(listOf("inspect", "activate", "deactivate", "list"))
+                    if (packagePreviews != null) add("preview_package")
+                }),
             ToolParameter("plugin_id", ToolValueType.STRING, maxLength = 24),
             ToolParameter("sha256", ToolValueType.STRING, maxLength = 64),
         )),
