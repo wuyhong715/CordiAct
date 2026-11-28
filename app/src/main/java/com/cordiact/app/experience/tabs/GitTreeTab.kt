@@ -40,6 +40,7 @@ internal object GitTreeTab : TabContributor {
     var refresh by remember { mutableIntStateOf(0) }
     var onlyHead by rememberSaveable { mutableStateOf(false) }
     var asList by rememberSaveable { mutableStateOf(false) }
+    var showChanges by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<WorkspaceGitCommit?>(null) }
     val history by produceState<Result<WorkspaceGitSnapshot?>?>(null, refresh) {
         value = null
@@ -64,6 +65,7 @@ internal object GitTreeTab : TabContributor {
                     }
                 }
                 if (!narrow && active != null) GitOptions(onlyHead, { onlyHead = it }, asList, { asList = it }, active.head != null)
+                if (data != null) TextButton(onClick = { showChanges = true }) { Text("变更") }
                 IconButton(onClick = { refresh++ }, modifier = Modifier.size(42.dp)) {
                     AppGlyph(GlyphName.Reset, size = GlyphSize.Small, description = "刷新提交历史")
                 }
@@ -87,7 +89,63 @@ internal object GitTreeTab : TabContributor {
             }
         }
         selected?.let { GitDetail(workspace?.id, it, data, narrow, { selected = it }, { selected = null }) }
+        if (showChanges && workspace != null) GitMemoryChanges(workspace.id) { showChanges = false }
     }
+}
+
+@Composable private fun GitMemoryChanges(workspaceId: String, close: () -> Unit) {
+    val app = LocalContext.current.applicationContext as CordiActApplication
+    var refresh by remember { mutableIntStateOf(0) }
+    var status by remember { mutableStateOf<Result<WorkspaceGitMemoryStatus?>?>(null) }
+    LaunchedEffect(workspaceId, refresh) {
+        status = null
+        status = try {
+            Result.success(withContext(Dispatchers.IO) {
+                WorkspaceGitHistory.memoryStatus(app.workspaceManager.resolveRoot(workspaceId))
+            })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    val data = status?.getOrNull()
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("记忆目录变更") },
+        text = {
+            when {
+                status == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                data == null -> Text("当前状态未知，请刷新。")
+                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val branch = data.headBranch ?: "分离 HEAD"
+                    val head = data.head?.take(12) ?: "尚无提交"
+                    Text("$branch · $head", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                    Text(if (data.totalPaths == 0) "memory/ 没有变更" else "${data.totalPaths} 个路径有变更")
+                    if (data.changes.isNotEmpty()) {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(data.changes, key = { it.path }) { change ->
+                                Column {
+                                    Text(change.path, fontFamily = FontFamily.Monospace)
+                                    Text(change.kinds.joinToString(" · ") { kind ->
+                                        when (kind) {
+                                            WorkspaceGitChangeKind.STAGED -> "已暂存"
+                                            WorkspaceGitChangeKind.UNSTAGED -> "未暂存"
+                                            WorkspaceGitChangeKind.UNTRACKED -> "未跟踪"
+                                            WorkspaceGitChangeKind.CONFLICT -> "冲突"
+                                        }
+                                    }, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        if (data.changes.size < data.totalPaths) Text("显示前 ${data.changes.size} 个路径")
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton({ refresh++ }) { Text("刷新") } },
+        confirmButton = { TextButton(close) { Text("关闭") } },
+    )
 }
 
 @Composable private fun GitOptions(head: Boolean, onHead: (Boolean) -> Unit, list: Boolean, onList: (Boolean) -> Unit, hasHead: Boolean) {

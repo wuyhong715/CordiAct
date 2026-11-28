@@ -20,9 +20,11 @@ import com.cordiact.core.toolloop.ToolLoopStop
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Background delegation: same admission as [SubagentRuntime], different waiting.
@@ -36,8 +38,8 @@ import java.util.concurrent.TimeUnit
  *    notice that the parent's *next* turn reads, and `onReportQueued` lets the host also hand the
  *    same report to a tool loop that is already running, at its next round boundary. A model
  *    request in flight is never interrupted.
- * 3. **A finished child still holds a slot.** Slots are the scarce resource; `close` is how the
- *    parent says it is done reading.
+ * 3. **A finished child stays addressable.** Settlement releases its execution slot. Closing
+ *    the child prevents further turns while preserving its transcript.
  */
 class BackgroundSubagentRuntime(
     private val runtime: SubagentRuntime,
@@ -66,7 +68,10 @@ class BackgroundSubagentRuntime(
     }
 
     override fun onDisable() {
-        enabled = false
+        completionLock.withLock {
+            enabled = false
+            completionChanged.signalAll()
+        }
     }
 
     override fun onUninstall() = onDisable()
@@ -76,17 +81,19 @@ class BackgroundSubagentRuntime(
         @Volatile var result: ChildResult? = null
         @Volatile var diagnostic: String? = null
         @Volatile var closed = false
-        @Volatile var future: Future<*>? = null
-        @Volatile private var settled = java.util.concurrent.CountDownLatch(1)
-
-        fun awaitSettled(millis: Long): Boolean = settled.await(millis, TimeUnit.MILLISECONDS)
-        fun markSettled() = settled.countDown()
-        fun resetSettled() { settled = java.util.concurrent.CountDownLatch(1) }
+        var worker: Thread? = null // guarded by the run monitor
+        @Volatile var completion = TurnCompletion()
 
         @Volatile var state: ChildRunState = ChildRunState.RUNNING
     }
 
+    private class TurnCompletion {
+        @Volatile var settled = false
+    }
+
     private val live = ConcurrentHashMap<String, LiveRun>()
+    private val completionLock = ReentrantLock()
+    private val completionChanged = completionLock.newCondition()
 
     /** Notices the parent has not been told yet, keyed by parent Session. */
     private val pending = ConcurrentHashMap<String, MutableList<ChildNotice>>()
@@ -150,20 +157,24 @@ class BackgroundSubagentRuntime(
         }
 
         val run = LiveRun(admitted.sessionId, admitted.label, parentSessionId)
+        try {
+            runs.put(
+                AgentRunRecord(
+                    sessionId = admitted.sessionId,
+                    parentSessionId = parentSessionId,
+                    label = admitted.label,
+                    state = ChildRunState.RUNNING,
+                    startedAtMillis = clockMillis(),
+                ),
+            )
+        } catch (failure: Exception) {
+            slots.release()
+            throw failure
+        }
         live[admitted.sessionId] = run
-        runs.put(
-            AgentRunRecord(
-                sessionId = admitted.sessionId,
-                parentSessionId = parentSessionId,
-                label = admitted.label,
-                state = ChildRunState.RUNNING,
-                startedAtMillis = clockMillis(),
-            ),
-        )
 
-        // A slot is taken for the run's whole life and released when it settles, so a child that
-        // finished but was never closed does not block new work — only `close` frees the record.
-        run.future = executor.submit { runToSettle(run, admitted) }
+        // The worker owns the slot until its turn finishes.
+        submit(run, admitted)
         return describe(run)
     }
 
@@ -173,37 +184,58 @@ class BackgroundSubagentRuntime(
      * Shared by spawn and send so both settle identically: a failure path that only one of them
      * knew about would leave a run looking RUNNING forever.
      */
-    private fun runToSettle(run: LiveRun, admitted: SubagentRuntime.AdmittedChild) {
-        // The slot was taken by the caller before this task was submitted; only release it here.
+    private fun submit(run: LiveRun, admitted: SubagentRuntime.AdmittedChild) {
+        val completion = run.completion
         try {
-            val result = runtime.execute(admitted, clockMillis() + limits.runTimeoutMillis)
-            run.result = result
-            run.state = if (result.stop == ToolLoopStop.COMPLETED) {
-                ChildRunState.COMPLETED
-            } else {
-                ChildRunState.FAILED
+            executor.execute { runToSettle(run, admitted, completion) }
+        } catch (_: RejectedExecutionException) {
+            try {
+                settle(run, null, "The delegated worker is unavailable")
+            } finally {
+                finish(completion)
             }
-            runs.updateState(
-                run.childSessionId,
-                run.state,
-                result.text.takeIf { run.state == ChildRunState.FAILED },
-            )
-            enqueueNotice(run, result)
-        } catch (failure: InterruptedException) {
-            run.state = ChildRunState.FAILED
-            run.diagnostic = "the run was interrupted"
-            runs.updateState(run.childSessionId, ChildRunState.FAILED, run.diagnostic)
-            enqueueNotice(run, null)
+        }
+    }
+
+    private fun runToSettle(run: LiveRun, admitted: SubagentRuntime.AdmittedChild, completion: TurnCompletion) {
+        try {
+            synchronized(run) {
+                if (run.closed) return
+                run.worker = Thread.currentThread()
+            }
+            settle(run, runtime.execute(admitted, clockMillis() + limits.runTimeoutMillis), null)
+        } catch (_: InterruptedException) {
+            settle(run, null, "The run was interrupted")
             Thread.currentThread().interrupt()
         } catch (failure: Exception) {
-            run.state = ChildRunState.FAILED
-            run.diagnostic = failure.message ?: "the delegated turn failed"
-            runs.updateState(run.childSessionId, ChildRunState.FAILED, run.diagnostic)
-            enqueueNotice(run, null)
+            settle(run, null, failure.message ?: "The delegated turn failed")
         } finally {
-            slots.release()
-            run.markSettled()
+            synchronized(run) { run.worker = null }
+            finish(completion)
         }
+    }
+
+    private fun settle(run: LiveRun, result: ChildResult?, diagnostic: String?) {
+        val notice = synchronized(run) {
+            if (run.closed) return
+            run.result = result
+            run.state = if (result?.stop == ToolLoopStop.COMPLETED) ChildRunState.COMPLETED else ChildRunState.FAILED
+            run.diagnostic = diagnostic
+            runs.updateState(run.childSessionId, run.state,
+                (diagnostic ?: result?.text).takeIf { run.state == ChildRunState.FAILED })
+            completionNotice(run, result)
+        }
+        enqueue(notice)
+    }
+
+    private fun finish(completion: TurnCompletion) {
+        slots.release()
+        signalSettled(completion)
+    }
+
+    private fun signalSettled(completion: TurnCompletion) = completionLock.withLock {
+        completion.settled = true
+        completionChanged.signalAll()
     }
 
     override fun waitFor(
@@ -212,24 +244,25 @@ class BackgroundSubagentRuntime(
         timeoutMillis: Long,
     ): List<ChildRun> {
         check(enabled) { "Background delegation is not enabled" }
-        val parentSessionId = parent.sessionId ?: error("Waiting requires a calling Session")
-        // The floor is not politeness: 0 would spin the parent's turn against a latch that has
-        // not finished, burning the round budget for no information.
-        val timeout = timeoutMillis.coerceIn(limits.minWaitMillis, limits.maxWaitMillis)
-
-        val targets = if (childIds.isEmpty()) {
-            states(parent).filter { it.state == ChildRunState.RUNNING }.map { it.sessionId }
-        } else {
-            childIds
+        require(runtime.ownsActiveSession(parent)) { "Waiting requires a live session in this workspace" }
+        val children = states(parent)
+        val ownAttempts = children.associate { child ->
+            child.sessionId to live[child.sessionId]?.takeUnless { it.closed }?.completion
         }
-        if (targets.isEmpty()) return states(parent)
-
-        val deadline = clockMillis() + timeout
-        for (id in targets) {
-            val run = live[id] ?: continue
-            val remaining = deadline - clockMillis()
-            if (remaining <= 0) break
-            run.awaitSettled(remaining)
+        val attempts = if (childIds.isEmpty()) {
+            ownAttempts.values.filter { it?.settled == false }
+        } else {
+            require(childIds.all { it in ownAttempts }) { "Cannot wait for an unknown child" }
+            childIds.distinct().map { ownAttempts[it] }
+        }
+        if (attempts.isNotEmpty() && attempts.all { it != null }) {
+            val timeout = timeoutMillis.coerceIn(limits.minWaitMillis, limits.maxWaitMillis)
+            completionLock.withLock {
+                var remaining = TimeUnit.MILLISECONDS.toNanos(timeout)
+                while (enabled && remaining > 0 && attempts.none { it?.settled == true }) {
+                    remaining = completionChanged.awaitNanos(remaining)
+                }
+            }
         }
         return states(parent)
     }
@@ -261,7 +294,8 @@ class BackgroundSubagentRuntime(
 
     override fun close(parent: ToolInvocationContext, childId: String): ChildRun {
         check(enabled) { "Background delegation is not enabled" }
-        val parentSessionId = parent.sessionId ?: error("Closing requires a calling Session")
+        require(runtime.ownsActiveSession(parent)) { "Closing requires a live session in this workspace" }
+        val parentSessionId = checkNotNull(parent.sessionId)
         val run = live[childId]
         // Ownership is checked for live runs too: living in this process is not the same as
         // belonging to the conversation that is asking, and an id is not a capability.
@@ -270,6 +304,7 @@ class BackgroundSubagentRuntime(
         }
         if (run == null) {
             val record = requireOwnership(parentSessionId, childId)
+            runs.updateState(childId, ChildRunState.CLOSED)
             return ChildRun(
                 sessionId = childId,
                 parentSessionId = parentSessionId,
@@ -280,13 +315,14 @@ class BackgroundSubagentRuntime(
         }
         // Closing a running child aborts it: leaving a turn running that nobody will ever read
         // is the same as leaking a slot.
-        if (run.state == ChildRunState.RUNNING) {
-            run.future?.cancel(true)
+        return synchronized(run) {
+            run.closed = true
+            if (run.state == ChildRunState.RUNNING) run.worker?.interrupt()
+            run.state = ChildRunState.CLOSED
+            runs.updateState(childId, ChildRunState.CLOSED)
+            signalSettled(run.completion)
+            describe(run)
         }
-        run.closed = true
-        run.state = ChildRunState.CLOSED
-        runs.updateState(childId, ChildRunState.CLOSED)
-        return describe(run)
     }
 
     /**
@@ -309,36 +345,32 @@ class BackgroundSubagentRuntime(
 
     override fun send(parent: ToolInvocationContext, childId: String, message: String): ChildRun {
         check(enabled) { "Background delegation is not enabled" }
-        val parentSessionId = parent.sessionId ?: error("Sending requires a calling Session")
-        val run = live[childId]
-            ?: throw IllegalStateException(
-                "Child $childId is not a live run in this process; only a child started here accepts messages",
-            )
-        require(!run.closed) { "Child $childId was closed and no longer accepts messages" }
-        // Only an idle child can be given another turn. Steering a running one would need the
-        // child's turn to accept mid-flight input, which the turn service does not offer.
-        check(run.state != ChildRunState.RUNNING) {
-            "Child $childId is still running; wait_children for it to finish before sending"
+        require(runtime.ownsActiveSession(parent)) { "Sending requires a live session in this workspace" }
+        val run = live[childId]?.takeIf { it.parentSessionId == parent.sessionId }
+            ?: throw IllegalArgumentException("Cannot send to an unknown child")
+        return synchronized(run) {
+            require(!run.closed) { "Child $childId was closed and no longer accepts messages" }
+            check(run.state != ChildRunState.RUNNING && run.completion.settled) {
+                "Child $childId is still running; wait_children for it to finish before sending"
+            }
+            val admission = runtime.admitExisting(childId, message, parent)
+            if (admission is SubagentRuntime.Admission.Refused) throw IllegalStateException(admission.reason)
+            check(slots.tryAcquire()) {
+                "too many delegated tasks are already running (max ${limits.maxRunningChildren})"
+            }
+            try {
+                runs.updateState(childId, ChildRunState.RUNNING)
+            } catch (failure: Exception) {
+                slots.release()
+                throw failure
+            }
+            run.result = null
+            run.diagnostic = null
+            run.completion = TurnCompletion()
+            run.state = ChildRunState.RUNNING
+            submit(run, (admission as SubagentRuntime.Admission.Admitted).child)
+            describe(run)
         }
-        val admission = runtime.admitExisting(childId, message, parent)
-        if (admission is SubagentRuntime.Admission.Refused) {
-            throw IllegalStateException(admission.reason)
-        }
-        val admitted = (admission as SubagentRuntime.Admission.Admitted).child
-        if (!slots.tryAcquire()) {
-            throw IllegalStateException(
-                "too many delegated tasks are already running (max ${limits.maxRunningChildren})",
-            )
-        }
-        run.result = null
-        run.diagnostic = null
-        run.state = ChildRunState.RUNNING
-        runs.updateState(childId, ChildRunState.RUNNING)
-        // A fresh latch: the previous one is already open, and waitFor must be able to block on
-        // the follow-up turn as it did on the first.
-        run.resetSettled()
-        run.future = executor.submit { runToSettle(run, admitted) }
-        return describe(run)
     }
 
     override fun pendingNotices(parentSessionId: String): List<ChildNotice> =
@@ -406,23 +438,20 @@ class BackgroundSubagentRuntime(
         return record
     }
 
-    private fun enqueueNotice(run: LiveRun, result: ChildResult?) {
+    private fun completionNotice(run: LiveRun, result: ChildResult?): ChildNotice {
         val summary = when (run.state) {
             ChildRunState.COMPLETED -> "Delegated task \"${run.label}\" finished."
             ChildRunState.FAILED -> "Delegated task \"${run.label}\" failed."
             else -> "Delegated task \"${run.label}\" ended (${run.state})."
         }
-        enqueue(
-            ChildNotice(
-                id = run.childSessionId,
-                parentSessionId = run.parentSessionId,
-                childSessionId = run.childSessionId,
-                label = run.label,
-                state = run.state,
-                summary = summary,
-                // The body is what the parent would otherwise have received as a tool result.
-                body = result?.text ?: run.diagnostic,
-            ),
+        return ChildNotice(
+            id = run.childSessionId,
+            parentSessionId = run.parentSessionId,
+            childSessionId = run.childSessionId,
+            label = run.label,
+            state = run.state,
+            summary = summary,
+            body = result?.text ?: run.diagnostic,
         )
     }
 

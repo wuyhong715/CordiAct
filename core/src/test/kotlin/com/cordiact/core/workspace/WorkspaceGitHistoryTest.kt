@@ -7,6 +7,49 @@ import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.PersonIdent
 
 class WorkspaceGitHistoryTest {
+    @Test fun reportsStagedAndUnstagedMemoryChangesAgainstObservedHead() {
+        val root = Files.createTempDirectory("cordiact-memory-status").toFile()
+        try {
+            assertNull(WorkspaceGitHistory.memoryStatus(root))
+            Git.init().setDirectory(root).setInitialBranch("main").call().use { git ->
+                val initial = assertNotNull(WorkspaceGitHistory.memoryStatus(root))
+                assertNull(initial.head)
+                assertEquals("main", initial.headBranch)
+
+                val memory = File(root, "memory").apply { mkdir() }
+                val note = File(memory, "note.md").apply { writeText("original") }
+                git.add().addFilepattern("memory/note.md").call()
+                val ident = PersonIdent("CordiAct test", "test@example.invalid")
+                val commit = git.commit().setAuthor(ident).setCommitter(ident).setMessage("Baseline").call()
+                note.writeText("staged")
+                git.add().addFilepattern("memory/note.md").call()
+                note.writeText("unstaged")
+                File(memory, "new.md").writeText("untracked")
+                File(root, "private.txt").writeText("outside memory")
+                git.add().addFilepattern("private.txt").call()
+                val index = git.repository.indexFile.readBytes()
+
+                val status = assertNotNull(WorkspaceGitHistory.memoryStatus(root))
+                assertEquals(commit.name, status.head)
+                assertEquals(2, status.totalPaths)
+                assertEquals(listOf(
+                    WorkspaceGitChange("memory/new.md", setOf(WorkspaceGitChangeKind.UNTRACKED)),
+                    WorkspaceGitChange("memory/note.md", setOf(WorkspaceGitChangeKind.STAGED, WorkspaceGitChangeKind.UNSTAGED)),
+                ), status.changes)
+                val bounded = assertNotNull(WorkspaceGitHistory.memoryStatus(root, limit = 1))
+                assertEquals(2, bounded.totalPaths)
+                assertEquals(status.changes.take(1), bounded.changes)
+                assertContentEquals(index, git.repository.indexFile.readBytes())
+
+                git.repository.config.apply {
+                    setString("filter", "fixture", "clean", "cat")
+                    save()
+                }
+                assertNull(WorkspaceGitHistory.memoryStatus(root))
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun readsRealCommitTopologyAndScopesHistoryToHead() {
         val root = Files.createTempDirectory("cordiact-history").toFile()
         try {
