@@ -204,11 +204,12 @@ class ConversationTurnService(
         onUserMessagePersisted: (() -> Unit)? = null,
         userMetadataJson: String? = null,
         onModelCallStarted: ((ModelCall) -> Unit)? = null,
+        referenceContext: String? = null,
         onEvent: (ModelEvent) -> Unit,
     ): ModelCall {
         if (tools.isEmpty()) {
             toolContext.authoredPluginTurn?.close()
-            return submit(sessionId, model, text, emptyList(), parameters, systemContext, parts, onUserMessagePersisted, userMetadataJson, onEvent)
+            return submit(sessionId, model, text, listOfNotNull(referenceContext), parameters, systemContext, parts, onUserMessagePersisted, userMetadataJson, onEvent)
         }
         require(text.isNotBlank() || parts.isNotEmpty()) { "Message must not be blank" }
         val session = requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
@@ -295,7 +296,11 @@ class ConversationTurnService(
             check(!terminal.get()) { "Turn cancelled" }
             appendUserMessage(sessionId, text, parts, userMetadataJson)
             onUserMessagePersisted?.invoke()
-            val initial = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent)
+            val history = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent)
+            val initial = if (referenceContext == null) history else {
+                val beforeUser = history.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
+                history.toMutableList().apply { add(beforeUser, ModelMessage(MessageRole.USER, referenceContext)) }
+            }
             var noticesAcknowledged = false
             val effectiveContext = bindToolRegistrations(toolContext, tools).copy(onEvent = { event ->
                 roundEvents(event)

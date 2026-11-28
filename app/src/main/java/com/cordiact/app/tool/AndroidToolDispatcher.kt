@@ -28,6 +28,8 @@ import org.json.JSONObject
 class AndroidToolDispatcher(
     private val tools: ToolManagerService,
     private val sensitivePayloads: com.cordiact.core.security.SensitivePayloadRegistry? = null,
+    private val authorizeResult: (ToolInvocationContext, String, ToolArguments) -> Unit = { _, _, _ -> },
+    private val observeResult: (ToolInvocationContext, String, ToolArguments, ToolResult) -> Boolean = { _, _, _, _ -> false },
 ) : ToolDispatcher {
 
     override fun dispatch(context: ToolInvocationContext, call: ModelToolCall): ModelMessage {
@@ -38,6 +40,7 @@ class AndroidToolDispatcher(
         }
 
         val result = try {
+            authorizeResult(context, call.name, args)
             tools.invoke(context, call.name, args)
         } catch (e: ToolManagerException) {
             // Reported back to the model rather than thrown: a refused or unknown tool is
@@ -47,6 +50,12 @@ class AndroidToolDispatcher(
             return failure(call, "INVALID_ARGUMENT", "Arguments were not a JSON object")
         } catch (e: Exception) {
             return failure(call, "TOOL_FAILED", e.message ?: "Tool call failed")
+        }
+        val hideHistory = try {
+            observeResult(context, call.name, args, result)
+        } catch (_: Exception) {
+            result.sensitivePayload?.close()
+            return failure(call, "RESULT_UNAVAILABLE", "The tool result could not be admitted into this turn")
         }
         val sensitive = result.sensitivePayload
         if (sensitive != null) {
@@ -68,11 +77,11 @@ class AndroidToolDispatcher(
             toolCallId = call.id,
             toolName = call.name,
             // Host-only: never serialised to a provider, only persisted for replay.
-            metadataJson = renderMetadata(call.name, result.metadata),
+            metadataJson = if (hideHistory) null else renderMetadata(call.name, result.metadata),
             toolSuccess = (result.values["ok"] as? ToolValue.BooleanValue)?.value != false &&
                 !result.values.containsKey("error"),
             toolHistoryReceipt = result.historyReceipt,
-            suppressToolHistorySummary = sensitive != null,
+            suppressToolHistorySummary = sensitive != null || hideHistory,
         )
     }
 

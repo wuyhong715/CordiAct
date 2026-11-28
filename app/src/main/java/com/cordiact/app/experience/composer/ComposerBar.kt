@@ -93,11 +93,13 @@ internal fun ComposerBar(state: ExperienceState, composer: ComposerState, contro
             checkingLocal = false
         }
     }
+    val memoryCommand = composer.attachments.isEmpty() && com.cordiact.app.memory.isMemoryCommand(composer.text)
     fun submit() {
         if (state.loading || state.archived || state.running || state.stopping || checkingLocal ||
             composer.sendAvailability != ComposerRules.SendAvailability.READY) return
         val offer = localOffer
         if (offer != null && onSendLocal != null) onSendLocal(offer)
+        else if (memoryCommand) onSend(composer.text)
         else if (composer.model != null) {
             if (composer.localOnlyCount > 0) confirmLocal = true
             else onSend(composer.text)
@@ -164,7 +166,7 @@ internal fun ComposerBar(state: ExperienceState, composer: ComposerState, contro
     }
     val trailing: @Composable () -> Unit = {
         ComposerPermission(state.workspace?.id, composer.model, !state.running && !state.loading && !state.stopping && !waiting)
-        SendAction(state, composer, waiting, localReady = localOffer != null, checkingLocal = checkingLocal) {
+        SendAction(state, composer, waiting, localReady = localOffer != null || memoryCommand, checkingLocal = checkingLocal) {
             if (state.running) onStop() else if (waiting) waiting = false else if (composer.sendAvailability == ComposerRules.SendAvailability.WAIT_FOR_ATTACHMENTS) waiting = true else submit()
         }
     }

@@ -302,10 +302,15 @@ fun SettingsHost(vm: SettingsViewModel, initialLink: String? = null, onBack: () 
                         }
                     }
                     SettingsRoute.WORKSPACE_TOOLS -> WorkspaceToolsPage(state) { securityBusy = it }
+                    SettingsRoute.MEMORY -> if (packageApp != null && workspace != null) {
+                        if (!wide) WorkspaceScopePicker(state, scopePickerDisabled, ::selectScope)
+                        WorkspaceMemoryPage(packageApp, workspace.id) { navigate(SettingsRoute.ROLES) }
+                    } else Text("未选择工作区")
                     SettingsRoute.PROJECT_INSTRUCTIONS -> ProjectInstructionsPage(state, onDirty = { dirty = it }, onBusy = { securityBusy = it })
                     SettingsRoute.WORKSPACE_DEFAULTS -> {
                         WorkspaceDefaultsPage(state, agentPresets, busy, vm::selectWorkspace)
                         SettingsGroup {
+                            SettingsRow("工作区记忆", "回忆、来源和技能建议", GlyphName.File) { navigate(SettingsRoute.MEMORY) }
                             SettingsRow("项目指令", "AGENTS.md · 不授予权限", GlyphName.File) { navigate(SettingsRoute.PROJECT_INSTRUCTIONS) }
                             SettingsRow("Agent 预设库", "此客户端 · 系统提示词与默认模型", GlyphName.AgentPreset) { navigate(SettingsRoute.AGENT_PRESETS) }
                         }

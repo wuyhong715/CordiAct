@@ -312,7 +312,8 @@ class ToolLoopPlugin(
                 )
                 result.metadataJson?.let { evidence += ToolEvidence(call.name, it) }
                 val targetSessionId = context.sessionId ?: "ephemeral"
-                val gatedResult = gate?.gate(targetSessionId, result, limits.maxResultChars)
+                val gatedResult = gate?.takeUnless { dispatched.suppressToolHistorySummary }
+                    ?.gate(targetSessionId, result, limits.maxResultChars)
                     ?: if (result.content.length > limits.maxResultChars) {
                         result.copy(
                             content = result.content.substring(0, limits.maxResultChars) +

@@ -78,10 +78,19 @@ const val MAX_DIRECTORY_PAGE = 500
 const val MAX_RELATIVE_PATH_BYTES = 4096
 const val MAX_RELATIVE_PATH_DEPTH = 64
 
+/** A host-owned, read-only subtree projected into each workspace. */
+interface WorkspaceFileProjection {
+    val directory: String
+    fun present(workspaceId: String): Boolean
+    fun list(workspaceId: String, path: String, cursor: String?, limit: Int): WorkspaceFilePage
+    fun read(workspaceId: String, path: String, offset: Long, maxBytes: Int): WorkspaceFileContent
+}
+
 /** Protected service plugin; file access remains scoped through the validated Workspace root. */
 class FileManagerPlugin(
     private val workspaces: WorkspaceManagerService,
     private val backend: WorkspaceFileBackend,
+    private val projection: WorkspaceFileProjection? = null,
 ) : ManagedPlugin, WorkspaceFileService {
     override val spec: PluginSpec = fileManagerPluginSpec()
     @Volatile private var enabled = false
@@ -96,7 +105,23 @@ class FileManagerPlugin(
                 throw fileFailure(WorkspaceFileException.Code.SIZE_LIMIT_EXCEEDED, "Directory page limit exceeded")
             }
             validatePath(relativeDirectory, allowRoot = true)
-            backend.list(root, relativeDirectory, cursor, limit)
+            val mounted = projection
+            if (mounted != null && isProjected(relativeDirectory)) {
+                mounted.list(workspaceId, relativeDirectory, cursor, limit)
+            } else if (mounted != null && relativeDirectory.isEmpty()) {
+                val entry = WorkspaceFileEntry(mounted.directory, true, 0, null)
+                if (cursor == "projection-root") {
+                    WorkspaceFilePage(listOf(entry).filter { mounted.present(workspaceId) }, null)
+                } else {
+                    val page = backend.list(root, relativeDirectory, cursor, limit)
+                    val ordinary = page.entries.filterNot { it.name == mounted.directory }
+                    when {
+                        page.nextCursor != null || !mounted.present(workspaceId) -> page.copy(entries = ordinary)
+                        ordinary.size < limit -> WorkspaceFilePage((ordinary + entry).sortedBy { it.name }, null)
+                        else -> WorkspaceFilePage(ordinary, "projection-root")
+                    }
+                }
+            } else backend.list(root, relativeDirectory, cursor, limit)
         }
 
     override fun read(workspaceId: String, relativePath: String, offset: Long, maxBytes: Int): WorkspaceFileContent =
@@ -105,7 +130,8 @@ class FileManagerPlugin(
             if (offset < 0 || maxBytes !in 1..MAX_READ_BYTES) {
                 throw fileFailure(WorkspaceFileException.Code.SIZE_LIMIT_EXCEEDED, "Invalid read bounds")
             }
-            backend.read(root, relativePath, offset, maxBytes)
+            if (isProjected(relativePath)) requireNotNull(projection).read(workspaceId, relativePath, offset, maxBytes)
+            else backend.read(root, relativePath, offset, maxBytes)
         }
 
     override fun write(workspaceId: String, relativePath: String, bytes: ByteArray, expectedRevision: String?): WorkspaceFileMutation =
@@ -114,12 +140,14 @@ class FileManagerPlugin(
             if (bytes.size > MAX_FILE_BYTES) {
                 throw fileFailure(WorkspaceFileException.Code.SIZE_LIMIT_EXCEEDED, "File size limit exceeded")
             }
+            requireWritable(relativePath)
             backend.write(root, relativePath, bytes.copyOf(), expectedRevision)
         }
 
     override fun delete(workspaceId: String, relativePath: String, expectedRevision: String): WorkspaceFileMutation =
         withRoot(workspaceId) { root ->
             validatePath(relativePath, allowRoot = false)
+            requireWritable(relativePath)
             backend.delete(root, relativePath, expectedRevision)
         }
 
@@ -127,8 +155,16 @@ class FileManagerPlugin(
         withRoot(workspaceId) { root ->
             validatePath(sourceRelativePath, allowRoot = false)
             validatePath(destinationRelativePath, allowRoot = false)
+            requireWritable(sourceRelativePath)
+            requireWritable(destinationRelativePath)
             backend.move(root, sourceRelativePath, destinationRelativePath, expectedRevision)
         }
+
+    private fun isProjected(path: String): Boolean = projection?.directory == path.substringBefore('/')
+
+    private fun requireWritable(path: String) {
+        if (isProjected(path)) throw fileFailure(WorkspaceFileException.Code.INVALID_PATH, "Managed memory is read-only")
+    }
 
     private fun <T> withRoot(workspaceId: String, block: (java.io.File) -> T): T {
         return synchronized(operationLock) {
