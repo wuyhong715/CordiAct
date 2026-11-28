@@ -28,6 +28,7 @@ import com.cordiact.app.CordiActApplication
 import com.cordiact.app.memory.MemoryEntry
 import com.cordiact.app.memory.MemorySession
 import com.cordiact.app.memory.MemoryWorkspace
+import com.cordiact.app.memory.WorkspaceMemory
 import com.cordiact.app.experience.settings.components.SettingsGroup
 import com.cordiact.app.experience.settings.components.SettingsRow
 import kotlinx.coroutines.CancellationException
@@ -48,6 +49,7 @@ internal fun WorkspaceMemoryPage(app: CordiActApplication, workspace: String, on
     var draft by remember(workspace) { mutableStateOf("") }
     var legacy by remember(workspace) { mutableStateOf<List<Pair<String, String>>?>(null) }
     var legacyText by remember(workspace) { mutableStateOf<Pair<String, String>?>(null) }
+    var evidenceText by remember(workspace) { mutableStateOf<com.cordiact.app.memory.MemoryEvidence?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(workspace, revision) {
         val snapshot = withContext(Dispatchers.IO) { memory.state(workspace) to memory.hasModel() }
@@ -94,8 +96,12 @@ internal fun WorkspaceMemoryPage(app: CordiActApplication, workspace: String, on
         for (entry in current.visibleEntries()) {
             SettingsGroup {
                 Text(entry.text)
-                if (entry.sources.isNotEmpty()) Text(entry.sources.sorted().joinToString("\n") { "会话 $it · rollout_summaries/$it.md" },
-                    style = MaterialTheme.typography.bodySmall)
+                for (source in entry.sources.sorted()) {
+                    val evidence = current.publishedEvidence[source] ?: continue
+                    TextButton(onClick = { evidenceText = evidence }, enabled = !busy) {
+                        Text("来源 · ${evidence.title}")
+                    }
+                }
                 Row {
                     TextButton(onClick = { selected = entry; draft = entry.text; confirmation = "correct" }, enabled = !busy) { Text("纠正") }
                     TextButton(onClick = { selected = entry; confirmation = "forget" }, enabled = !busy) { Text("忘记") }
@@ -169,6 +175,17 @@ internal fun WorkspaceMemoryPage(app: CordiActApplication, workspace: String, on
             confirmButton = { TextButton(onClick = { legacy = null }) { Text("关闭") } },
         )
     }
+    evidenceText?.takeIf { current.publishedEvidence[it.sessionId] == it }?.let { evidence ->
+        AlertDialog(onDismissRequest = { evidenceText = null }, title = { Text(evidence.title) },
+            text = {
+                Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                    Text("来源会话 · ${evidence.sessionId}", style = MaterialTheme.typography.bodySmall)
+                    Text(evidence.text)
+                }
+            },
+            confirmButton = { TextButton(onClick = { evidenceText = null }) { Text("关闭") } },
+        )
+    }
     legacyText?.let { (path, text) ->
         AlertDialog(onDismissRequest = { legacyText = null }, title = { Text(path) },
             text = { Text(text, Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) },
@@ -184,14 +201,14 @@ internal fun WorkspaceMemoryPage(app: CordiActApplication, workspace: String, on
 }
 
 @Composable
-internal fun MemorySessionDialog(app: CordiActApplication, workspace: String, session: String, close: () -> Unit) {
+internal fun MemorySessionDialog(memory: WorkspaceMemory, workspace: String, session: String, close: () -> Unit) {
     var settings by remember(workspace, session) { mutableStateOf<MemorySession?>(null) }
     var enabled by remember(workspace, session) { mutableStateOf(false) }
     var error by remember(workspace, session) { mutableStateOf(false) }
     var busy by remember(workspace, session) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(workspace, session) {
-        val result = withContext(Dispatchers.IO) { app.workspaceMemory.state(workspace).enabled to app.workspaceMemory.controls(workspace, session) }
+        val result = withContext(Dispatchers.IO) { memory.state(workspace).enabled to memory.controls(workspace, session) }
         enabled = result.first
         settings = result.second
     }
@@ -200,8 +217,8 @@ internal fun MemorySessionDialog(app: CordiActApplication, workspace: String, se
         scope.launch {
             try {
                 settings = withContext(Dispatchers.IO) {
-                    app.workspaceMemory.setControls(workspace, session, read, contribute)
-                    app.workspaceMemory.controls(workspace, session)
+                    memory.setControls(workspace, session, read, contribute)
+                    memory.controls(workspace, session)
                 }
                 error = false
             } catch (cancelled: CancellationException) {
@@ -221,7 +238,7 @@ internal fun MemorySessionDialog(app: CordiActApplication, workspace: String, se
             Column {
                 if (current != null) {
                     MemorySwitch("读取工作区记忆", current.read, enabled && !busy) { save(it, current.contribute) }
-                    MemorySwitch("允许此会话贡献记忆", current.contribute, enabled && !busy && !current.crossWorkspace) { save(current.read, it) }
+                    MemorySwitch("允许此会话贡献记忆", current.contribute && !current.crossWorkspace, enabled && !busy && !current.crossWorkspace) { save(current.read, it) }
                     if (!enabled) Text("先在工作区设置中启用记忆。")
                     else if (current.crossWorkspace) Text("此会话读取过其他工作区的内容。")
                     else Text("关闭贡献会撤回此会话生成的记忆。")

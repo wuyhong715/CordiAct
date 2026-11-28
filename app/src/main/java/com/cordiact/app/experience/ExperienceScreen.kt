@@ -135,7 +135,7 @@ private fun ExperienceContent(
         }
     }
     memoryOwner?.let { owner ->
-        com.cordiact.app.experience.settings.MemorySessionDialog(settingsApp, owner.workspaceId, owner.sessionId) { memoryOwner = null }
+        com.cordiact.app.experience.settings.MemorySessionDialog(settingsApp.workspaceMemory, owner.workspaceId, owner.sessionId) { memoryOwner = null }
     }
     val memoryWorkspace = state.workspace
     val memorySession = state.sessionId

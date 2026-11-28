@@ -3,9 +3,9 @@ package com.cordiact.app.memory
 import com.cordiact.core.automation.AutomationPlugins
 import com.cordiact.core.mcp.MCP_PLUGIN_ID
 import com.cordiact.core.tool.GrantedScopeAccess
-import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDefinition
+import com.cordiact.core.tool.ToolDefinitionRegistry
 import com.cordiact.core.tool.ToolDescriptor
 import com.cordiact.core.tool.ToolInputSchema
 import com.cordiact.core.tool.ToolInvocationContext
@@ -20,7 +20,7 @@ internal class MemoryTools(
     private val isGeneratedSkill: (String, String) -> Boolean,
     private val owner: (String) -> String?,
 ) {
-    fun register(registry: InMemoryToolDefinitionRegistry) {
+    fun register(registry: ToolDefinitionRegistry) {
         tool(registry, SEARCH, "Search this workspace's memory for prior work, preferences and decisions.", listOf("query")) {
                 context, arguments ->
             val entries = memory.search(context.workspaceId, requireNotNull(context.sessionId), arguments.text("query"))
@@ -91,7 +91,7 @@ internal class MemoryTools(
     ))
 
     private fun tool(
-        registry: InMemoryToolDefinitionRegistry,
+        registry: ToolDefinitionRegistry,
         id: String,
         description: String,
         parameters: List<String>,
@@ -99,7 +99,9 @@ internal class MemoryTools(
     ) {
         registry.register(ToolDefinition(
             ToolDescriptor(id = id, name = id, description = description, ownerPluginId = "core.file-manager", defaultEnabled = true,
-                inputSchema = ToolInputSchema(parameters.map { ToolParameter(it, ToolValueType.STRING, required = true) }, allowAdditional = false)),
+                inputSchema = ToolInputSchema(parameters.map {
+                    ToolParameter(it, ToolValueType.STRING, required = true, sensitive = it == "text" || it == "query")
+                }, allowAdditional = false)),
             executor = execute.let { callback -> com.cordiact.core.tool.ToolExecutor { context, args -> callback(context, args) } },
         ))
     }

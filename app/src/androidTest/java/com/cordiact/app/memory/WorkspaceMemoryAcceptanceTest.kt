@@ -1,12 +1,19 @@
 package com.cordiact.app.memory
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cordiact.app.conversation.AndroidConversationSessionStore
+import com.cordiact.app.experience.settings.MemorySessionDialog
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelCall
 import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelId
+import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.SessionManagerPlugin
 import com.cordiact.core.memory.DeviceConditions
 import com.cordiact.core.tool.GrantedScope
@@ -19,11 +26,30 @@ import java.io.File
 import java.nio.file.Files
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceMemoryAcceptanceTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun conversationControlsCanBeChangedIndependentlyFromTheDialog() = withFixture {
+        memory.enable(a, true)
+        val session = sessions.createSession(a).id
+        compose.setContent {
+            MaterialTheme { MemorySessionDialog(memory, a, session) {} }
+        }
+        val toggles = SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState)
+        compose.waitUntil(5_000L) { compose.onAllNodes(toggles).fetchSemanticsNodes().size == 2 }
+        compose.onAllNodes(toggles)[0].performClick()
+        compose.waitUntil(5_000L) { !memory.controls(a, session).read }
+        assertTrue(memory.controls(a, session).contribute)
+        compose.onAllNodes(toggles)[1].performClick()
+        compose.waitUntil(5_000L) { !memory.controls(a, session).contribute }
+        assertFalse(memory.controls(a, session).read)
+    }
+
     @Test fun remembersAcrossSessionsAndKeepsWorkspacesSeparate() = withFixture {
         val legacy = File(workspaces.resolveRoot(a), "memory/MEMORY.md")
         check(legacy.parentFile!!.mkdirs())
@@ -74,6 +100,8 @@ class WorkspaceMemoryAcceptanceTest {
         assertTrue(projection.read(a, "memory/skills/gradle/SKILL.md", 0, 8192).bytes.decodeToString().contains("Gradle"))
         memory.setControls(a, fresh, read = false, contribute = true)
         assertNull(memory.summary(a, fresh))
+        val child = sessions.createChildSession(a, fresh, "Reader", SessionKind.SUBAGENT, 1).id
+        assertFalse(memory.canRead(a, child))
         memory.setControls(a, later, read = true, contribute = false)
         assertNull(memory.summary(a, sessions.createSession(a).id))
         assertTrue(memory.state(a).skills.isEmpty())

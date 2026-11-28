@@ -102,9 +102,10 @@ internal class WorkspaceMemory(
         }
     }
 
-    fun canRead(workspace: String, session: String?): Boolean =
-        session != null && sessions().getSession(session)?.workspaceId == workspace &&
-            db.workspace(workspace).enabled && db.session(workspace, session).read
+    fun canRead(workspace: String, session: String?): Boolean {
+        val owner = rootSession(session)?.takeIf { it.workspaceId == workspace } ?: return false
+        return db.workspace(workspace).enabled && db.session(workspace, owner.id).read
+    }
 
     fun summary(workspace: String, session: String): String? =
         if (!canRead(workspace, session)) null else renderSummary(db.workspace(workspace)).takeIf { it.isNotBlank() }
@@ -117,10 +118,10 @@ internal class WorkspaceMemory(
     }
 
     fun readEntry(workspace: String, session: String, id: String): MemoryEntry? {
-        check(canRead(workspace, session))
+        val owner = rootSession(session)?.takeIf { it.workspaceId == workspace } ?: return null
         return db.change {
             val state = workspace(workspace)
-            if (!state.enabled || !session(workspace, session).read) return@change null
+            if (!state.enabled || !session(workspace, owner.id).read) return@change null
             val entry = state.visibleEntries().firstOrNull { it.id == id } ?: return@change null
             if (entry.sources.isNotEmpty()) save(workspace, markUsed(state, entry.sources))
             entry
@@ -147,11 +148,11 @@ internal class WorkspaceMemory(
         val session = sessions().getSession(sessionId)?.takeIf(::isRoot) ?: return
         val workspace = session.workspaceId
         val state = db.workspace(workspace)
-        if (!state.enabled || session.createdAtMillis < state.since) return
+        if (!state.enabled || session.createdAtMillis <= state.since) return
         val queued = db.change {
             val current = session(workspace, sessionId)
             val latest = workspace(workspace)
-            if (!latest.enabled || session.createdAtMillis < latest.since || !eligible(latest, current)) return@change false
+            if (!latest.enabled || session.createdAtMillis <= latest.since || !eligible(latest, current)) return@change false
             save(workspace, sessionId, current.copy(completed = now()))
             true
         }
@@ -162,12 +163,12 @@ internal class WorkspaceMemory(
         val session = rootSession(sessionId) ?: return
         val workspace = session.workspaceId
         val state = db.workspace(workspace)
-        if (!crossWorkspace && !external && (!state.enabled || session.createdAtMillis < state.since || content.isNullOrBlank())) return
+        if (!crossWorkspace && !external && (!state.enabled || session.createdAtMillis <= state.since || content.isNullOrBlank())) return
         val invalidated = db.change {
             val current = workspace(workspace)
             val settings = session(workspace, session.id)
             val observation = content?.takeIf {
-                current.enabled && session.createdAtMillis >= current.since && settings.contribute &&
+                current.enabled && session.createdAtMillis > current.since && settings.contribute &&
                     !settings.crossWorkspace && !crossWorkspace &&
                     (!(settings.external || external) || current.allowExternal)
             }?.let { memoryText(it, 800) }?.takeIf { it.isNotBlank() }
@@ -292,16 +293,19 @@ internal class WorkspaceMemory(
         if (MemorySchedulingPolicy().evaluate(conditions, true) is SchedulingDecision.Defer) return false
         val settings = db.workspace(workspace)
         if (!settings.enabled) return true
-        val jobs = all.values.asSequence().filter { it.createdAtMillis >= settings.since && !isTurnActive(it.id) }
+        val jobs = all.values.asSequence().filter { it.createdAtMillis > settings.since && !isTurnActive(it.id) }
             .map { it to db.session(workspace, it.id) }
             .filter { (_, flags) -> flags.completed in 1..(currentTime - IDLE_MILLIS) && eligible(settings, flags) }
             .map { (session, flags) -> Triple(session, flags, extractionInput(session.id, flags)) }
-            .filter { (_, flags, input) -> flags.attempted != input.revision }
+            .filter { (session, flags, input) ->
+                settings.evidence[session.id]?.revision != input.revision &&
+                    flags.attempted != attemptKey(selected, input)
+            }
             .take(2).toList()
         var retry = false
         for ((session, flags, input) in jobs) {
             val snapshot = db.workspace(workspace)
-            if (!snapshot.enabled || isTurnActive(session.id) || session.createdAtMillis < snapshot.since ||
+            if (!snapshot.enabled || isTurnActive(session.id) || session.createdAtMillis <= snapshot.since ||
                 db.session(workspace, session.id) != flags || !eligible(snapshot, flags)) continue
             val engine = MemoryExtractionRunner({ input.turns }, generate, { selected })
             val outcome = engine.extract(workspace, session.id, conditions)
@@ -315,7 +319,7 @@ internal class WorkspaceMemory(
                 val sessionFlags = session(workspace, session.id)
                 if (!current.enabled || current.revision != snapshot.revision || sessionFlags != flags ||
                     isTurnActive(session.id) || extractionInput(session.id, flags).revision != input.revision) return@change
-                save(workspace, session.id, flags.copy(attempted = input.revision))
+                save(workspace, session.id, flags.copy(attempted = attemptKey(selected, input)))
                 val next = when (outcome) {
                     is ExtractionOutcome.Extracted -> {
                         val old = current.evidence[session.id]
@@ -363,6 +367,9 @@ internal class WorkspaceMemory(
     }
 
     private data class Input(val turns: List<SessionTurn>, val revision: String)
+
+    private fun attemptKey(model: ModelId, input: Input): String =
+        fingerprint("${model.providerId}:${model.modelId}:${input.revision}")
 
     private fun extractionInput(id: String, flags: MemorySession): Input {
         val rawTurns = sessions().messages(id).asSequence().filter { it.role == MessageRole.USER }.toList().takeLast(28)
