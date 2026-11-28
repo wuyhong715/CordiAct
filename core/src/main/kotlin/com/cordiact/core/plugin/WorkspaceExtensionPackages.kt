@@ -119,6 +119,7 @@ class WorkspaceExtensionPackages(
         internal val epoch: Long,
         val current: ExtensionPackageRecord?,
         internal val verified: SignedPackageCatalog.Verified? = null,
+        internal val agentOffer: AuthoredPackagePreviews.Offer? = null,
     ) {
         val sourceReceipt get() = verified?.sourceReceipt
         val manifest get() = artifact.manifest
@@ -168,6 +169,35 @@ class WorkspaceExtensionPackages(
             return installer.list(workspaceId).also { synchronized(lock) { profile() } }
         }
 
+        fun settingsRecord(packageId: String, sha256: String, isCurrent: () -> Boolean): ExtensionPackageRecord {
+            val (expected, epoch) = beginPreview()
+            val record = requireNotNull(installer.get(workspaceId, packageId)) { "PACKAGE_CONFIRMATION_EXPIRED" }
+            requireSameScope(expected, epoch)
+            check(record.manifest.sha256 == sha256 && isCurrent()) { "PACKAGE_CONFIRMATION_EXPIRED" }
+            return record
+        }
+
+        fun approveSetting(
+            record: ExtensionPackageRecord, fieldId: String, value: String, isCurrent: () -> Boolean,
+            write: (ExtensionPackageRecord, String, String) -> Unit,
+        ): CatalogConfigurationChange {
+            require(record.workspaceId == workspaceId)
+            val field = requireNotNull(record.manifest.client?.settingsPage?.fields?.singleOrNull { it.id == fieldId })
+            require(field.accepts(value))
+            val (expected, epoch) = beginPreview()
+            check(expected.accessEnvelope != AccessEnvelope.READ_ONLY && isCurrent()) { "PACKAGE_CONFIRMATION_EXPIRED" }
+            return CatalogConfigurationChange {
+                synchronized(operations) {
+                    val current = installer.get(workspaceId, record.manifest.id)
+                    synchronized(lock) {
+                        requireSameScope(expected, epoch)
+                        check(current?.installationId == record.installationId && isCurrent()) { "PACKAGE_CONFIRMATION_EXPIRED" }
+                        write(record, fieldId, value)
+                    }
+                }
+            }
+        }
+
         /** Read at most 32 KiB plus one byte from the one picker grant. No URI is persisted. */
         fun preview(source: InputStream): Preview {
             val (expected, epoch) = beginPreview()
@@ -193,6 +223,13 @@ class WorkspaceExtensionPackages(
             val artifact = load()
             require(artifact.format == ExtensionPackageArtifact.Format.LEGACY_AUTHORED)
             return previewArtifact(artifact, expected, epoch)
+        }
+
+        fun previewAgentPackage(offer: AuthoredPackagePreviews.Offer): Preview {
+            require(offer.workspaceId == workspaceId)
+            val (expected, epoch) = beginPreview()
+            check(offer.isCurrent) { "PACKAGE_CONFIRMATION_EXPIRED" }
+            return previewArtifact(offer.artifact, expected, epoch, agentOffer = offer)
         }
 
         fun signedPublishers(trustSourceId: String? = null): List<SignedPackageCatalog.PublisherSummary> {
@@ -283,6 +320,7 @@ class WorkspaceExtensionPackages(
         private fun previewArtifact(
             artifact: ExtensionPackageArtifact, expected: EffectiveSecurityProfile, epoch: Long,
             verified: SignedPackageCatalog.Verified? = null,
+            agentOffer: AuthoredPackagePreviews.Offer? = null,
         ): Preview {
             val id = artifact.manifest.id
             require(id !in reservedPackageIds) { "PACKAGE_ID_RESERVED" }
@@ -290,13 +328,14 @@ class WorkspaceExtensionPackages(
             val current = installer.get(workspaceId, id)
             return synchronized(lock) {
                 check(epoch == foregroundEpoch && profile() == expected) { "PACKAGE_CONFIRMATION_EXPIRED" }
-                Preview(this, artifact, expected, epoch, current, verified)
+                Preview(this, artifact, expected, epoch, current, verified, agentOffer)
             }
         }
 
         /** Capture approval synchronously at the user's click, before scheduling any I/O. */
         fun approveInstall(preview: Preview): Change {
             require(!preview.fromSavedTrial && preview.verified == null)
+            check(preview.agentOffer?.isCurrent != false) { "PACKAGE_CONFIRMATION_EXPIRED" }
             return approveArtifact(preview)
         }
 
@@ -321,8 +360,16 @@ class WorkspaceExtensionPackages(
         private fun approveArtifact(preview: Preview, revalidateSource: () -> Unit = {}): Change {
             require(preview.owner === this)
             return approve(preview.profile, requireStopped = preview.current, expectedEpoch = preview.epoch) { publish ->
+                preview.agentOffer?.commit { Unit }
                 revalidateSource()
-                installer.install(workspaceId, preview.artifact, preview.current?.installationId, preview.manifest.capabilities, publish)
+                val result = installer.install(workspaceId, preview.artifact, preview.current?.installationId, preview.manifest.capabilities) { commit ->
+                    publish {
+                        val offer = preview.agentOffer
+                        if (offer == null) commit() else offer.commit(commit)
+                    }
+                }
+                if (result is ExtensionPackageChange.Applied || result is ExtensionPackageChange.Unchanged) preview.agentOffer?.close()
+                result
             }
         }
 

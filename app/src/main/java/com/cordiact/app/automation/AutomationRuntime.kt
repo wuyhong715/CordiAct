@@ -3,6 +3,9 @@ package com.cordiact.app.automation
 import android.content.Context
 import com.cordiact.app.browser.BrowserPlugin
 import com.cordiact.app.browser.BrowserSessionPool
+import com.cordiact.app.browser.BrowserSessions
+import com.cordiact.core.execution.JSchSshService
+import com.cordiact.core.execution.SshExecutionService
 import com.cordiact.app.browser.registerBrowserTools
 import com.cordiact.app.display.BackgroundScreenDriver
 import com.cordiact.app.display.DisplayPlugin
@@ -41,7 +44,13 @@ import com.cordiact.core.tool.ToolDefinitionRegistry
  * SSH and Termux plugins provide execution backends for remote hosts and the
  * local Termux Linux environment.
  */
-class AutomationRuntime(context: Context) {
+class AutomationRuntime(
+    context: Context,
+    val mainDriver: ScreenDriver = MainScreenDriver(context.applicationContext),
+    val browserPool: BrowserSessions = BrowserSessionPool(context.applicationContext),
+    sshService: SshExecutionService = JSchSshService(),
+    createTermuxBridge: (Context, (String) -> Pair<Int, String>) -> TermuxBridge = { app, shell -> TermuxBridge(app, shell) },
+) {
 
     private val appContext = context.applicationContext
 
@@ -63,8 +72,6 @@ class AutomationRuntime(context: Context) {
     val privilegePlugin = PrivilegePlugin(privilegeService)
     val displayPlugin = DisplayPlugin()
 
-    val mainDriver: ScreenDriver = MainScreenDriver(appContext)
-
     private val backgroundDrivers = mutableListOf<BackgroundScreenDriver>()
 
     val screenService = ScreenService(
@@ -77,24 +84,20 @@ class AutomationRuntime(context: Context) {
     val screenGuard = ScreenGuard(ConfirmationGateImpl(appContext))
     val screenPlugin = ScreenPlugin(screenService)
 
-    val browserPool = BrowserSessionPool(appContext)
     val browserPlugin = BrowserPlugin(browserPool)
 
     val sshHostStore = SshHostStore(appContext)
-    val sshPlugin = SshPlugin(hostStore = sshHostStore)
+    val sshPlugin = SshPlugin(service = sshService, hostStore = sshHostStore)
 
-    val termuxBridge = TermuxBridge(
-        appContext,
-        privilegedShellRunner = { cmd ->
-            val status = privilegeRouter.status()
-            if (status.ready) {
-                val res = privilegeRouter.exec(cmd)
-                res.exitCode to res.stdout
-            } else {
-                -1 to (status.reason ?: "privileged router not ready")
-            }
-        },
-    )
+    val termuxBridge = createTermuxBridge(appContext) { cmd ->
+        val status = privilegeRouter.status()
+        if (status.ready) {
+            val res = privilegeRouter.exec(cmd)
+            res.exitCode to res.stdout
+        } else {
+            -1 to (status.reason ?: "privileged router not ready")
+        }
+    }
     val termuxPlugin = TermuxPlugin(bridge = termuxBridge)
 
     /** Returns the background driver for [handle], creating it on first use. */

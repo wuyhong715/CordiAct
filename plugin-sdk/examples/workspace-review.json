@@ -1,0 +1,41 @@
+{
+  "id": "workspace-review",
+  "version": "1.0.0",
+  "title": "工作区审阅",
+  "description": "用工作区设置选择摘要形式，在会话检查器打开审阅命令。",
+  "tools": [
+    { "name": "summary", "description": "整理审阅文字", "entry": "workspace-review.ts", "useSettings": true },
+    { "name": "checklist", "description": "读取审阅清单", "kind": "static_text", "text": "核对结论、证据与剩余事项。" },
+    { "name": "trim-text", "description": "去掉两端空白", "kind": "text_transform", "operation": "trim" }
+  ],
+  "commands": [
+    { "name": "workspace-review", "aliases": ["wreview"], "description": "显示审阅清单", "text": "核对结论、证据与剩余事项。" }
+  ],
+  "client": {
+    "settingsPage": {
+      "title": "审阅设置",
+      "description": "设置改变摘要工具下一次调用的输出。",
+      "fields": [
+        { "id": "add-label", "label": "添加审阅标签", "type": "boolean", "default": false },
+        { "id": "letter-case", "label": "英文字母大小写", "type": "enum", "default": "original", "options": ["original", "uppercase"] }
+      ]
+    },
+    "sessionActions": [
+      { "id": "insert-review", "label": "填入审阅命令", "command": "workspace-review" }
+    ],
+    "components": [
+      { "id": "workspace-note", "slot": "workspace.sidebar", "label": "审阅提示", "nodes": [{ "text": "审阅设置只作用于当前工作区。" }] },
+      { "id": "review-menu", "slot": "session.inspector", "label": "审阅菜单", "nodes": [{ "action": "insert-review" }] }
+    ]
+  },
+  "agent": {
+    "presets": [
+      {
+        "name": "review",
+        "title": "审阅会话",
+        "instructions": "核对用户给出的结论与证据。区分已验证结果和待验证事项。",
+        "tools": ["extension.pkg.workspace-review.summary"]
+      }
+    ]
+  }
+}

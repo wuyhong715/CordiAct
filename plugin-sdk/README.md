@@ -1,6 +1,6 @@
 # CordiAct 插件 SDK
 
-本 SDK 提供文本工具类型和 v4 扩展包打包命令。插件开发者可在自己的项目编写 TypeScript，在 Android 10 或更高版本的 CordiAct 安装生成的 JSON。
+本 SDK 提供 `ExtensionManifest` 类型、扩展包打包和离线签发命令。打包器根据实际贡献选择 v1–v17 中适用的最低清单版本。脚本贡献在 Android 10 或更高版本的隔离进程中运行。
 
 1. 在此目录执行 `npm ci`，用 `npm test` 运行打包回归和示例类型检查。
 2. 将 `examples/line-counter.ts` 和配套清单作为起点。每个入口应默认导出一个接收字符串并同步返回字符串的函数。入口内部可以定义辅助函数并使用类型导入。
@@ -24,6 +24,18 @@
 [`examples/review-subagent.json`](examples/review-subagent.json) 演示纯文本子 Agent 预设。用户启用后，父 Agent 可通过 `list_children` 查看预设，并在 `delegate_task` 中传入 `preset: "review-subagent.review"`。
 
 [`examples/conversation-views.json`](examples/conversation-views.json) 演示助手消息节点和本包工具的成功结果卡，安装并启用后可在会话中看到附加展示。
+
+## 作者检查与工作区组合
+
+`node bin/cordiact-pack.mjs --check examples/workspace-review.json` 检查源清单和脚本入口，打印版本、能力及贡献摘要。打包工具支持 `static_text`、`text_transform` 和 `text_script` 三种文本工具。可用 `ExtensionManifest` 为源清单对象提供类型检查；以宿主对生成制品的验证为安装依据。
+
+[审阅工作区样例](examples/workspace-review.json)组合了三类工具、工作区设置、侧栏说明、会话检查器动作和会话预设：
+
+1. 打包并导入启用。在「插件与连接」打开「审阅设置」，改变标签和大小写，再调用摘要工具。
+2. 在工作区侧栏打开「审阅提示」。有工具详情时，从会话检查器打开「审阅菜单」，将同包命令填入当前草稿。
+3. 在会话工具栏选择「审阅会话」。会话继续沿用所选模型，工具列表与当前权限及预设工具列表取交集。停用该包后可在会话工具栏恢复默认设置。
+
+前台 Agent 可以通过文件工具编写 `plugins/packages/<包 ID>.json`，再调用 `workspace.plugins.author` 的 `preview_package`。用户可在工作区插件页检查请求的精确版本，批准安装后再单独启用。
 
 ## 签发与发布
 

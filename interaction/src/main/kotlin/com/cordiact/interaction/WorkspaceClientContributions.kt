@@ -26,6 +26,8 @@ class WorkspaceClientContributions(
     class SettingsPage internal constructor(
         val ownerPluginId: String,
         val description: ExtensionPackageSettingsPage,
+        val sha256: String,
+        val isCurrent: () -> Boolean,
     )
 
     class SessionAction internal constructor(
@@ -141,7 +143,9 @@ class WorkspaceClientContributions(
         val registration = Registration(context, admitted, Group(
             workspaceId = workspace,
             settings = client.settingsPage?.let {
-                SettingsPage(instance.pluginId, it.copy(rows = Collections.unmodifiableList(it.rows.toList())))
+                SettingsPage(instance.pluginId, it.copy(rows = Collections.unmodifiableList(it.rows.toList())), manifest.sha256) {
+                    context.isContributionActive() && admitted()
+                }
             },
             actions = actions,
             messageNodes = client.conversation?.messages.orEmpty().associate { view ->

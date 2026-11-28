@@ -14,7 +14,7 @@ import com.cordiact.core.plugin.ServiceKey
 import com.cordiact.interaction.TrustedWorkbenchTabs
 import com.cordiact.interaction.WorkspaceClientContributions.SessionActionOffer
 
-enum class ClientComponentSlot { SESSION_TOOLBAR, COMPOSER_ACCESSORIES }
+enum class ClientComponentSlot { SESSION_TOOLBAR, COMPOSER_ACCESSORIES, WORKSPACE_SIDEBAR, SESSION_INSPECTOR }
 
 interface ClientComponent {
     @Composable fun Content(host: ClientComponentHost)

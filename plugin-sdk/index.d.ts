@@ -13,6 +13,7 @@ export interface AgentContribution {
   beforeTool?: readonly BeforeToolDeclaration[];
   beforeTurn?: BeforeTurnDeclaration;
   subagents?: readonly SubagentPresetDeclaration[];
+  presets?: readonly SessionPresetDeclaration[];
 }
 
 export interface SubagentPresetDeclaration {
@@ -75,7 +76,7 @@ export type ClientComponentNode =
 
 export interface ClientComponentDeclaration {
   id: string;
-  slot: 'session.toolbar' | 'composer.accessories';
+  slot: 'session.toolbar' | 'composer.accessories' | 'workspace.sidebar' | 'session.inspector';
   label: string;
   nodes: readonly ClientComponentNode[];
 }
@@ -86,4 +87,63 @@ export interface ModelProviderDeclaration {
   protocol: 'OPENAI_CHAT_COMPLETIONS' | 'OPENAI_RESPONSES' | 'ANTHROPIC_MESSAGES' | 'GEMINI_GENERATE_CONTENT';
   endpoint: string;
   models: readonly string[];
+}
+
+export type SettingValue = boolean | string;
+export type ConfiguredTextTool = (text: string, settings: Readonly<Record<string, SettingValue>>) => string;
+
+export type SettingsField =
+  | { id: string; label: string; type: 'boolean'; default: boolean }
+  | { id: string; label: string; type: 'enum'; default: string; options: readonly string[] };
+
+export interface SettingsPage {
+  title: string;
+  description: string;
+  rows?: readonly { label: string; value: string }[];
+}
+
+export interface ClientContribution {
+  settingsPage?: SettingsPage & { fields?: readonly SettingsField[] };
+  workbenchPanel?: SettingsPage & { controls?: readonly WorkbenchControl[] };
+  sessionActions?: readonly { id: string; label: string; command: string }[];
+  conversation?: ConversationViews;
+  components?: readonly ClientComponentDeclaration[];
+}
+
+interface ToolDeclarationIdentity { name: string; description: string }
+
+export type ToolDeclaration = ToolDeclarationIdentity & (
+  | { kind: 'static_text'; text: string }
+  | { kind: 'text_transform'; operation: 'trim' | 'uppercase' | 'lowercase' }
+  | { kind?: 'text_script'; entry: string; useSettings?: true }
+);
+
+export interface CommandDeclaration {
+  name: string;
+  aliases: readonly string[];
+  description: string;
+  text: string;
+}
+
+export interface SessionPresetDeclaration {
+  name: string;
+  title: string;
+  instructions: string;
+  tools: readonly string[];
+}
+
+export interface ExtensionManifest {
+  id: string;
+  version: string;
+  title: string;
+  description: string;
+  tools?: readonly ToolDeclaration[];
+  commands?: readonly CommandDeclaration[];
+  client?: ClientContribution;
+  agent?: AgentContribution;
+  providers?: {
+    search?: readonly { name: string; title: string; entry: string }[];
+    model?: readonly ModelProviderDeclaration[];
+  };
+  workflows?: readonly WorkflowDeclaration[];
 }

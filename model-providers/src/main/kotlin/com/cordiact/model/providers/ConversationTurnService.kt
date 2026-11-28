@@ -27,11 +27,13 @@ import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.ModelMessage
+import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.conversation.ModelToolSpec
 import com.cordiact.core.conversation.ToolHistoryProvenance
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
+import com.cordiact.core.plugin.PackageAgentContributions.SessionPreset
 import com.cordiact.core.plugin.PackageTurnRejected
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.toolloop.ToolDispatcher
@@ -204,20 +206,32 @@ class ConversationTurnService(
         onUserMessagePersisted: (() -> Unit)? = null,
         userMetadataJson: String? = null,
         onModelCallStarted: ((ModelCall) -> Unit)? = null,
+        sessionPreset: SessionPreset? = null,
         onEvent: (ModelEvent) -> Unit,
     ): ModelCall {
-        if (tools.isEmpty()) {
-            toolContext.authoredPluginTurn?.close()
-            return submit(sessionId, model, text, emptyList(), parameters, systemContext, parts, onUserMessagePersisted, userMetadataJson, onEvent)
-        }
         require(text.isNotBlank() || parts.isNotEmpty()) { "Message must not be blank" }
+        check(sessionPreset?.isCurrent() != false) { PRESET_WITHDRAWN }
+        val offeredTools = sessionPreset?.let { preset -> tools.filter { it.name in preset.profile.toolRefs } } ?: tools
+        if (offeredTools.isEmpty()) {
+            toolContext.authoredPluginTurn?.close()
+            return runTurn(sessionId, model, text.trim(), emptyList(), parameters, systemContext, onEvent,
+                parts, onUserMessagePersisted, userMetadataJson, sessionPreset, onModelCallStarted.takeIf { sessionPreset != null })
+        }
         val session = requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
+        check(sessionPreset == null || (sessionPreset.profile.workspaceId == session.workspaceId && session.kind == SessionKind.USER)) {
+            PRESET_WITHDRAWN
+        }
         check(activeSessions.add(sessionId)) { "A model turn is already active for this Session" }
 
         val run = ToolTurnRun(toolContext.authoredPluginTurn)
         val terminal = run.terminal
         val controller = run.controller
         activeCallsBySession[sessionId] = controller
+        val presetUse = sessionPreset?.observeRetirement(controller::cancel)
+        fun checkCurrent() {
+            check(sessionPreset?.isCurrent() != false) { PRESET_WITHDRAWN }
+            check(!terminal.get()) { "Turn cancelled" }
+        }
         var inputTokens: Long? = null
         var outputTokens: Long? = null
         var outputLimitReached = false
@@ -289,28 +303,32 @@ class ConversationTurnService(
         }
         try {
             onModelCallStarted?.invoke(controller)
-            check(!terminal.get()) { "Turn cancelled" }
+            checkCurrent()
             val pending = notices?.pending(sessionId).orEmpty()
             checkUserTurn(session.workspaceId, text, parts)
-            check(!terminal.get()) { "Turn cancelled" }
+            checkCurrent()
             appendUserMessage(sessionId, text, parts, userMetadataJson)
             onUserMessagePersisted?.invoke()
             val initial = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent)
             var noticesAcknowledged = false
-            val effectiveContext = bindToolRegistrations(toolContext, tools).copy(onEvent = { event ->
+            val effectiveContext = bindToolRegistrations(toolContext, offeredTools).copy(onEvent = { event ->
                 roundEvents(event)
                 if (!terminal.get()) toolContext.onEvent?.invoke(event)
             })
-            val providerTools = tools.map { it.copy(registration = null) }
+            val providerTools = offeredTools.map { it.copy(registration = null) }
+            val allowedToolNames = offeredTools.mapTo(hashSetOf()) { it.name }
             val guardedDispatcher = ToolDispatcher { context, call ->
-                check(!terminal.get()) { "Turn cancelled" }
-                dispatcher.dispatch(context, call)
+                checkCurrent()
+                if (sessionPreset != null && call.name !in allowedToolNames) {
+                    ModelMessage(MessageRole.TOOL, "Tool unavailable for this session preset", toolSuccess = false,
+                        toolCallId = call.id, toolName = call.name)
+                } else dispatcher.dispatch(context, call)
             }
             val outcome = toolLoop.run(effectiveContext, initial, guardedDispatcher, finalizeWithoutTools = { messages ->
-                check(!terminal.get()) { "Turn cancelled" }
+                checkCurrent()
                 sendRound(sessionId, model, messages, emptyList(), parameters, run, roundEvents)
             }) { messages ->
-                check(!terminal.get()) { "Turn cancelled" }
+                checkCurrent()
                 sendRound(sessionId, model, messages, providerTools, parameters, run, roundEvents).also {
                     if (!noticesAcknowledged) noticesAcknowledged = acknowledgeNotices(sessionId, pending)
                 }
@@ -333,6 +351,7 @@ class ConversationTurnService(
                 reasoning = synchronized(traceLock) { traceReasoning.toString().takeIf { it.isNotBlank() } },
                 tools = synchronized(traceLock) { traceTools.toList() },
             )
+            if (sessionPreset != null) checkCurrent()
             if (finalText.isNotBlank()) sessions.appendMessage(sessionId, MessageRole.ASSISTANT, finalText,
                 completionMetadata(evidence, outputLimitReached, toolLimitReached, turnTrace))
             run.closeAuthoring()
@@ -353,12 +372,14 @@ class ConversationTurnService(
             run.round.getAndSet(null)?.cancel()
             if (activeCallsBySession.remove(sessionId, controller)) activeSessions.remove(sessionId)
             val code = when {
+                sessionPreset?.isCurrent() == false -> "session_preset_withdrawn"
                 terminal.get() -> "turn_cancelled"
                 error is PackageTurnRejected -> "turn_blocked"
                 else -> "tool_loop_error"
             }
-            onEvent(ModelEvent.Failed(code, error.message ?: "Tool loop failed"))
+            onEvent(ModelEvent.Failed(code, if (code == "session_preset_withdrawn") PRESET_WITHDRAWN else error.message ?: "Tool loop failed"))
         } finally {
+            presetUse?.close()
             terminal.set(true)
             run.closeAuthoring()
             // A terminal callback may already have started a new turn. Never clear its ownership.
@@ -619,8 +640,14 @@ class ConversationTurnService(
         userParts: List<MessagePart> = emptyList(),
         onUserMessagePersisted: (() -> Unit)? = null,
         userMetadataJson: String? = null,
+        sessionPreset: SessionPreset? = null,
+        onModelCallStarted: ((ModelCall) -> Unit)? = null,
     ): ModelCall {
+        check(sessionPreset?.isCurrent() != false) { PRESET_WITHDRAWN }
         val session = requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
+        check(sessionPreset == null || (sessionPreset.profile.workspaceId == session.workspaceId && session.kind == SessionKind.USER)) {
+            PRESET_WITHDRAWN
+        }
         check(activeSessions.add(sessionId)) { "A model turn is already active for this Session" }
         if (userText != null) {
             try {
@@ -632,16 +659,43 @@ class ConversationTurnService(
                 return ModelCall {}
             }
         }
+        val pending = try {
+            // The durable queue wins at the head of a turn. Drop the mid-turn shadow copy.
+            notices?.pending(sessionId).orEmpty().also { inbox?.drain(sessionId) }
+        } catch (failure: Exception) {
+            activeSessions.remove(sessionId)
+            throw failure
+        }
         val terminal = AtomicBoolean(false)
         val callbackLock = Any()
+        val pendingCall = java.util.concurrent.atomic.AtomicReference<ModelCall?>(null)
+        val presetUse = java.util.concurrent.atomic.AtomicReference<AutoCloseable?>(null)
+        lateinit var controller: ModelCall
+        fun finish(): Boolean {
+            if (!terminal.compareAndSet(false, true)) return false
+            activeCallsBySession.remove(sessionId, controller)
+            activeSessions.remove(sessionId)
+            presetUse.getAndSet(null)?.close()
+            return true
+        }
+        fun cancel(withdrawn: Boolean) {
+            val provider = synchronized(callbackLock) {
+                if (!finish()) return
+                pendingCall.getAndSet(null)
+            }
+            provider?.cancel()
+            if (withdrawn) onEvent(ModelEvent.Failed("session_preset_withdrawn", PRESET_WITHDRAWN))
+        }
+        controller = ModelCall { cancel(withdrawn = false) }
+        activeCallsBySession[sessionId] = controller
+        val subscription = sessionPreset?.observeRetirement { cancel(withdrawn = true) }
+        synchronized(callbackLock) {
+            if (terminal.get()) subscription?.close() else presetUse.set(subscription)
+        }
         val reply = StringBuilder()
         val turnStartedAt = System.currentTimeMillis()
         val traceReasoning = StringBuilder()
 
-        val pending = notices?.pending(sessionId).orEmpty()
-        // The durable queue wins at the head of a turn; drop the mid-turn shadow copy so the same
-        // report is not delivered twice.
-        inbox?.drain(sessionId)
         fun withTransientContext(projected: List<ModelMessage>): List<ModelMessage> =
             if (transientContext.isEmpty()) projected else projected + ModelMessage(
                 MessageRole.USER,
@@ -649,6 +703,12 @@ class ConversationTurnService(
                     transientContext.joinToString("\n\n"),
             )
         val history = try {
+            onModelCallStarted?.invoke(controller)
+            if (terminal.get()) return controller
+            if (sessionPreset?.isCurrent() == false) {
+                cancel(withdrawn = true)
+                return controller
+            }
             // A woken turn has no user message to persist: the report block is its trigger, and
             // storing one would put words in the user's mouth on the next replay.
             if (userText != null) {
@@ -657,16 +717,19 @@ class ConversationTurnService(
             }
             withTransientContext(buildProjectedHistory(sessionId, model, systemContext, pending, onEvent))
         } catch (failure: Exception) {
-            activeSessions.remove(sessionId)
+            synchronized(callbackLock) { finish() }
             throw failure
         }
-
-        val pendingCall = java.util.concurrent.atomic.AtomicReference<ModelCall?>(null)
 
         // Only the currently dispatched request can publish events or install its cancellation handle.
         // Some adapters call back synchronously, including during generate().
         var currentAttempt = 0
         fun issue(historyToSend: List<ModelMessage>, attempt: Int) {
+            if (terminal.get()) return
+            if (sessionPreset?.isCurrent() == false) {
+                cancel(withdrawn = true)
+                return
+            }
             val call = try {
                 models.generate(
                     ModelGenerationRequest(
@@ -680,6 +743,11 @@ class ConversationTurnService(
                 ) { event ->
                     synchronized(callbackLock) {
                         if (terminal.get() || attempt != currentAttempt || event.isHostToolLifecycle()) return@generate
+                        if (sessionPreset?.isCurrent() == false) {
+                            finish()
+                            onEvent(ModelEvent.Failed("session_preset_withdrawn", PRESET_WITHDRAWN))
+                            return@generate
+                        }
                         when (event) {
                             is ModelEvent.Delta -> reply.append(event.text)
                             is ModelEvent.Thinking -> {
@@ -705,8 +773,7 @@ class ConversationTurnService(
                                         sessions.appendMessage(sessionId, MessageRole.ASSISTANT, reply.toString(),
                                             completionMetadata(null, event.outputLimitReached, trace = turnTrace))
                                     } catch (_: Exception) {
-                                        terminal.set(true)
-                                        activeSessions.remove(sessionId)
+                                        finish()
                                         onEvent(ModelEvent.Failed("persistence_error", "Could not save model reply"))
                                         return@generate
                                     }
@@ -737,8 +804,7 @@ class ConversationTurnService(
                             else -> Unit
                         }
                         if (event is ModelEvent.Completed || event is ModelEvent.Failed) {
-                            terminal.set(true)
-                            activeSessions.remove(sessionId)
+                            finish()
                             // Fired outside the caller's turn so the host can schedule work that
                             // must not delay the user's next request.
                             runCatching { onTurnCompleted?.invoke(sessionId) }
@@ -748,37 +814,24 @@ class ConversationTurnService(
                 }
             } catch (_: Exception) {
                 synchronized(callbackLock) {
-                    if (attempt == currentAttempt && terminal.compareAndSet(false, true)) {
-                        activeSessions.remove(sessionId)
+                    if (attempt == currentAttempt && finish()) {
                         runCatching { onTurnCompleted?.invoke(sessionId) }
                         onEvent(ModelEvent.Failed("dispatch_error", "Model request could not be started"))
                     }
                 }
                 return
             }
-            synchronized(callbackLock) {
-                if (attempt == currentAttempt && !terminal.get()) pendingCall.set(call)
+            val accepted = synchronized(callbackLock) {
+                if (attempt == currentAttempt && !terminal.get()) {
+                    pendingCall.set(call)
+                    true
+                } else false
             }
+            if (!accepted && sessionPreset != null) call.cancel()
         }
 
         issue(history, 0)
-
-        val call = ModelCall {
-            val provider = synchronized(callbackLock) {
-                if (terminal.compareAndSet(false, true)) {
-                    activeCallsBySession.remove(sessionId)
-                    activeSessions.remove(sessionId)
-                    pendingCall.getAndSet(null)
-                } else null
-            }
-            // A provider may hold its own callback lock when it calls back into this turn.
-            provider?.cancel()
-        }
-        synchronized(callbackLock) {
-            // Some adapters complete inline, before generate() returns. Do not retain a dead call.
-            if (!terminal.get()) activeCallsBySession[sessionId] = call
-        }
-        return call
+        return controller
     }
 
     private fun acknowledgeNotices(sessionId: String, pending: List<TurnNotice>): Boolean =
@@ -990,3 +1043,5 @@ internal fun noticeBlock(notices: List<TurnNotice>): String? {
         },
     )
 }
+
+private const val PRESET_WITHDRAWN = "会话预设不可用，请重新选择预设或恢复默认"

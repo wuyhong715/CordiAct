@@ -52,6 +52,7 @@ internal fun LandscapeWorkbench(
     resultCardFor: (ToolActivity) -> com.cordiact.interaction.ToolResultCard? = { null },
     docked: (@Composable (Modifier, (ToolActivity) -> Unit, (String) -> Unit) -> Unit)? = null,
     toolbarComponents: (@Composable () -> Unit)? = null,
+    inspectorComponents: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val backdrop = remember { HazeState() }
@@ -100,9 +101,13 @@ internal fun LandscapeWorkbench(
         if (sessionPluginOpen) {
             Box(modifier.testTag("landscape-session-plugin-detail"), propagateMinConstraints = true) { pluginDetailContent() }
         } else if (visibleDetail != null) {
-            WorkbenchDetail(visibleDetail, state.approvals, failures,
-                tools.firstOrNull { it.id == tool?.id } ?: tool, artifacts.firstOrNull { it.id == artifactId },
-                activity, ownerLabel, onOpenApproval, closeDetail, inspectTool, modifier, resultCardFor)
+            Column(modifier) {
+                inspectorComponents()
+                WorkbenchDetail(visibleDetail, state.approvals, failures,
+                    tools.firstOrNull { it.id == tool?.id } ?: tool, artifacts.firstOrNull { it.id == artifactId },
+                    activity, ownerLabel, onOpenApproval, closeDetail, inspectTool,
+                    Modifier.weight(1f).fillMaxWidth(), resultCardFor)
+            }
         }
     }
     BackHandler(hasInspector, onBack = closeDetail)

@@ -314,6 +314,7 @@ class BundledConversationPlugins private constructor(
         workbenchTabs.refresh()
         clientComponentSlots.refresh()
         toolResultCards.refresh()
+        packageAgentContributions.refreshSessionPresets()
     }
     val toolContributions = com.cordiact.core.plugin.PluginToolContributions(registry)
 
@@ -322,6 +323,8 @@ class BundledConversationPlugins private constructor(
             val slot = when (component.description.slot) {
                 com.cordiact.core.plugin.ExtensionPackageComponentSlot.SESSION_TOOLBAR -> com.cordiact.app.experience.ClientComponentSlot.SESSION_TOOLBAR
                 com.cordiact.core.plugin.ExtensionPackageComponentSlot.COMPOSER_ACCESSORIES -> com.cordiact.app.experience.ClientComponentSlot.COMPOSER_ACCESSORIES
+                com.cordiact.core.plugin.ExtensionPackageComponentSlot.WORKSPACE_SIDEBAR -> com.cordiact.app.experience.ClientComponentSlot.WORKSPACE_SIDEBAR
+                com.cordiact.core.plugin.ExtensionPackageComponentSlot.SESSION_INSPECTOR -> com.cordiact.app.experience.ClientComponentSlot.SESSION_INSPECTOR
             }
             clientComponentSlots.register(context, slot, context.id.pluginId, com.cordiact.app.experience.PackageSlotComponent(component), admitted = admitted)
         }) { context, panel, admitted ->
@@ -339,8 +342,11 @@ class BundledConversationPlugins private constructor(
             workbenchTabs.refresh()
             clientComponentSlots.refresh()
             packageModelContributions.refresh()
+            packageAgentContributions.retireUnavailableSessionPresets()
         },
     ) { record, admitted ->
+        val presetPublication = record.takeUnless { it.manifest.agent?.presets.isNullOrEmpty() }
+            ?.let(sessionPackagePresets::openPublication)
         DeclarativePackagePlugin(
             manifest = record.manifest,
             kernel = pluginKernel,
@@ -357,9 +363,17 @@ class BundledConversationPlugins private constructor(
             searchContributions = searchRegistry?.let { com.cordiact.core.plugin.PackageSearchContributions(it) },
             modelContributions = packageModelContributions,
             retireModelProvider = retireModelProvider,
+            readSettings = { packageSettings.read(record) },
+            sessionPresetPublicationId = presetPublication,
+            retireSessionPresetPublication = {
+                if (presetPublication != null) sessionPackagePresets.retirePublication(record, presetPublication)
+            },
             workflows = if (record.manifest.workflows.isNotEmpty()) packageWorkflows else null,
         )
     }
+
+    internal val sessionPackagePresets = AndroidSessionPackagePresets(conversationStore)
+    internal val packageSettings = com.cordiact.app.plugin.AndroidPackageSettings(conversationStore)
 
     val spillStore: SpillStore by lazy {
         StandardSpillStore(spillStoreDir ?: File(System.getProperty("java.io.tmpdir"), "cordiact-spills"))
@@ -604,6 +618,7 @@ class BundledConversationPlugins private constructor(
             attachmentAudit: com.cordiact.core.attachment.AttachmentAuditSink =
                 com.cordiact.core.attachment.NoopAttachmentAuditSink,
             storageProvider: ConversationStorageProvider = AndroidConversationStorageProvider,
+            fileBackend: com.cordiact.core.file.WorkspaceFileBackend = AndroidWorkspaceFileBackend(),
         ): BundledConversationPlugins {
             val privateRoot = File(context.noBackupFilesDir, "cordiact")
             val store = storageProvider.open(context, privateRoot)
@@ -626,6 +641,7 @@ class BundledConversationPlugins private constructor(
                 attachmentAudit = attachmentAudit,
                 context = context,
                 saveProviderCredential = providerKeys::set,
+                fileBackend = fileBackend,
             )
         }
 
@@ -643,9 +659,10 @@ class BundledConversationPlugins private constructor(
                 com.cordiact.core.attachment.NoopAttachmentAuditSink,
             context: android.content.Context? = null,
             saveProviderCredential: ((String, String) -> Unit)? = null,
+            fileBackend: com.cordiact.core.file.WorkspaceFileBackend = AndroidWorkspaceFileBackend(),
         ): BundledConversationPlugins {
             val workspace = WorkspaceManagerPlugin(store, privateRoot)
-            val fileManager = FileManagerPlugin(workspace, AndroidWorkspaceFileBackend())
+            val fileManager = FileManagerPlugin(workspace, fileBackend)
             val attachmentBlobs = LocalAttachmentBlobStore(File(privateRoot, "attachments"))
             val attachmentCatalog = store.attachments(attachmentBlobs, attachmentAudit)
             val attachmentImportService = AndroidAttachmentImportService(

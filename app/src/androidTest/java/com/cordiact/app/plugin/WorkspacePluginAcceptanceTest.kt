@@ -140,7 +140,8 @@ class WorkspacePluginAcceptanceTest {
             MaterialTheme {
                 Column {
                     val owner = selected.value
-                    catalog.clientComponentSlots.Mount(ClientComponentSlot.COMPOSER_ACCESSORIES, owner.workspaceId, owner.sessionId, false,
+                    catalog.clientComponentSlots.Mount(ClientComponentSlot.WORKSPACE_SIDEBAR, owner.workspaceId, null, true)
+                    catalog.clientComponentSlots.Mount(ClientComponentSlot.SESSION_INSPECTOR, owner.workspaceId, owner.sessionId, false,
                         canInsertAction = true, onInsertAction = { offer, current, complete ->
                             if (current()) {
                                 offers += offer
@@ -167,6 +168,16 @@ class WorkspacePluginAcceptanceTest {
                     EffectiveSecurityProfile.fullAccess(workspace.id)))
             val arguments = ToolArguments(mapOf("text" to ToolValue.StringValue(" test ")))
             assertEquals(ToolValue.StringValue("TEST"), tools.invoke(invocation, TOOL, arguments).values["text"])
+            val settings = contributions.snapshot.value.settingsPages(workspace.id).single { it.ownerPluginId == OWNER }
+            val record = page.settingsRecord(OWNER.removePrefix("pkg."), settings.sha256, settings.isCurrent)
+            page.approveSetting(record, "make-upper", "false", settings.isCurrent, catalog.packageSettings::write).commit()
+            assertEquals(ToolValue.StringValue("test"), tools.invoke(invocation, TOOL, arguments).values["text"])
+            val preset = catalog.packageAgentContributions.sessionPresets(workspace.id).single()
+            assertTrue(catalog.packageAgentContributions.sessionPresets(other.id).isEmpty())
+            assertTrue(preset.isCurrent())
+            var retired = false
+            val watching = preset.observeRetirement { retired = true }
+            compose.onNodeWithContentDescription("Workspace notes").assertIsDisplayed()
             assertThrows(PackageTurnRejected::class.java) { catalog.packageTurnPolicies.check(workspace.id, false, 1) }
             catalog.packageTurnPolicies.check(other.id, false, 1)
 
@@ -190,6 +201,9 @@ class WorkspacePluginAcceptanceTest {
 
             val disabled = (page.approveEnable(enabled, false).commit() as ExtensionPackageChange.Applied).record
             compose.onNodeWithContentDescription(COMPONENT).assertDoesNotExist()
+            compose.onNodeWithContentDescription("Workspace notes").assertDoesNotExist()
+            assertTrue(retired && !preset.isCurrent())
+            watching.close()
             assertNull(contributions.draftInsertion(offers.single(), selected.value, "", false))
             assertThrows(ToolManagerException::class.java) { tools.invoke(invocation, TOOL, arguments) }
             assertThrows(IllegalStateException::class.java) { catalog.packageWorkflows.start(workflow, session.id, "old") { true } }
@@ -204,18 +218,22 @@ class WorkspacePluginAcceptanceTest {
         const val TOOL = "extension.pkg.device-review.uppercase-text"
         val MANIFEST = """
             {
-              "schemaVersion":14,"id":"device-review","version":"1.0.0","title":"Device review","description":"Local validation fixture",
+              "schemaVersion":17,"id":"device-review","version":"1.0.0","title":"Device review","description":"Local validation fixture",
               "host":{"api":1,"minVersion":"0.1.0"},
               "capabilities":["tool.publish","tool.script.execute","command.publish","ui.session-action.publish","ui.components.publish",
-                "agent.turn-policy.publish","workflow.publish"],
-              "tools":[{"name":"uppercase-text","description":"Uppercase","kind":"text_script","source":"s => s.trim().toUpperCase()"}],
+                "agent.turn-policy.publish","workflow.publish","ui.settings.publish","ui.settings-fields.publish","agent.session-preset.publish"],
+              "tools":[{"name":"uppercase-text","description":"Uppercase","kind":"text_script","useSettings":true,"source":"s => { const { text, settings } = JSON.parse(s); return settings['make-upper'] ? text.trim().toUpperCase() : text.trim(); }"}],
               "commands":[{"name":"fixture-review","aliases":[],"description":"Review","text":"Check the fixture."}],
-              "agent":{"beforeTurn":{"name":"require-text","source":"s => JSON.parse(s).hasText ? 'continue' : 'block'"}},
+              "agent":{"beforeTurn":{"name":"require-text","source":"s => JSON.parse(s).hasText ? 'continue' : 'block'"},
+                "presets":[{"name":"review","title":"Review","instructions":"Check fixture outputs.","tools":[]}]},
               "workflows":[{"name":"normalize-text","title":"Normalize","steps":[
                 {"title":"Trim","source":"s => s.trim()"},{"title":"Lowercase","source":"s => s.toLowerCase()"}]}],
-              "client":{"sessionActions":[{"id":"insert-review","label":"Add review command","command":"fixture-review"}],
-                "components":[{"id":"review-menu","slot":"composer.accessories","label":"Package review","nodes":[
-                  {"label":"Review group","children":[{"action":"insert-review"}]}]}]}
+              "client":{"settingsPage":{"title":"Fixture settings","description":"Switch case",
+                  "fields":[{"id":"make-upper","label":"Uppercase","type":"boolean","default":true}]},
+                "sessionActions":[{"id":"insert-review","label":"Add review command","command":"fixture-review"}],
+                "components":[{"id":"review-menu","slot":"session.inspector","label":"Package review","nodes":[
+                  {"label":"Review group","children":[{"action":"insert-review"}]}]},
+                  {"id":"workspace-notes","slot":"workspace.sidebar","label":"Workspace notes","nodes":[{"text":"Local settings"}]}]}
             }
         """.trimIndent()
         val LOCAL_RESERVED_MANIFEST = """

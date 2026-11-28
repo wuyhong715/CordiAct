@@ -68,6 +68,8 @@ internal fun WorkspacePackageManagement(
     onExportWriting: (Boolean) -> Unit = {},
 ) {
     val workspaceId = page.workspaceId
+    val agentPackageOffer = app.authoredPackagePreviews.current.collectAsStateWithLifecycle().value
+        ?.takeIf { it.workspaceId == workspaceId }
     val catalogLoad by produceState<Result<com.cordiact.app.plugin.AndroidUserCatalogs>?>(null, app) {
         value = runInterruptible(Dispatchers.IO) { runCatching { checkNotNull(app.userSignedCatalogs) } }
     }
@@ -270,6 +272,16 @@ internal fun WorkspacePackageManagement(
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) trials = entries
         }
     }) { Text("从已保存试用版本转包") }
+    agentPackageOffer?.let { offer ->
+        TextButton(enabled = !controlsBlocked && pending == null, onClick = {
+            start {
+                val preview = runInterruptible(Dispatchers.IO) { page.previewAgentPackage(offer) }
+                if (offer.isCurrent && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    pending = PackagePrompt.Import(preview)
+                }
+            }
+        }) { Text("预览 Agent 提交的插件包 · ${offer.manifest.title}") }
+    }
     Text("导入或转包只保存批准版本，不会运行插件。", style = MaterialTheme.typography.bodySmall)
     if (app.signedCatalogPolicyInvalid) {
         Text("此构建的签名目录配置无效；无法导入、启动或导出可能占用受控包名的声明包。",
@@ -552,7 +564,9 @@ private fun ManifestDetails(manifest: ExtensionPackageManifest) {
             ExtensionPackageCapability.UI_SESSION_ACTION_PUBLISH -> "在会话菜单中提供命令填入动作"
             ExtensionPackageCapability.UI_WORKBENCH_PANEL_PUBLISH -> "在工作台中显示面板"
             ExtensionPackageCapability.UI_WORKBENCH_CONTROLS_PUBLISH -> "提供可展开的工作台区块和草稿填入按钮"
-            ExtensionPackageCapability.UI_COMPONENTS_PUBLISH -> "在会话工具栏和输入区提供组件菜单"
+            ExtensionPackageCapability.UI_COMPONENTS_PUBLISH -> "在工作区和会话界面提供组件"
+            ExtensionPackageCapability.UI_SETTINGS_FIELDS_PUBLISH -> "提供本插件的工作区设置"
+            ExtensionPackageCapability.AGENT_SESSION_PRESET_PUBLISH -> "提供前台会话预设"
             ExtensionPackageCapability.TOOL_SCRIPT_EXECUTE -> "在隔离进程中运行文本工具脚本"
             ExtensionPackageCapability.AGENT_SKILL_PUBLISH -> "在当前工作区发布 Agent 技能"
             ExtensionPackageCapability.AGENT_CONTEXT_PUBLISH -> "向前台对话提供 Agent 参考上下文"
@@ -597,7 +611,13 @@ private fun ManifestDetails(manifest: ExtensionPackageManifest) {
         }
         Text("$location · ${component.label}")
     }
+    manifest.client?.settingsPage?.fields.orEmpty().forEach { field -> Text("设置 · ${field.label}") }
     manifest.agent?.let { agent ->
+        agent.presets.forEach { preset ->
+            Text("会话预设 ${preset.title} · ${manifest.id}.${preset.name}")
+            Text(preset.instructions)
+            Text(preset.tools.joinToString("、").ifEmpty { "纯文本会话" })
+        }
         agent.skills.forEach { skill -> Text("技能 ${manifest.id}.${skill.name}：${skill.description}") }
         agent.context?.let { Text("对话参考上下文\n$it") }
         agent.beforeTool.forEach { policy -> Text("工具前策略 ${policy.name} · ${policy.tools.joinToString("、")}") }
