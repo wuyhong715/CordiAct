@@ -22,6 +22,7 @@ import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.normalizeSessionTitle
 import com.cordiact.core.conversation.firstUserSentenceTitle
+import com.cordiact.core.conversation.SessionTitleProvider
 import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.ChildRunState
@@ -34,6 +35,7 @@ import java.util.UUID
 class AndroidConversationSessionStore(
     context: Context,
     databaseName: String = DATABASE_NAME,
+    private val titleProvider: SessionTitleProvider = SessionTitleProvider(::firstUserSentenceTitle),
 ) : SQLiteOpenHelper(context.applicationContext, databaseName, null, DATABASE_VERSION),
     ConversationStorage {
 
@@ -576,6 +578,9 @@ class AndroidConversationSessionStore(
         } finally { db.endTransaction() }
     }
 
+    private fun suggestedTitle(content: String): String =
+        runCatching { normalizeSessionTitle(titleProvider.titleFor(content)) }.getOrElse { firstUserSentenceTitle(content) }
+
     override fun updateFirstUserTitleFromOriginal(sessionId: String, originalText: String) {
         val db = writableDatabase
         db.beginTransaction()
@@ -583,7 +588,7 @@ class AndroidConversationSessionStore(
             val session = get(sessionId)
             if (session != null && session.kind == SessionKind.USER && !session.titleManuallySet) {
                 val count = db.rawQuery("SELECT COUNT(*) FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE = ?", arrayOf(sessionId, MessageRole.USER.name)).use { it.moveToFirst(); it.getLong(0) }
-                if (count == 1L) db.update(TABLE_SESSIONS, ContentValues().apply { put(COL_TITLE, firstUserSentenceTitle(originalText)) }, "$COL_SESSION_ID = ?", arrayOf(sessionId))
+                if (count == 1L) db.update(TABLE_SESSIONS, ContentValues().apply { put(COL_TITLE, suggestedTitle(originalText)) }, "$COL_SESSION_ID = ?", arrayOf(sessionId))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -609,7 +614,7 @@ class AndroidConversationSessionStore(
         val session = get(id) ?: return
         if (session.kind != SessionKind.USER || session.titleManuallySet) return
         val exists = db.rawQuery("SELECT 1 FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE = ? LIMIT 1", arrayOf(id, MessageRole.USER.name)).use { it.moveToFirst() }
-        if (!exists) db.update(TABLE_SESSIONS, ContentValues().apply { put(COL_TITLE, firstUserSentenceTitle(content)) }, "$COL_SESSION_ID = ?", arrayOf(id))
+        if (!exists) db.update(TABLE_SESSIONS, ContentValues().apply { put(COL_TITLE, suggestedTitle(content)) }, "$COL_SESSION_ID = ?", arrayOf(id))
     }
 
     override fun append(

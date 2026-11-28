@@ -2,13 +2,18 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { packExtension } from '../src/pack.mjs';
 import { createCatalogRelease, createCatalogRoot } from '../src/catalog.mjs';
 
 export const FIXTURE_TIME = 1795824000;
 
 export function writeCatalogFixture(output) {
   mkdirSync(output);
+  for (const name of ['session-components', 'workspace-review']) {
+    const example = fileURLToPath(new URL(`../examples/${name}.json`, import.meta.url));
+    writeFileSync(join(output, `${name}.extension.json`), packExtension(example));
+  }
   const inputs = mkdtempSync(join(tmpdir(), 'cordiact-catalog-inputs-'));
   try {
     const root = writeKey(inputs, 'root');

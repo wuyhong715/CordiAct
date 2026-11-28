@@ -368,6 +368,9 @@ private fun ExperienceContent(
             ) viewModel.newSession(tabWorkspace)
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!ownerPending && tabWorkspace != null && tabSession != null && !state.archived) {
+                SessionPackagePresetPicker(settingsApp, tabWorkspace, tabSession, !state.running && !state.loading && !overview)
+            }
             clientSlots.Mount(ClientComponentSlot.SESSION_TOOLBAR, tabWorkspace, tabSession, landscape,
                 canInsertAction = canInsertSessionAction && !state.archived, onInsertAction = ::insertPluginDraft, onCreateSession = create)
         }
@@ -376,6 +379,14 @@ private fun ExperienceContent(
         if (!ownerPending && tabSession != null && tabWorkspace != null) {
             clientSlots.Mount(ClientComponentSlot.COMPOSER_ACCESSORIES, tabWorkspace, tabSession, landscape,
                 canInsertAction = canInsertSessionAction && !state.archived, onInsertAction = ::insertPluginDraft)
+        }
+    }
+    val inspectorComponents: @Composable () -> Unit = {
+        if (!ownerPending && tabWorkspace != null && tabSession != null) {
+            Row {
+                clientSlots.Mount(ClientComponentSlot.SESSION_INSPECTOR, tabWorkspace, tabSession, landscape,
+                    canInsertAction = canInsertSessionAction && !state.archived, onInsertAction = ::insertPluginDraft)
+            }
         }
     }
     val workbench: @Composable () -> Unit = {
@@ -442,6 +453,7 @@ private fun ExperienceContent(
                 tabPublication = activePublication,
                 resultCardFor = resultCardFor,
                 toolbarComponents = toolbarComponents,
+                inspectorComponents = inspectorComponents,
                 docked = if (dockedTabs.isEmpty()) null else { modifier, inspect, artifact ->
                     DockedWorkbenchPanels(dockedTabs, selectedDockId, { selectedDockId = it }, modifier) { publication, isPresented ->
                         publication.content.Content(state, pluginHost(publication, true, inspect, artifact, isPresented))
@@ -550,7 +562,7 @@ private fun ExperienceContent(
                 inspected?.let { step ->
                     val currentStep = state.turns.asSequence().flatMap { it.tools.asSequence() }.firstOrNull { it.id == step.id } ?: step
                     CompactInspector(step = currentStep, card = resultCardFor(currentStep), onClose = { inspected = null },
-                        onSettings = { link -> openSettings(link) },
+                        onSettings = { link -> openSettings(link) }, components = inspectorComponents,
                         modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)))
                 }
             }
@@ -627,6 +639,11 @@ private fun ExperienceContent(
                             }
                         }
                     },
+                    workspaceSidebar = { id, wide ->
+                        if (id == tabWorkspace && !ownerPending) {
+                            Row { clientSlots.Mount(ClientComponentSlot.WORKSPACE_SIDEBAR, id, null, wide) }
+                        }
+                    },
                     overviewSegments = overviewSegments,
                 )
             }
@@ -639,6 +656,7 @@ private fun ExperienceContent(
 internal fun CompactInspector(
     step: ToolActivity, onClose: () -> Unit, modifier: Modifier = Modifier,
     onSettings: ((String?) -> Unit)? = null, card: com.cordiact.interaction.ToolResultCard? = null,
+    components: @Composable () -> Unit = {},
 ) {
     val preview = step.forToolInspector()
     val clipboard = LocalClipboardManager.current
@@ -669,6 +687,7 @@ internal fun CompactInspector(
         ) {
             Column {
                 PeekHandle(onClose)
+                components()
                 Row(Modifier.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
                     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {

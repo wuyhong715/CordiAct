@@ -130,6 +130,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         private set
     private lateinit var authoredPlugins: AuthoredPluginRuntime
     internal val authoredPluginForeground = AuthoredPluginForeground()
+    internal val authoredPackagePreviews = com.cordiact.core.plugin.AuthoredPackagePreviews(authoredPluginForeground)
     lateinit var sandboxManagerPlugin: SandboxManagerPlugin
         private set
     lateinit var interactionPlugin: com.cordiact.interaction.InteractionPlugin
@@ -528,7 +529,19 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         }
     }
 
-    protected open fun conversationStorageProvider(): ConversationStorageProvider = AndroidConversationStorageProvider
+    protected open fun conversationStorageProvider(): ConversationStorageProvider =
+        ConversationStorageProvider { context, privateRoot ->
+            val titles = sessionTitleProvider()
+            if (titles == null) AndroidConversationStorageProvider.open(context, privateRoot)
+            else com.cordiact.app.conversation.AndroidConversationSessionStore(context, titleProvider = titles)
+        }
+
+    protected open fun sessionTitleProvider(): com.cordiact.core.conversation.SessionTitleProvider? = null
+
+    protected open fun workspaceFileBackend(): com.cordiact.core.file.WorkspaceFileBackend =
+        com.cordiact.app.file.AndroidWorkspaceFileBackend()
+
+    protected open fun createAutomationRuntime(): AutomationRuntime = AutomationRuntime(this)
 
     override fun onCreate() {
         super.onCreate()
@@ -543,6 +556,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         conversationCatalog = BundledConversationPlugins.create(
             this,
             storageProvider = conversationStorageProvider(),
+            fileBackend = workspaceFileBackend(),
             // Attachment access is audited in the same tamper-evident log as other security
             // events. The vault is resolved lazily, on the first attachment event.
             attachmentAudit = { event ->
@@ -567,7 +581,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 )
             }
         }
-        automationRuntime = AutomationRuntime(this)
+        automationRuntime = createAutomationRuntime()
         automationRuntime.registerTools(conversationCatalog.toolRegistry, conversationCatalog.jobRegistry)
         val capabilitySettings = com.cordiact.app.settings.CapabilitySettingsStore(this)
         val automationReadiness = com.cordiact.app.settings.AutomationReadiness(this, automationRuntime)
@@ -747,8 +761,16 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 authoredPluginTurn = authoring,
                 securityContext = security,
             )
+            val selectedPreset = conversationCatalog.sessionPackagePresets.selection(envelope.context.workspaceId, envelope.context.sessionId)
+            val sessionPreset = selectedPreset?.let {
+                checkNotNull(conversationCatalog.packageAgentContributions.sessionPreset(envelope.context.workspaceId, it)) {
+                    "会话预设不可用，请重新选择预设或恢复默认"
+                }
+            }
+            val presetInstructions = sessionPreset?.profile?.instructions?.filterIsInstance<com.cordiact.core.agent.InstructionSource.Inline>()
+                ?.joinToString("\n\n") { it.text }
             val packageContext = conversationCatalog.packageAgentContributions.context(envelope.context.workspaceId)
-            val systemContext = listOfNotNull(skillIndexFor(envelope.context.workspaceId), packageContext?.text)
+            val systemContext = listOfNotNull(skillIndexFor(envelope.context.workspaceId), packageContext?.text, presetInstructions)
                 .joinToString("\n\n").takeIf(String::isNotEmpty)
             turnService.submitWithTools(
                 sessionId = envelope.context.sessionId,
@@ -766,6 +788,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     put("original_input", envelope.originalText)
                     put("expanded_input", envelope.submittedText)
                     packageContext?.let { put("plugin_context_sources", org.json.JSONArray(it.sources)) }
+                    sessionPreset?.ref?.let { put("session_preset", it.id); put("session_preset_version", it.version); put("session_preset_sha256", it.sha256) }
                 }.toString(),
                 onUserMessagePersisted = {
                     recordTurnGrants(envelope.context.sessionId, grants)
@@ -774,6 +797,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     envelope.onUserMessagePersisted?.invoke()
                 },
                 onModelCallStarted = envelope.onModelCallStarted,
+                sessionPreset = sessionPreset,
                 onEvent = onEvent,
             )
         })
@@ -784,7 +808,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         val authoredPluginHost = object : ManagedPlugin {
             override val spec: PluginSpec = com.cordiact.core.plugin.authoredPluginHostSpec()
         }
-        com.cordiact.core.plugin.registerAuthoredPluginTool(conversationCatalog.toolRegistry, authoredPlugins)
+        com.cordiact.core.plugin.registerAuthoredPluginTool(conversationCatalog.toolRegistry, authoredPlugins, authoredPackagePreviews)
         val loopRuntime = com.cordiact.core.plugin.ContextManagedPlugin(toolLoopPlugin.spec, kernel, object : ContextPlugin {
             override fun start(context: PluginContext) {
                 toolLoopPlugin.onEnable()

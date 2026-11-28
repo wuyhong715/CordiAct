@@ -895,6 +895,11 @@ fun normalizeSessionTitle(title: String): String {
     return normalized
 }
 
+/** Trusted startup composition supplies the first-message title policy. */
+fun interface SessionTitleProvider {
+    fun titleFor(firstUserText: String): String
+}
+
 fun firstUserSentenceTitle(content: String): String {
     val firstLine = content.trim().lineSequence().firstOrNull().orEmpty()
     val end = firstLine.indexOfFirst { it in "。！？.!?" }

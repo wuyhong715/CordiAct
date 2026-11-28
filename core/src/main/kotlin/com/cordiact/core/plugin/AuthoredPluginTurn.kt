@@ -53,6 +53,7 @@ class AuthoredPluginForeground {
     private var workbench: Any? = null
     private var turn: AuthoredPluginTurn? = null
     private var confirmation: AuthoredPluginTurn? = null
+    private var packageReview: AuthoredPluginTurn? = null
     private val policyUpdates = mutableSetOf<String>()
 
     @Synchronized fun select(workspaceId: String, sessionId: String) {
@@ -100,10 +101,19 @@ class AuthoredPluginForeground {
         return AuthoredPluginTurn(workspaceId, sessionId, isUserConfirmation = true).also { confirmation = it }
     }
 
+    @Synchronized
+    internal fun openPackageReview(expected: AuthoredPluginTurn): AuthoredPluginTurn? {
+        if (turn !== expected || !expected.isOpen || workbench == null) return null
+        packageReview?.close()
+        return AuthoredPluginTurn(expected.workspaceId, expected.sessionId).also { packageReview = it }
+    }
+
     private fun retireForegroundActions() {
         retireTurn()
         confirmation?.close()
         confirmation = null
+        packageReview?.close()
+        packageReview = null
     }
 
     private fun retireTurn() {

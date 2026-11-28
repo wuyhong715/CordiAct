@@ -15,6 +15,27 @@ import kotlin.test.assertTrue
 
 class SignedCatalogPublisherInteropTest {
     @Test
+    fun `SDK output retains original and new contribution contracts`() {
+        val fixture = System.getenv("CORDIACT_CATALOG_FIXTURE")
+        assumeTrue(!fixture.isNullOrBlank(), "Generate the SDK fixture before running this integration test")
+        val output = Path.of(requireNotNull(fixture))
+        fun artifact(id: String) = ExtensionPackageSource.compile(Files.readAllBytes(output.resolve("$id.extension.json")))
+
+        assertEquals(14, artifact("session-components").schemaVersion)
+        val manifest = artifact("workspace-review")
+        assertEquals(17, manifest.schemaVersion)
+        assertTrue(manifest.tools.single { it.name == "summary" }.useSettings)
+        assertEquals(AuthoredTextOperation.TRIM, manifest.tools.single { it.name == "trim-text" }.operation)
+        val client = requireNotNull(manifest.client)
+        assertEquals(listOf("false", "original"), client.settingsPage?.fields?.map { it.default })
+        assertEquals(
+            listOf(ExtensionPackageComponentSlot.WORKSPACE_SIDEBAR, ExtensionPackageComponentSlot.SESSION_INSPECTOR),
+            client.components.map { it.slot },
+        )
+        assertEquals(setOf("extension.pkg.workspace-review.summary"), manifest.agent?.presets?.single()?.tools)
+    }
+
+    @Test
     fun `accepts SDK release indexes with exact bytes across upgrade and revocation`() {
         val fixture = System.getenv("CORDIACT_CATALOG_FIXTURE")
         assumeTrue(!fixture.isNullOrBlank(), "Generate the SDK catalog fixture before running this integration test")

@@ -11,6 +11,7 @@ import com.cordiact.core.tool.ToolParameter
 import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.tool.ToolValueType
+import com.google.gson.JsonObject
 import java.nio.ByteBuffer
 
 /**
@@ -26,12 +27,14 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
         manifest: ExtensionPackageManifest,
         admitted: () -> Boolean = { true },
         scriptRuntime: PackageScriptRuntime? = null,
+        readSettings: (() -> Map<String, String>)? = null,
     ) {
         val spec = extensionPackageSpec(manifest)
         require(context.id.pluginId == spec.id) { "Package must match plugin instance" }
         require(manifest.tools.isEmpty() || ExtensionPackageCapability.TOOL_PUBLISH in manifest.capabilities) {
             "Package tools require tool.publish"
         }
+        check(manifest.tools.none { it.useSettings } || readSettings != null) { "Package settings host unavailable" }
         val scriptSession = if (manifest.tools.any { it.script != null }) {
             require(ExtensionPackageCapability.TOOL_SCRIPT_EXECUTE in manifest.capabilities)
             require(context.id.workspaceId != null && context.id.sessionId == null) { "Script tools require a workspace installation" }
@@ -49,7 +52,9 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
                     inputSchema = if (operation == null && script == null) ToolInputSchema() else ToolInputSchema(listOf(
                         ToolParameter(
                             name = "text", type = ToolValueType.STRING, required = true,
-                            description = "Literal text, at most $BOUNDED_TEXT_TRANSFORM_MAX_BYTES UTF-8 bytes.",
+                            description = if (tool.useSettings) {
+                                "Literal text and its encoded package settings share a $PACKAGE_SCRIPT_MAX_TEXT_BYTES-byte UTF-8 budget."
+                            } else "Literal text, at most $BOUNDED_TEXT_TRANSFORM_MAX_BYTES UTF-8 bytes.",
                             maxLength = BOUNDED_TEXT_TRANSFORM_MAX_BYTES,
                         ),
                     )),
@@ -66,7 +71,23 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
                     if (script == null) applyBoundedTextTransform(requireNotNull(operation), input)
                     else {
                         check(context.isContributionActive() && admitted()) { "Script tool was withdrawn" }
-                        val output = checkNotNull(scriptSession).evaluate(script.copyOf(), encodeScriptInput(input))
+                        val payload = if (tool.useSettings) {
+                            val values = checkNotNull(readSettings).invoke()
+                            val settings = JsonObject()
+                            manifest.client?.settingsPage?.fields.orEmpty().forEach { field ->
+                                val value = values[field.id]?.takeIf(field::accepts) ?: field.default
+                                when (field) {
+                                    is ExtensionPackageSetting.Toggle -> settings.addProperty(field.id, value.toBooleanStrict())
+                                    is ExtensionPackageSetting.Choice -> settings.addProperty(field.id, value)
+                                }
+                            }
+                            JsonObject().apply {
+                                addProperty("text", input)
+                                add("settings", settings)
+                            }.toString()
+                        } else input
+                        check(context.isContributionActive() && admitted()) { "Script tool was withdrawn" }
+                        val output = checkNotNull(scriptSession).evaluate(script.copyOf(), encodeScriptInput(payload))
                         check(context.isContributionActive() && admitted()) { "Script tool was withdrawn" }
                         check(output.size <= PACKAGE_SCRIPT_MAX_TEXT_BYTES) { "Script output exceeds the byte limit" }
                         Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output)).toString()

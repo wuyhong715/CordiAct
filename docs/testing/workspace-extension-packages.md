@@ -4,7 +4,7 @@
 
 ## APK 自动验收
 
-Android Actions 的 API 29／35 仪器任务运行 [WorkspacePluginAcceptanceTest](../../app/src/androidTest/java/com/cordiact/app/plugin/WorkspacePluginAcceptanceTest.kt)。测试在临时 SQLite 中安装并启用 v14 扩展包，通过隔离进程实际执行工具、回合准入和工作流，再点击 Compose 组件菜单并验证草稿动作。切换工作区和停用插件后，验证组件撤回及旧注册失效。
+Android Actions 的 API 29／35 仪器任务运行 [WorkspacePluginAcceptanceTest](../../app/src/androidTest/java/com/cordiact/app/plugin/WorkspacePluginAcceptanceTest.kt)。测试在临时 SQLite 中安装并启用 v17 扩展包，通过隔离进程实际执行带设置的工具、回合准入和工作流，检查侧栏与会话检查器菜单以及草稿动作。切换工作区和停用插件后，验证组件、工具注册与会话预设撤回。
 
 在装有同次 Actions 应用 APK 和测试 APK 的 Android 设备上，可用 `adb shell am instrument -w -e class com.cordiact.app.plugin.WorkspacePluginAcceptanceTest com.cordiact.app.test/androidx.test.runner.AndroidJUnitRunner` 单独执行。系统文件选择、发布签名和升级保留按下面的手动验收记录。
 
@@ -81,3 +81,14 @@ Android Actions 的 API 29／35 仪器任务运行 [WorkspacePluginAcceptanceTes
 | 权限与取消 | 只读工作区不能打开保存器。工作区限制模式仅允许用户选定文档并明确确认的单次写入，不授予模型或插件任何文件权限。保存器取消、返回后再暂停、旧安装世代、页面重建均不复活确认。保存器可能已经创建空目标。 |
 | 完成与不确定 | 用实际 SAF 写入授权、延迟或失败的文件提供方验证：提交写入时外部回执未返回不得返回到旧页面，旋转或重建后提示检查目标；不复写、不删除、不自动读回。写或关闭流异常时可能已有部分文件，不能报成功。 |
 | 不支持格式 | 已保存试用转包和受保护内置包不作为普通声明 JSON 导出；快照审批、回滚、对话及内部 ID 不随文件发送。 |
+
+
+## 第一阶段集中验收
+
+用同一候选提交的 `cordiact-device-validation-apks`，在两工作区各建立两会话。导入 [审阅工作区样例](../../plugin-sdk/examples/workspace-review.json) 和 [参考搜索样例](../../plugin-sdk/examples/reference-search.json)。
+
+- 两个包独立启停。修改审阅设置后，在本工作区检查下一次工具轨迹，另一个工作区仍使用独立设置。检查侧栏、会话检查器、草稿和旧工具摘要。
+- 选择审阅会话并检查可用工具。停用后，原选择显示不可用，发送时保留草稿。恢复默认后再次发送。杀进程重开，检查工作区启用意图、设置及仍有效的会话预设。
+- 对同一个参考搜索服务，分别通过本工作区的搜索工具和设置页显式测试验证来源。切换 Provider 后重复，检查两处结果都采用该实现。
+- 让前台 Agent 提交候选包。检查插件页提供精确版本预览，确认安装后保持停用。重新提交时切换会话，旧候选应撤回。
+- 随结果记录提交 SHA、Actions 运行链接、API 29／35 仪器报告、真机型号与 Android 版本。

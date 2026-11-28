@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -154,4 +155,44 @@ test('packs a component tree for both slots and rejects ambiguous nodes', contex
   const path = join(root, 'invalid.json');
   writeFileSync(path, JSON.stringify(draft));
   assert.throws(() => packExtension(path), /Declare a text, action, or group/);
+});
+
+test('uses the minimum schema and composes settings, slots and session presets', context => {
+  const path = fileURLToPath(new URL('../examples/workspace-review.json', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), 'cordiact-workspace-review-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const input = JSON.parse(readFileSync(path, 'utf8'));
+  const packed = JSON.parse(packExtension(path));
+  assert.equal(packed.schemaVersion, 17);
+  assert.ok(packed.capabilities.includes('ui.settings-fields.publish'));
+  assert.ok(packed.capabilities.includes('agent.session-preset.publish'));
+  assert.deepEqual(packed.tools.map(tool => tool.kind), ['text_script', 'static_text', 'text_transform']);
+  const invoke = runInNewContext(packed.tools[0].source);
+  const withSettings = settings => invoke(JSON.stringify({ text: ' ready ', settings }));
+  assert.equal(withSettings({ 'add-label': false, 'letter-case': 'original' }), 'ready');
+  assert.equal(withSettings({ 'add-label': true, 'letter-case': 'uppercase' }), '审阅：READY');
+  writeFileSync(join(root, 'workspace-review.ts'), readFileSync(new URL('../examples/workspace-review.ts', import.meta.url)));
+  const manifest = join(root, 'manifest.json');
+  const pack = () => {
+    writeFileSync(manifest, JSON.stringify(input));
+    return JSON.parse(packExtension(manifest));
+  };
+  delete input.agent;
+  assert.equal(pack().schemaVersion, 16);
+  input.client.components[0].nodes = [{ action: 'insert-review' }];
+  assert.throws(pack, /session action/);
+  delete input.client.components;
+  assert.equal(pack().schemaVersion, 15);
+  input.client.settingsPage.fields[1].default = 'unknown';
+  assert.throws(pack, /settings field/);
+});
+
+test('check prints the compiled capability summary without an output path', () => {
+  const bin = fileURLToPath(new URL('../bin/cordiact-pack.mjs', import.meta.url));
+  const path = fileURLToPath(new URL('../examples/workspace-review.json', import.meta.url));
+  const checked = JSON.parse(execFileSync(process.execPath, [bin, '--check', path], { encoding: 'utf8' }));
+  assert.equal(checked.id, 'workspace-review');
+  assert.equal(checked.schemaVersion, 17);
+  assert.ok(checked.contributions.includes('agent.session-preset.publish'));
+  assert.ok(checked.capabilities.includes('tool.script.execute'));
 });

@@ -43,6 +43,9 @@ class DeclarativePackagePlugin(
     private val toolPolicies: PackageToolPolicies? = null,
     private val workflows: PackageWorkflows? = null,
     private val turnPolicies: PackageTurnPolicies? = null,
+    private val readSettings: (() -> Map<String, String>)? = null,
+    private val sessionPresetPublicationId: String? = null,
+    private val retireSessionPresetPublication: () -> Unit = {},
 ) : RuntimeAwarePlugin {
     override val spec: PluginSpec = extensionPackageSpec(manifest)
 
@@ -54,7 +57,7 @@ class DeclarativePackagePlugin(
             require(missing.isEmpty()) {
                 "Package capabilities were not granted: ${missing.joinToString { it.wireName }}"
             }
-            tools.registerDeclarativePackage(context, manifest, admitted, scriptRuntime)
+            tools.registerDeclarativePackage(context, manifest, admitted, scriptRuntime, readSettings)
             val commandPublications = manifest.commands.associate { command ->
                 command.name to commands.registerDeclarativePackageCommand(context, commandDescriptor(command), admitted, command.text)
             }
@@ -62,8 +65,8 @@ class DeclarativePackagePlugin(
                 checkNotNull(clientContributions) { "Host does not provide declarative client slots" }
                     .register(context, manifest, commandPublications, admitted)
             }
-            if (!manifest.agent?.skills.isNullOrEmpty() || manifest.agent?.context != null || !manifest.agent?.subagents.isNullOrEmpty()) {
-                checkNotNull(agentContributions) { "Host does not provide Agent contributions" }.register(context, manifest, admitted)
+            if (!manifest.agent?.skills.isNullOrEmpty() || manifest.agent?.context != null || !manifest.agent?.subagents.isNullOrEmpty() || !manifest.agent?.presets.isNullOrEmpty()) {
+                checkNotNull(agentContributions) { "Host does not provide Agent contributions" }.register(context, manifest, admitted, sessionPresetPublicationId, retireSessionPresetPublication)
             }
             if (!manifest.agent?.beforeTool.isNullOrEmpty()) {
                 checkNotNull(toolPolicies) { "Host does not provide package tool policies" }.register(

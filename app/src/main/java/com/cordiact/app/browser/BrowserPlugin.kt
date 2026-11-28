@@ -14,7 +14,7 @@ fun browserPluginSpec(): PluginSpec = PluginSpec(
 )
 
 class BrowserPlugin(
-    val pool: BrowserSessionPool,
+    val pool: BrowserSessions,
 ) : ManagedPlugin {
 
     override val spec: PluginSpec = browserPluginSpec()
