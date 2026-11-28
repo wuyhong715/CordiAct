@@ -206,6 +206,7 @@ class ConversationTurnService(
         onUserMessagePersisted: (() -> Unit)? = null,
         userMetadataJson: String? = null,
         onModelCallStarted: ((ModelCall) -> Unit)? = null,
+        referenceContext: String? = null,
         sessionPreset: SessionPreset? = null,
         onEvent: (ModelEvent) -> Unit,
     ): ModelCall {
@@ -214,7 +215,7 @@ class ConversationTurnService(
         val offeredTools = sessionPreset?.let { preset -> tools.filter { it.name in preset.profile.toolRefs } } ?: tools
         if (offeredTools.isEmpty()) {
             toolContext.authoredPluginTurn?.close()
-            return runTurn(sessionId, model, text.trim(), emptyList(), parameters, systemContext, onEvent,
+            return runTurn(sessionId, model, text.trim(), listOfNotNull(referenceContext), parameters, systemContext, onEvent,
                 parts, onUserMessagePersisted, userMetadataJson, sessionPreset, onModelCallStarted.takeIf { sessionPreset != null })
         }
         val session = requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
@@ -309,7 +310,11 @@ class ConversationTurnService(
             checkCurrent()
             appendUserMessage(sessionId, text, parts, userMetadataJson)
             onUserMessagePersisted?.invoke()
-            val initial = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent)
+            val history = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent)
+            val initial = if (referenceContext == null) history else {
+                val beforeUser = history.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
+                history.toMutableList().apply { add(beforeUser, ModelMessage(MessageRole.USER, referenceContext)) }
+            }
             var noticesAcknowledged = false
             val effectiveContext = bindToolRegistrations(toolContext, offeredTools).copy(onEvent = { event ->
                 roundEvents(event)

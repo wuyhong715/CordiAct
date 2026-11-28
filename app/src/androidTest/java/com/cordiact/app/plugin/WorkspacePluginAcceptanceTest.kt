@@ -6,6 +6,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -200,9 +201,14 @@ class WorkspacePluginAcceptanceTest {
             compose.onNodeWithContentDescription(COMPONENT).assertIsDisplayed()
 
             val disabled = (page.approveEnable(enabled, false).commit() as ExtensionPackageChange.Applied).record
+            assertTrue(retired && !preset.isCurrent())
+            // Withdrawal updates the catalog immediately; the two slots observe it via Compose.
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithContentDescription(COMPONENT).fetchSemanticsNodes().isEmpty() &&
+                    compose.onAllNodesWithContentDescription("Workspace notes").fetchSemanticsNodes().isEmpty()
+            }
             compose.onNodeWithContentDescription(COMPONENT).assertDoesNotExist()
             compose.onNodeWithContentDescription("Workspace notes").assertDoesNotExist()
-            assertTrue(retired && !preset.isCurrent())
             watching.close()
             assertNull(contributions.draftInsertion(offers.single(), selected.value, "", false))
             assertThrows(ToolManagerException::class.java) { tools.invoke(invocation, TOOL, arguments) }

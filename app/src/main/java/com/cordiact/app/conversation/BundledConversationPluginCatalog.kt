@@ -196,6 +196,7 @@ class BundledConversationPlugins private constructor(
     val conversationStore: ConversationStorage,
     val workspacePlugin: WorkspaceManagerPlugin,
     val fileManagerPlugin: FileManagerPlugin,
+    private val openMemorySettings: ((String) -> Unit)?,
     private val registry: InMemoryToolDefinitionRegistry,
     private val providerConfigStore: ModelProviderConfigStore,
     private val providerCredentialFor: (String) -> ApiKeyProvider,
@@ -586,7 +587,19 @@ class BundledConversationPlugins private constructor(
                 },
             ),
         )
-        interactionPlugin = InteractionPlugin(interactionService, commandRegistry, pluginKernel, builtInCommands)
+        val memoryCommand = openMemorySettings?.let { showMemorySettings ->
+            CommandDescriptor(
+                id = "core.interaction.memories", name = "memories", aliases = setOf("记忆"),
+                ownerPluginId = INTERACTION_PLUGIN_ID, allowedMentionTypes = emptySet(),
+                requiredCapabilities = setOf("interaction.execute"), requiresMention = false, allowsEmptyBody = true,
+                executor = InteractionCommandExecutor { envelope, _, _, _ ->
+                    require(envelope.commandInput.isBlank() && envelope.attachments.isEmpty())
+                    showMemorySettings(envelope.context.sessionId)
+                    com.cordiact.interaction.CommandExecutionResult(completed = true)
+                },
+            )
+        }
+        interactionPlugin = InteractionPlugin(interactionService, commandRegistry, pluginKernel, builtInCommands + listOfNotNull(memoryCommand))
         val bundledDeclarativePackage = DeclarativePackagePlugin(
             manifest = BundledDeclarativePackages.manifest,
             kernel = pluginKernel,
@@ -619,6 +632,8 @@ class BundledConversationPlugins private constructor(
                 com.cordiact.core.attachment.NoopAttachmentAuditSink,
             storageProvider: ConversationStorageProvider = AndroidConversationStorageProvider,
             fileBackend: com.cordiact.core.file.WorkspaceFileBackend = AndroidWorkspaceFileBackend(),
+            fileProjection: com.cordiact.core.file.WorkspaceFileProjection? = null,
+            openMemorySettings: ((String) -> Unit)? = null,
         ): BundledConversationPlugins {
             val privateRoot = File(context.noBackupFilesDir, "cordiact")
             val store = storageProvider.open(context, privateRoot)
@@ -642,6 +657,8 @@ class BundledConversationPlugins private constructor(
                 context = context,
                 saveProviderCredential = providerKeys::set,
                 fileBackend = fileBackend,
+                fileProjection = fileProjection,
+                openMemorySettings = openMemorySettings,
             )
         }
 
@@ -660,9 +677,11 @@ class BundledConversationPlugins private constructor(
             context: android.content.Context? = null,
             saveProviderCredential: ((String, String) -> Unit)? = null,
             fileBackend: com.cordiact.core.file.WorkspaceFileBackend = AndroidWorkspaceFileBackend(),
+            fileProjection: com.cordiact.core.file.WorkspaceFileProjection? = null,
+            openMemorySettings: ((String) -> Unit)? = null,
         ): BundledConversationPlugins {
             val workspace = WorkspaceManagerPlugin(store, privateRoot)
-            val fileManager = FileManagerPlugin(workspace, fileBackend)
+            val fileManager = FileManagerPlugin(workspace, fileBackend, fileProjection)
             val attachmentBlobs = LocalAttachmentBlobStore(File(privateRoot, "attachments"))
             val attachmentCatalog = store.attachments(attachmentBlobs, attachmentAudit)
             val attachmentImportService = AndroidAttachmentImportService(
@@ -677,6 +696,7 @@ class BundledConversationPlugins private constructor(
                 store,
                 workspace,
                 fileManager,
+                openMemorySettings,
                 InMemoryToolDefinitionRegistry(),
                 providerConfigStore,
                 providerCredentialFor ?: { ApiKeyProvider { null } },

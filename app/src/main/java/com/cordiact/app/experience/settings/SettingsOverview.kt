@@ -60,6 +60,7 @@ internal data class OverviewEntry(val title: String, val glyph: GlyphName, val r
 internal data class OverviewCategory(val title: String, val entries: List<OverviewEntry>)
 internal val settingsCatalog = listOf(
     OverviewCategory("工作区", listOf(OverviewEntry("项目指令", GlyphName.File, SettingsRoute.PROJECT_INSTRUCTIONS),
+        OverviewEntry("工作区记忆", GlyphName.File, SettingsRoute.MEMORY),
         OverviewEntry("提供商声明", GlyphName.File, SettingsRoute.PROVIDER_DRAFTS),
         OverviewEntry("MCP 声明", GlyphName.File, SettingsRoute.MCP_DRAFTS),
         OverviewEntry("工具策略", GlyphName.File, SettingsRoute.WORKSPACE_TOOLS))),
@@ -102,7 +103,7 @@ internal val settingsDirectory = listOf(
 )
 
 internal fun settingsDirectoryRoute(route: SettingsRoute): SettingsRoute = when (route) {
-    SettingsRoute.AGENT_PRESETS, SettingsRoute.AGENT_PRESET_EDITOR, SettingsRoute.PROJECT_INSTRUCTIONS -> SettingsRoute.WORKSPACE_DEFAULTS
+    SettingsRoute.AGENT_PRESETS, SettingsRoute.AGENT_PRESET_EDITOR, SettingsRoute.PROJECT_INSTRUCTIONS, SettingsRoute.MEMORY -> SettingsRoute.WORKSPACE_DEFAULTS
     SettingsRoute.PROVIDER_DRAFTS, SettingsRoute.PROVIDERS, SettingsRoute.ADD, SettingsRoute.DETAIL, SettingsRoute.ROLES -> SettingsRoute.MODELS
     SettingsRoute.WORKSPACE_PACKAGES, SettingsRoute.WORKSPACE_PACKAGE_DESCRIPTION, SettingsRoute.PLUGIN_DIAGNOSTICS, SettingsRoute.WORKSPACE_TOOLS,
     SettingsRoute.MCP_DRAFTS, SettingsRoute.CONNECTIONS, SettingsRoute.MCP, SettingsRoute.SSH, SettingsRoute.SEARCH -> SettingsRoute.PLUGINS

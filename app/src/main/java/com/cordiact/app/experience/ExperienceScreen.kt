@@ -125,6 +125,23 @@ private fun ExperienceContent(
     var openedPublication by remember { mutableStateOf<PublishedTab?>(null) }
     val composer by viewModel.composer.collectAsStateWithLifecycle()
     val settingsApp = LocalContext.current.applicationContext as com.cordiact.app.CordiActApplication
+    var memoryOwner by remember { mutableStateOf<InteractionContext?>(null) }
+    val requestedMemorySession by settingsApp.memorySettingsRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedMemorySession, state.sessionId, state.workspace?.id) {
+        val owner = state.workspace?.id
+        if (owner != null && requestedMemorySession != null && requestedMemorySession == state.sessionId) {
+            memoryOwner = InteractionContext(requireNotNull(requestedMemorySession), owner)
+            settingsApp.memorySettingsRequest.value = null
+        }
+    }
+    memoryOwner?.let { owner ->
+        com.cordiact.app.experience.settings.MemorySessionDialog(settingsApp.workspaceMemory, owner.workspaceId, owner.sessionId) { memoryOwner = null }
+    }
+    val memoryWorkspace = state.workspace
+    val memorySession = state.sessionId
+    if (!manageModels && memoryOwner == null && !state.loading && !state.archived && memoryWorkspace != null && memorySession != null) {
+        com.cordiact.app.experience.settings.MemoryProposalDialog(settingsApp, memoryWorkspace.id, memoryWorkspace.name, memorySession)
+    }
     val prepareLocal = remember(settingsApp) { settingsApp.interactionService::prepareLocalCommand }
     val settingsVm: com.cordiact.app.experience.settings.SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         factory = com.cordiact.app.experience.settings.SettingsViewModel.factory(
@@ -610,6 +627,10 @@ private fun ExperienceContent(
                     currentPluginOwner = pluginOwner,
                     sessionActions = sessionActions,
                     canInsertSessionAction = canInsertSessionAction,
+                    onSessionMemory = { owner ->
+                        closeAfterSelection()
+                        memoryOwner = owner
+                    },
                     onSessionPlugins = { owner ->
                         if (overview && owner == pluginOwner && (tabs.active as? WorkTab.Session)?.sessionId == owner.sessionId) {
                             closeAfterSelection()

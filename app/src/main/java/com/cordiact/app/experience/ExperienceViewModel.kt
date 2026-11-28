@@ -514,6 +514,12 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
         val draft = composer.value.copy(text = text)
         if (loadingSession) return false
         if (state.archived) { mutable.update { it.copy(error = "请先恢复此归档会话再继续") }; return false }
+        if (local == null && draft.attachments.isEmpty() && com.cordiact.app.memory.isMemoryCommand(text)) {
+            if (state.loading || state.running || state.stopping || app.activeSessionId != session) return false
+            composerController.clearSubmittedText(session, text)
+            app.memorySettingsRequest.value = session
+            return true
+        }
         val model = draft.model ?: state.model
         val interactionContext = InteractionContext(session, workspace.id)
         if (local != null) {

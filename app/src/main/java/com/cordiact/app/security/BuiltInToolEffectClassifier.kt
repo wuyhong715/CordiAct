@@ -19,6 +19,10 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
         toolId == "screen" -> ToolEffectClass.DEVICE_READ
         toolId == "list_image_models" -> ToolEffectClass.PURE
         toolId == "generate_image" -> ToolEffectClass.WORKSPACE_WRITE
+        ownerPluginId == "core.file-manager" && toolId in setOf(
+            com.cordiact.app.memory.MemoryTools.SEARCH, com.cordiact.app.memory.MemoryTools.READ,
+        ) -> ToolEffectClass.WORKSPACE_READ
+        ownerPluginId == "core.file-manager" && toolId == com.cordiact.app.memory.MemoryTools.PROPOSE -> ToolEffectClass.PURE
         toolId == "workspace.files.write_text" -> ToolEffectClass.WORKSPACE_WRITE
         toolId in setOf("workspace.files.list", "workspace.files.read_text") -> ToolEffectClass.WORKSPACE_READ
         toolId in setOf("search.web", "search.fetch") -> ToolEffectClass.NETWORK

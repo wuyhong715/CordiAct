@@ -10,14 +10,14 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.cordiact.app.CordiActApplication
 import com.cordiact.core.memory.DeviceConditions
 import com.cordiact.core.memory.MemorySchedulingPolicy
-import com.cordiact.core.memory.SchedulingRetry
-import com.cordiact.core.memory.SchedulingDecision
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -97,98 +97,53 @@ object MemoryWorkConstraints {
         .build()
 }
 
-/** Work name is stable so enqueueing replaces rather than stacks. */
-const val MEMORY_EXTRACTION_WORK = "cordiact-memory-extraction"
-
-/**
- * Enqueues memory extraction work.
- *
- * Uses KEEP so a queued run is not duplicated: the extraction is idempotent per session, and
- * stacking requests would only multiply the retries of a failing session.
- */
-class MemoryWorkScheduler(private val context: Context) {
-
-    fun enqueue(policy: MemorySchedulingPolicy = MemorySchedulingPolicy()) {
+internal class MemoryWorkScheduler(private val context: Context) {
+    fun enqueue(workspaceId: String, delayMillis: Long = 0) {
         val request = OneTimeWorkRequestBuilder<MemoryExtractionWorker>()
-            .setConstraints(MemoryWorkConstraints.build(policy))
+            .setInputData(workDataOf("workspace" to workspaceId))
+            .setConstraints(MemoryWorkConstraints.build(MemorySchedulingPolicy()))
+            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
+        val kind = if (delayMillis > 0) "idle" else "ready"
         WorkManager.getInstance(context).enqueueUniqueWork(
-            MEMORY_EXTRACTION_WORK,
-            ExistingWorkPolicy.KEEP,
-            request,
+            "cordiact-memory-$kind-${fingerprint(workspaceId)}", ExistingWorkPolicy.KEEP, request,
+        )
+    }
+
+    fun installReconciliation() {
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            "cordiact-memory-reconcile", ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<MemoryReconciliationWorker>(1, TimeUnit.HOURS).build(),
+        )
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "cordiact-memory-startup", ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<MemoryReconciliationWorker>().build(),
         )
     }
 }
 
-/**
- * Placeholder worker for the scheduling layer.
- *
- * It reports the scheduling decision it would have made and then returns success, which lets
- * the pipeline be observed before the extraction IO exists. It must not silently succeed on a
- * deferral: returning success while doing nothing is how a stalled pipeline looks healthy.
- */
-/**
- * Runs one memory pass.
- *
- * The worker owns no policy: it reads device conditions, asks the pipeline to decide, and maps
- * the outcome onto WorkManager's retry vocabulary. That mapping is the only judgement here, and
- * it matters — the wrong choice either spins on a permanent problem or gives up on a transient
- * one.
- */
-class MemoryExtractionWorker(
-    context: Context,
-    params: WorkerParameters,
-) : CoroutineWorker(context, params) {
-
-    override suspend fun doWork(): Result {
-        val host = applicationContext as? CordiActApplication
-            ?: return Result.failure(workDataOf(KEY_REASON to "host application unavailable"))
-
-        // This worker scans a Workspace rather than one Session. Follow means the explicit
-        // conversation default; never borrow an unrelated foreground Session's choice.
-        val conditions = host.deviceConditions()
-        val selection = when (val result = ExtractionModelSelectionStore(applicationContext).resolve(host.modelAdapter.models().map { it.id }.toSet(), com.cordiact.app.model.ConversationModelSelectionStore(applicationContext).defaultModel())) {
-            is com.cordiact.app.experience.settings.ModelRoleResolution.Resolved -> result.model
-            com.cordiact.app.experience.settings.ModelRoleResolution.Disabled -> null
-            is com.cordiact.app.experience.settings.ModelRoleResolution.Invalid -> return Result.failure(workDataOf("reason" to result.reason))
-        }
-
-        // Checked before the pipeline so a configuration gap does not look like a backlog: the
-        // pipeline would also defer, but reporting it here keeps the reason in the work data.
-        if (selection == null) {
-            return Result.success(workDataOf(KEY_REASON to "no extraction model selected"))
-        }
-
-        val workspace = try {
-            host.workspaceManager.activeWorkspace()
-        } catch (e: Exception) {
-            return Result.failure(workDataOf(KEY_REASON to "no active Workspace"))
-        }
-
-        return try {
-            // The selection was already resolved above; the callback exists so the pipeline can
-            // re-ask per Workspace, and here there is exactly one.
-            // Explicitly ignore the Workspace argument: this worker runs for one Workspace and
-            // already resolved its selection, and naming the parameter keeps the lambda's
-            // return type unambiguous.
-            val report = host.runMemoryPass(workspace.id, conditions) { _ -> selection }
-            // The mapping lives in core so it is testable without WorkManager; it is also the
-            // one judgement that can turn a permanent condition into an infinite retry loop.
-            when (SchedulingRetry.decide(report.decision)) {
-                SchedulingRetry.Action.DONE ->
-                    Result.success(workDataOf(KEY_EXTRACTED to report.extractedCount))
-                SchedulingRetry.Action.RETRY,
-                SchedulingRetry.Action.RETRY_AFTER_FAILURE,
-                -> Result.retry()
-            }
-        } catch (e: Exception) {
-            Result.retry()
+class MemoryExtractionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val app = applicationContext as? CordiActApplication ?: return@withContext Result.failure()
+        val workspace = inputData.getString("workspace") ?: return@withContext Result.success()
+        try {
+            if (app.workspaceMemory.run(workspace, AndroidDeviceConditions(app, app.filesDir).read())) Result.success()
+            else retryWithinBudget()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            retryWithinBudget()
         }
     }
 
-    companion object {
-        const val KEY_REASON = "reason"
-        const val KEY_EXTRACTED = "extracted"
+    private fun retryWithinBudget() = if (runAttemptCount < 7) Result.retry() else Result.failure()
+}
+
+class MemoryReconciliationWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val app = applicationContext as? CordiActApplication ?: return@withContext Result.failure()
+        app.workspaceMemory.reconcile()
+        Result.success()
     }
 }
