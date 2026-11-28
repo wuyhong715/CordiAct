@@ -80,9 +80,12 @@ class PackageAgentContributions {
 
     fun refreshSessionPresets() { sessionPresetUpdates.update { it + 1 } }
 
+    fun register(publisher: PluginContext, manifest: ExtensionPackageManifest, admitted: () -> Boolean) =
+        register(publisher, manifest, admitted, publicationId = null)
+
     fun register(
         publisher: PluginContext, manifest: ExtensionPackageManifest, admitted: () -> Boolean,
-        publicationId: String? = null, retirePublication: () -> Unit = {},
+        publicationId: String?, retirePublication: () -> Unit = {},
     ) {
         val agent = manifest.agent ?: return
         val owner = publisher.id
