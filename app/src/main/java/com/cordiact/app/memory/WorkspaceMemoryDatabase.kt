@@ -238,7 +238,9 @@ private fun decodeWorkspace(data: JSONObject) = MemoryWorkspace(
     since = data.getLong("since"),
     revision = data.getLong("revision"),
     dirty = data.getBoolean("dirty"),
-
+    entries = data.getJSONArray("entries").objects().map(::decodeEntry),
+    notes = data.getJSONArray("notes").objects().map(::decodeEntry),
+    skills = data.getJSONArray("skills").objects().map(::decodeEntry),
 )
 
 private fun encodeSession(session: MemorySession) = JSONObject()
