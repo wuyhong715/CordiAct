@@ -608,6 +608,8 @@ private fun ManifestDetails(manifest: ExtensionPackageManifest) {
         val location = when (component.slot) {
             com.cordiact.core.plugin.ExtensionPackageComponentSlot.SESSION_TOOLBAR -> "会话工具栏"
             com.cordiact.core.plugin.ExtensionPackageComponentSlot.COMPOSER_ACCESSORIES -> "输入区"
+            com.cordiact.core.plugin.ExtensionPackageComponentSlot.WORKSPACE_SIDEBAR -> "工作区侧栏"
+            com.cordiact.core.plugin.ExtensionPackageComponentSlot.SESSION_INSPECTOR -> "会话检查器"
         }
         Text("$location · ${component.label}")
     }
