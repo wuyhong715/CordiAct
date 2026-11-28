@@ -1,0 +1,31 @@
+# Codex 开发能力与 CordiAct 接入设计
+
+研究基线为 Codex `065e18b04021008e2e7d504db8dc50275f589f73` 与 CordiAct `7749bd5`。结论来自源码和协议文档。本轮没有对比真实模型的任务完成率。模型与 harness 协同训练是本设计的前提，开源代码只提供运行时耦合的证据。
+
+## 源码对照
+
+| 能力 | Codex 的实现 | CordiAct 的接入边界 |
+|---|---|---|
+| 模型与工具协议 | 模型配置带指令模板和补丁格式能力。工具目录、路由与并行调度共同约定模型可用的动作。 | Codex 路线将原始用户回合交给 App Server。OpenAI Responses 的供应商配置本身只提供推理接口。 [模型配置](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/models-manager/src/model_info.rs#L39-L58) · [工具路由](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/core/src/tools/router.rs#L267-L279) |
+| 仓库探索与规则 | 在选定环境中按 cwd 读取项目指令。信任、文件沙箱与字节预算决定可进入上下文的内容。技能索引先提供描述，正文按需读取。 | 本地提供显式子目录的规则来源和搜索行号，沿用 `skill.open`。未来由独立、受信的项目绑定决定哪些指令可自动进入开发回合。 [项目指令](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/core/src/agents_md.rs#L58-L101) · [技能](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/docs/skills.md) |
+| 补丁与执行 | 补丁 handler 解析变更并交给所选执行环境；写入层可返回已发生的变更。Unified Exec 通过共同的工具编排处理审批、隔离、进程句柄、取消和有界输出。 | 本地先提供版本绑定的单文件预览。完整 Codex 回合的补丁与命令由 Codex 宿主执行，CordiAct 投影审批、执行状态和证据。 [补丁处理](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/core/src/tools/handlers/apply_patch.rs) · [部分写入](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/apply-patch/src/lib.rs#L271-L305) · [Unified Exec](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/core/src/unified_exec/mod.rs#L1-L25) |
+| 会话恢复 | App Server 有双向请求与通知。恢复线程时可以重新发出仍待处理的服务端请求。 | CordiAct 保存工作区、项目、宿主与线程的绑定。重连后以宿主快照核实活动回合与待批请求。提交或批准丢失回执时先对账。 [App Server](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/app-server/README.md) · [待处理请求恢复](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/app-server/src/request_processors/thread_lifecycle.rs#L1333-L1385) |
+
+## 运行时决策
+
+- 普通 CordiAct 会话沿用现有模型、工具循环、工具注册和文件服务。本地开发工具只是扩充工具目录，仍受工作区工具配置、插件状态和读取权限约束。
+- 原生 Codex 会话使用固定版本的隔离宿主。工作区用户选择项目和执行环境后，客户端绑定宿主身份与 Codex `threadId`。第一步验证只读快照和事件恢复。开放 `turn/start`、取消及审批前，验证身份、项目隔离、授权撤销和丢回执对账。执行、模型上下文和工具选择由 Codex 管理。
+- 另行完成手机端单文件写入前需有显式项目绑定、同目录原子替换、对具体预览的逐次人工批准、批准后的修订复核，以及防止通用写入绕过该模式的测试。现有 `WORKSPACE_WRITE` 权限单独无法满足这些要求。完整门槛见 [路线图](../roadmap.md) 和 [开发能力验收](../testing/development-capability-benchmark.md)。
+
+## 本次实现
+
+在普通对话的工具列表中提供以下能力，参数中的路径相对于会话自身的工作区。
+
+| 工具 | 行为 |
+|---|---|
+| `workspace.development.search` | 区分大小写的字面搜索，按路径和行号排序。每行一个结果，返回可定位片段和文件修订。游标绑定工作区、目录、查询。目录内容有变更时从第一页重新搜索。扫描超过 2,000 条目录记录时要求缩小范围。 |
+| `workspace.development.read_lines` | 按 1 起始行号读取 UTF-8，返回下一行与修订。打开命中或续读时可以传入原修订，文件改变则返回 `STALE`。 |
+| `workspace.development.instructions` | 显式提供目录，从根到该目录依次读取 `AGENTS.md`。标出超过单文件或总预算、编码无效的来源。新工具返回的正文作为工作区数据呈现。 |
+| `workspace.development.preview_text_patch` | 对指定修订检查非空原文是否唯一，返回目标行、原文与替换文本。预览没有写入操作。 |
+
+文件入口沿用 File Manager 的工作区根与符号链接约束。新工具排除隐藏路径和宿主管理的文件投影，防止绕过记忆读取授权。现阶段使用工作区根作为搜索范围，独立项目绑定留给后续里程碑。固定输入测试覆盖稳定分页、UTF-8 行读取、指令预算、过期与歧义，以及只读性。

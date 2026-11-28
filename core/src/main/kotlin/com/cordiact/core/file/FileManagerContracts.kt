@@ -93,6 +93,7 @@ class FileManagerPlugin(
     private val projection: WorkspaceFileProjection? = null,
 ) : ManagedPlugin, WorkspaceFileService {
     override val spec: PluginSpec = fileManagerPluginSpec()
+    val projectedDirectory: String? get() = projection?.directory
     @Volatile private var enabled = false
     private val operationLock = Any()
 

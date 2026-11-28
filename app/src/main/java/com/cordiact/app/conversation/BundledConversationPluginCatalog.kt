@@ -54,10 +54,12 @@ import com.cordiact.app.attachment.AndroidAttachmentImportService
 import com.cordiact.app.attachment.AndroidImageNormalizer
 import com.cordiact.core.attachment.LocalAttachmentBlobStore
 import com.cordiact.app.file.AndroidWorkspaceFileBackend
+import com.cordiact.app.file.registerDevelopmentTools
 import com.cordiact.app.file.registerWorkspaceFileTools
 import com.cordiact.core.context.SpillStore
 import com.cordiact.core.context.StandardSpillStore
 import com.cordiact.core.context.registerContextTools
+import com.cordiact.core.development.DevelopmentService
 import com.cordiact.core.jobs.DefaultJobRegistry
 import com.cordiact.core.jobs.JobRegistry
 import com.cordiact.core.jobs.registerJobTools
@@ -395,6 +397,7 @@ class BundledConversationPlugins private constructor(
         registerContextTools(registry, spillStore)
         registerJobTools(registry, jobRegistry)
         registerWorkspaceFileTools(registry, fileManager)
+        registerDevelopmentTools(registry, DevelopmentService(fileManager, fileManagerPlugin.projectedDirectory))
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
         registerSkillTools(registry, skillPlugin)
         toolManagerPlugin = ToolManagerPlugin(

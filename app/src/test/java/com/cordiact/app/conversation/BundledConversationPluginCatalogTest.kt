@@ -28,7 +28,11 @@ import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolManagerException
 import com.cordiact.core.tool.ToolValue
+import com.cordiact.app.file.DEVELOPMENT_SEARCH_TOOL_ID
+import com.cordiact.app.tool.AndroidToolDispatcher
+import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.file.WorkspaceFileBackend
+import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileEntry
 import com.cordiact.core.file.WorkspaceFilePage
 import com.cordiact.core.security.EffectiveSecurityProfile
@@ -95,7 +99,10 @@ class BundledConversationPluginCatalogTest {
             override fun list(root: java.io.File, relativeDirectory: String, cursor: String?, limit: Int): WorkspaceFilePage =
                 WorkspaceFilePage(listOf(providerFile), null)
 
-            override fun read(root: java.io.File, relativePath: String, offset: Long, maxBytes: Int) = error("Unexpected read")
+            override fun read(root: java.io.File, relativePath: String, offset: Long, maxBytes: Int): WorkspaceFileContent {
+                assertEquals("provided.txt", relativePath)
+                return WorkspaceFileContent("entry".encodeToByteArray(), "rev")
+            }
             override fun write(root: java.io.File, relativePath: String, bytes: ByteArray, expectedRevision: String?) = error("Unexpected write")
             override fun delete(root: java.io.File, relativePath: String, expectedRevision: String) = error("Unexpected delete")
             override fun move(root: java.io.File, sourceRelativePath: String, destinationRelativePath: String, expectedRevision: String) =
@@ -127,6 +134,18 @@ class BundledConversationPluginCatalogTest {
             val entries = result.values["entries"] as ToolValue.ArrayValue
             val file = entries.values.single() as ToolValue.ObjectValue
             assertEquals(ToolValue.StringValue("provided.txt"), file.values["name"])
+
+            val activation = ToolActivationContext(workspace.id, sessionId = session.id)
+            val search = catalog.toolManagerService.resolveForTurn(activation).single {
+                it.descriptor.id == DEVELOPMENT_SEARCH_TOOL_ID
+            }
+            val invocation = ToolInvocationContext(workspace.id, sessionId = session.id, securityContext = security,
+                toolRegistrations = mapOf(DEVELOPMENT_SEARCH_TOOL_ID to requireNotNull(search.registration)))
+            val message = AndroidToolDispatcher(catalog.toolManagerService).dispatch(invocation,
+                ModelToolCall("search", DEVELOPMENT_SEARCH_TOOL_ID, """{"query":"entry"}"""))
+            assertEquals(true, message.toolSuccess)
+            assertTrue(message.content.orEmpty().startsWith("<untrusted_external_content"))
+            assertTrue(message.content.orEmpty().contains("provided.txt"))
         }
     }
 
