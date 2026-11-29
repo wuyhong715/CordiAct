@@ -70,4 +70,31 @@ node host-development/cli.mjs --config /path/to/host.json verify task-1 test-1 T
 
 任务与操作 ID 可跨宿主 CLI 进程查询。同一终态操作再次提交会返回已有回执。若启动 worktree 后进程中断，可运行 `recover-create RUN` 核对它是否完整。中断的补丁通过 `reconcile RUN OPERATION` 比对每个目标的实际摘要并清理该操作的暂存文件。只有部分目标到达预期修订时返回 `PARTIAL`。回执中的 `checkpointed` 表示进程中断前已持久化的逐文件写入记录。
 
-验证进程被杀或无法确认其结束时，回执保持 `UNKNOWN`，新操作暂停。操作员核对宿主进程后可从新的任务继续。CLI 已覆盖本机进程间恢复，Android 认证接入与跨设备重新连接仍需独立验收。
+验证进程被杀或无法确认其结束时，回执保持 `UNKNOWN`，新操作暂停。操作员核对宿主进程后可从新的任务继续。
+
+## 在 Android 查看宿主任务
+
+现有配置可加入 `observer` 对象。宿主明确启动后才开始监听。将 `bindAddress` 设为设备可达的宿主接口地址，将 `host` 设为设备使用的 IPv4 地址或 DNS 名称。证书和私钥文件须由宿主操作员持有，私钥权限设为 `0600`。
+
+```json
+{
+  "observer": {
+    "bindAddress": "192.168.1.20",
+    "host": "192.168.1.20",
+    "port": 8443,
+    "certificateFile": "/home/operator/cordiact-tls/cert.pem",
+    "privateKeyFile": "/home/operator/cordiact-tls/key.pem"
+  }
+}
+```
+
+在一个终端启动观察服务，在另一个终端为已有任务生成临时授权。授权最长 24 小时。指定 `--diff` 会允许客户端读取完整任务差异，其中可能包括 Git 忽略的普通产物文件。
+
+```sh
+node host-development/cli.mjs --config /path/to/host.json observe-serve
+node host-development/cli.mjs --config /path/to/host.json observe-grant example task-1 900 --diff
+```
+
+通过受信渠道将授权 JSON 传给 Android 用户。在目标会话进入「会话项目 → 宿主任务」，粘贴命令的完整输出并连接。连接绑定宿主证书、项目、任务和基线。刷新会重新读取宿主回执，适用于断线重连。可在界面主动读取授权范围内的差异，或者发送 `/review --host` 将文本差异交给当轮选定的模型审查。审查快照记录项目、任务、基准提交与差异 SHA-256。任务审批和验证继续在宿主 CLI 完成。
+
+用 `observe-revoke GRANT_ID` 撤销授权。Android 的「解除绑定」移除当前会话保存的凭据。更换证书后重新签发授权。客户端和宿主均使用 TLS 1.3，拒绝无效证书或与授权不符的响应。

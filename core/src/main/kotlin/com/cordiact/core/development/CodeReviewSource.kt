@@ -47,6 +47,12 @@ class CodeReviewInput internal constructor(
                     addProperty("old_revision", evidence.oldRevision)
                     addProperty("new_revision", evidence.newRevision)
                 }
+                is HostTaskReviewEvidence -> {
+                    addProperty("source", HOST_TASK_CHANGES)
+                    addProperty("host_project_id", evidence.projectId)
+                    addProperty("run_id", evidence.runId)
+                    addProperty("base_commit", evidence.baseCommit)
+                }
             }
         }
     }
@@ -114,6 +120,13 @@ sealed interface CodeReviewSnapshot {
                         old.isBlank() || new.isBlank()) return null
                     AppliedPatchReviewEvidence(path, project, operation, old, new, digest)
                 }
+                HOST_TASK_CHANGES -> {
+                    val project = review.get("host_project_id").asString
+                    val run = review.get("run_id").asString
+                    val base = review.get("base_commit").asString
+                    if (!HOST_TASK_ID.matches(project) || !HOST_TASK_ID.matches(run) || !HOST_COMMIT_ID.matches(base)) return null
+                    HostTaskReviewEvidence(project, run, base, files, digest)
+                }
                 else -> null
             }
         }.getOrNull()
@@ -145,6 +158,25 @@ data class AppliedPatchReviewEvidence internal constructor(
     override val patchSha256: String,
 ) : CodeReviewSnapshot {
     override val fileCount: Int get() = 1
+}
+
+data class HostTaskReviewEvidence internal constructor(
+    val projectId: String,
+    val runId: String,
+    val baseCommit: String,
+    override val fileCount: Int,
+    override val patchSha256: String,
+) : CodeReviewSnapshot
+
+/** An explicit review of the verified task patch, without endpoint or grant information. */
+fun codeReviewHostTaskInput(workspaceId: String, diff: HostTaskDiff, maxBytes: Int): CodeReviewInput {
+    require(HOST_TASK_ID.matches(diff.projectId) && HOST_TASK_ID.matches(diff.runId) && HOST_COMMIT_ID.matches(diff.baseline))
+    require(diff.patch.isNotEmpty()) { "宿主任务没有可审查的改动。" }
+    val bytes = diff.patch.encodeToByteArray()
+    require(patchDigest(bytes) == diff.revision) { "宿主差异摘要不匹配。" }
+    val validated = validatedReviewPatch(bytes, maxBytes)
+    val evidence = HostTaskReviewEvidence(diff.projectId, diff.runId, diff.baseline, validated.fileCount, diff.revision)
+    return CodeReviewInput(workspaceId, "${diff.projectId}/${diff.runId}", diff.revision, validated.text, null, evidence)
 }
 
 /** Build review evidence from the confirmed write receipt and its exact preimage and postimage. */
@@ -235,11 +267,14 @@ private fun decodeReviewText(bytes: ByteArray): String = try {
 }
 
 private val GIT_COMMIT_ID = Regex("[a-f0-9]{40}")
+private val HOST_COMMIT_ID = Regex("[a-f0-9]{40}|[a-f0-9]{64}")
+private val HOST_TASK_ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 private val PATCH_DIGEST = Regex("[a-f0-9]{64}")
 private val PATCH_OPERATION_ID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
 private const val GITHUB_PULL_REQUEST = "github_pull_request"
 private const val IMPORTED_PROJECT_CHANGES = "imported_project_changes"
 private const val APPLIED_PROJECT_PATCH = "applied_project_patch"
+private const val HOST_TASK_CHANGES = "host_task_changes"
 
 private fun patchDigest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 

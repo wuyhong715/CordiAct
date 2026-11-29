@@ -180,6 +180,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
 
     val modelProviders: ModelProviderRegistryService get() = conversationCatalog.modelProviderRegistryPlugin
     val sessions: SessionManagerService get() = sessionManagerPlugin
+    internal val hostTasks by lazy {
+        com.cordiact.app.conversation.AndroidHostTaskObservations(this,
+            session = { sessions.getSession(it) }, workspaceActive = { workspaceManager.findSessionWorkspace(it) != null })
+    }
     val tools: ToolManagerService get() = conversationCatalog.toolManagerService
 
     private val skillIndexRenderer = SkillIndexRenderer()
@@ -613,9 +617,15 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             mayWriteProject = credentialRuntime::permitsWorkspaceWrite,
             extraPlugins = listOf(credentialRuntime.credentialPlugin, credentialRuntime.auditPlugin),
             autoReview = credentialRuntime::reviewTool,
+            reviewHostTask = { workspaceId, sessionId, limit, submit ->
+                val binding = checkNotNull(hostTasks.get(workspaceId, sessionId)) { "请先为此会话连接宿主任务。" }
+                val input = com.cordiact.core.development.codeReviewHostTaskInput(workspaceId, hostTasks.diff(binding), limit)
+                hostTasks.withCurrent(binding) { submit(input) }
+            },
             invalidateSessionResources = { session ->
                 authoredPluginForeground.invalidateSession(session.workspaceId, session.id)
                 authoredPlugins.invalidateSession(session.workspaceId, session.id)
+                hostTasks.disconnect(session.workspaceId, session.id)
             },
         )
         val toolPreferences = com.cordiact.core.settings.WorkspaceToolPreferences(conversationCatalog.fileManager)

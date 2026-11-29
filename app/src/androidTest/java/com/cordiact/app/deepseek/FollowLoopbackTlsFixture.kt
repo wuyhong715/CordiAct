@@ -112,8 +112,9 @@ internal object FollowLoopbackTlsFixture {
         assertEquals(expected, actual)
     }
 
-    private fun withPeer(
+    fun withPeer(
         protocol: String?,
+        connections: Int = 1,
         serve: (SSLSocket) -> Unit,
         client: (InetSocketAddress, ByteArray) -> Unit,
     ) {
@@ -132,13 +133,15 @@ internal object FollowLoopbackTlsFixture {
             (context.serverSocketFactory.createServerSocket(0, 1, loopback) as SSLServerSocket).use { server ->
                 server.soTimeout = 5_000
                 val task = serverThread.submit(Callable {
-                    (server.accept() as SSLSocket).use { peer ->
-                        peer.soTimeout = 5_000
-                        peer.enabledProtocols = arrayOf("TLSv1.3")
-                        if (protocol != null) peer.sslParameters = peer.sslParameters.apply {
-                            applicationProtocols = arrayOf(protocol)
+                    repeat(connections) {
+                        (server.accept() as SSLSocket).use { peer ->
+                            peer.soTimeout = 5_000
+                            peer.enabledProtocols = arrayOf("TLSv1.3")
+                            if (protocol != null) peer.sslParameters = peer.sslParameters.apply {
+                                applicationProtocols = arrayOf(protocol)
+                            }
+                            serve(peer)
                         }
-                        serve(peer)
                     }
                 })
                 client(server.localSocketAddress as InetSocketAddress, MessageDigest.getInstance("SHA-256").digest(cert.encoded))

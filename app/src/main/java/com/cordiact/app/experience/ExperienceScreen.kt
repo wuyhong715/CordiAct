@@ -276,14 +276,48 @@ private fun ExperienceContent(
     sessionProjectOwner?.takeIf { it.sessionId == tabSession && it.workspaceId == tabWorkspace && !state.archived }?.let { owner ->
         key(owner) {
             val projects = settingsApp.conversationCatalog.sessionProjects
+            var showHostTask by remember { mutableStateOf(false) }
             val editable = !ownerPending && !state.running && state.currentApprovals.isEmpty()
+            LaunchedEffect(ownerPending) {
+                if (ownerPending) showHostTask = false
+            }
+            fun requireTaskOwner() {
+                val latest = viewModel.state.value
+                check(settingsApp.activeSessionId == owner.sessionId && latest.sessionId == owner.sessionId &&
+                    latest.workspace?.id == owner.workspaceId && !latest.loading && !latest.archived)
+            }
             fun requireEditable() {
                 check(settingsApp.activeSessionId == owner.sessionId && !settingsApp.turnService.isTurnActive(owner.sessionId))
                 val latest = viewModel.state.value
                 check(latest.sessionId == owner.sessionId && latest.workspace?.id == owner.workspaceId &&
                     !latest.loading && !latest.archived && !latest.running && latest.currentApprovals.isEmpty())
             }
-            SessionProjectDialog(
+            if (showHostTask && !ownerPending) {
+                val tasks = settingsApp.hostTasks
+                HostTaskDialog(
+                    read = {
+                        requireTaskOwner()
+                        tasks.get(owner.workspaceId, owner.sessionId)
+                    },
+                    bind = { grant ->
+                        requireTaskOwner()
+                        tasks.bind(owner.workspaceId, owner.sessionId, grant)
+                    },
+                    disconnect = {
+                        requireTaskOwner()
+                        tasks.disconnect(owner.workspaceId, owner.sessionId)
+                    },
+                    readStatus = { binding ->
+                        requireTaskOwner()
+                        tasks.status(binding)
+                    },
+                    readDiff = { binding ->
+                        requireTaskOwner()
+                        tasks.diff(binding)
+                    },
+                    onDismiss = { showHostTask = false },
+                )
+            } else SessionProjectDialog(
                 editable = editable,
                 read = { projects.status(owner.workspaceId, owner.sessionId) },
                 previewInstructions = { projectId, cwd ->
@@ -302,6 +336,7 @@ private fun ExperienceContent(
                 readPatchResults = settingsApp.conversationCatalog.projectPatches?.let { patches ->
                     { patches.recent(owner.workspaceId, owner.sessionId) }
                 },
+                openHostTask = if (ownerPending) null else ({ showHostTask = true }),
             )
         }
     }

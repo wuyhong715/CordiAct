@@ -24,6 +24,7 @@ internal fun codeReviewCommand(
     sessionProjects: SessionProjectBindings,
     pullRequestReviews: PullRequestReviewSource,
     reviewProjectChanges: (WorkspaceProjectBinding, Int) -> CodeReviewInput,
+    reviewHostTask: ((String, String, Int, (CodeReviewInput) -> ModelCall) -> ModelCall)?,
 ): CommandDescriptor {
     val defaults = WorkspaceDefaults(files)
     val source = CodeReviewSource(files, projectedDirectory)
@@ -53,6 +54,14 @@ internal fun codeReviewCommand(
                 return@InteractionCommandExecutor CommandExecutionResult(completed = false, modelCall = call)
             }
             require(envelope.submittedText == envelope.originalText) { "代码审查需要直接指定目标" }
+            if (flag == "--host") {
+                require(input == "--host") { "请直接使用 /review --host 审查宿主任务差异" }
+                val review = checkNotNull(reviewHostTask) { "当前客户端无法访问宿主任务。" }
+                val call = review(workspaceId, envelope.context.sessionId, limit) {
+                    submitter.submit(envelope.copy(codeReview = it), model, null, onEvent)
+                }
+                return@InteractionCommandExecutor CommandExecutionResult(completed = false, modelCall = call)
+            }
             if (flag == "--changes") {
                 require(input == "--changes") { "请直接使用 /review --changes 审查当前项目改动" }
                 val sessionId = envelope.context.sessionId
@@ -66,7 +75,7 @@ internal fun codeReviewCommand(
                 }
                 return@InteractionCommandExecutor CommandExecutionResult(completed = false, modelCall = call)
             }
-            require(argument.isNotEmpty()) { "请输入补丁路径，或使用 /review --pr 或 /review --changes" }
+            require(argument.isNotEmpty()) { "请输入补丁路径，或使用 /review --pr、--changes 或 --host" }
 
             fun review(project: WorkspaceProjectBinding?): ModelCall {
                 val path = project?.let { projects.resolvePatch(it, argument) } ?: argument

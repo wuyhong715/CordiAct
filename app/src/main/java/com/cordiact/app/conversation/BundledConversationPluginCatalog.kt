@@ -409,6 +409,8 @@ class BundledConversationPlugins private constructor(
         invalidateSessionResources: (com.cordiact.core.conversation.ConversationSession) -> Unit = {},
         mayWriteProject: (com.cordiact.core.security.SecurityContext) -> Boolean = { false },
         pullRequestReviews: PullRequestReviewSource = GitHubPullRequestReviewSource(),
+        reviewHostTask: ((String, String, Int, (com.cordiact.core.development.CodeReviewInput) -> com.cordiact.core.conversation.ModelCall) ->
+            com.cordiact.core.conversation.ModelCall)? = null,
     ): List<ManagedPlugin> {
         registerContextTools(registry, spillStore)
         registerJobTools(registry, jobRegistry)
@@ -626,7 +628,7 @@ class BundledConversationPlugins private constructor(
                 },
             ),
             codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory, workspaceProjects, sessionProjects, pullRequestReviews,
-                projectImports::reviewChanges),
+                projectImports::reviewChanges, reviewHostTask),
         )
         val memoryCommand = openMemorySettings?.let { showMemorySettings ->
             CommandDescriptor(

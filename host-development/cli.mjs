@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { loadHostConfig } from './config.mjs';
 import { DevelopmentTasks } from './development-task.mjs';
+import { issueObservation, listenTaskObserver, revokeObservation } from './observe.mjs';
 
 const USAGE = `Usage: node host-development/cli.mjs --config FILE COMMAND
   create RUN PROJECT BASE_COMMIT
@@ -11,7 +12,10 @@ const USAGE = `Usage: node host-development/cli.mjs --config FILE COMMAND
   apply RUN OPERATION APPROVAL
   reconcile RUN OPERATION
   plan-verification RUN OPERATION PRESET
-  verify RUN OPERATION APPROVAL`;
+  verify RUN OPERATION APPROVAL
+  observe-serve
+  observe-grant PROJECT RUN TTL_SECONDS [--diff]
+  observe-revoke GRANT_ID`;
 
 async function readEdits(maxBytes) {
   const chunks = [];
@@ -40,6 +44,30 @@ const commands = new Map([
   ['verify', [3, (tasks, args) => tasks.verify(...args)]],
 ]);
 
+async function observe(config, method, args, signal) {
+  if (method === 'observe-serve' && args.length === 0) {
+    const listener = await listenTaskObserver(config, { signal });
+    try {
+      print({ listening: true, port: listener.port });
+      await listener.closed;
+    } finally { await listener.close(); }
+    return;
+  }
+  if (method === 'observe-grant' && (args.length === 3 || args.length === 4 && args[3] === '--diff')) {
+    const [projectId, runId, seconds] = args;
+    if (!/^[1-9][0-9]{0,4}$/.test(seconds)) throw new Error('Set a positive observation lifetime in seconds');
+    print(await issueObservation(config, projectId, runId, { ttlMillis: Number(seconds) * 1000, allowDiff: args.length === 4 }));
+    return;
+  }
+  if (method === 'observe-revoke' && args.length === 1) {
+    print(revokeObservation(config, args[0]));
+    return;
+  }
+  throw new Error(USAGE);
+}
+
+function print(result) { process.stdout.write(`${JSON.stringify(result)}\n`); }
+
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     process.stdout.write(`${USAGE}\n`);
@@ -47,18 +75,21 @@ async function main(args) {
   }
   const [flag, configPath, method, ...fields] = args;
   const command = commands.get(method);
-  if (flag !== '--config' || !configPath || !command || fields.length !== command[0]) throw new Error(USAGE);
+  const observation = ['observe-serve', 'observe-grant', 'observe-revoke'].includes(method);
+  if (flag !== '--config' || !configPath || (!observation && (!command || fields.length !== command[0]))) throw new Error(USAGE);
   const config = loadHostConfig(configPath);
   const cancellation = new AbortController();
   const cancel = () => cancellation.abort();
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
-  const tasks = new DevelopmentTasks(config, cancellation.signal);
   try {
-    const result = await command[1](tasks, fields, config.limits);
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (observation) await observe(config, method, fields, cancellation.signal);
+    else {
+      const tasks = new DevelopmentTasks(config, cancellation.signal);
+      try { print(await command[1](tasks, fields, config.limits)); }
+      finally { tasks.close(); }
+    }
   } finally {
-    tasks.close();
     process.off('SIGINT', cancel);
     process.off('SIGTERM', cancel);
   }

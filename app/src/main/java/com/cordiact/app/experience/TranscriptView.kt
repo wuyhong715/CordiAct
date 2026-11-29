@@ -33,6 +33,7 @@ import com.cordiact.app.experience.composer.motionDuration
 import com.cordiact.app.experience.model.*
 import com.cordiact.core.development.AppliedPatchReviewEvidence
 import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.HostTaskReviewEvidence
 import com.cordiact.core.development.ImportedProjectReviewEvidence
 import com.cordiact.core.development.PullRequestReviewEvidence
 import com.cordiact.core.plugin.ExtensionPackageMessageEvent
@@ -342,6 +343,7 @@ private fun ReviewSnapshotDetails(evidence: CodeReviewSnapshot) {
         is PullRequestReviewEvidence -> "${evidence.repository} #${evidence.number}"
         is ImportedProjectReviewEvidence -> evidence.path
         is AppliedPatchReviewEvidence -> evidence.path
+        is HostTaskReviewEvidence -> "${evidence.projectId} / ${evidence.runId}"
     }
     TextButton(onClick = { open = true }) {
         Text("审查快照 · $target")
@@ -353,6 +355,7 @@ private fun ReviewSnapshotDetails(evidence: CodeReviewSnapshot) {
                 is PullRequestReviewEvidence -> "GitHub PR 审查快照"
                 is ImportedProjectReviewEvidence -> "项目改动审查快照"
                 is AppliedPatchReviewEvidence -> "补丁审查快照"
+                is HostTaskReviewEvidence -> "宿主任务审查快照"
             })
         },
         text = {
@@ -366,6 +369,7 @@ private fun ReviewSnapshotDetails(evidence: CodeReviewSnapshot) {
                             Text("变更提交\n${evidence.headCommit}")
                         }
                         is ImportedProjectReviewEvidence -> Text("基准提交\n${evidence.baseCommit}")
+                        is HostTaskReviewEvidence -> Text("基准提交\n${evidence.baseCommit}")
                         is AppliedPatchReviewEvidence -> {
                             Text("补丁操作\n${evidence.operationId}")
                             Text("原修订\n${evidence.oldRevision}")

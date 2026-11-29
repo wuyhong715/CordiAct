@@ -1,4 +1,5 @@
 import { constants, fstatSync, openSync, readSync, closeSync, realpathSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export const identifier = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
@@ -60,7 +61,7 @@ export function loadHostConfig(path) {
     try { config = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, size))); }
     catch { throw new Error('Invalid host config JSON'); }
   } finally { closeSync(fd); }
-  shape(config, ['version', 'stateDirectory', 'projects', 'limits'], 'host config');
+  shape(config, ['version', 'stateDirectory', 'projects', 'limits', 'observer'], 'host config');
   if (config.version !== 1) throw new Error('Unsupported host configuration version');
   if (!text(config.stateDirectory) || !isAbsolute(config.stateDirectory)) throw new Error('Set an absolute stateDirectory');
   const stateDirectory = resolve(config.stateDirectory);
@@ -92,5 +93,17 @@ export function loadHostConfig(path) {
     return [id, { id, repository, verification }];
   }));
   if (projects.size === 0) throw new Error('Register at least one project in host config');
-  return { stateDirectory, limits, projects };
+  let observer;
+  if (config.observer !== undefined) {
+    const settings = shape(config.observer, ['bindAddress', 'host', 'port', 'certificateFile', 'privateKeyFile'], 'observer');
+    const { bindAddress, host, certificateFile, privateKeyFile } = settings;
+    const dns = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+    if (typeof bindAddress !== 'string' || isIP(bindAddress) === 0 || typeof host !== 'string' ||
+        (isIP(host) !== 4 && (!dns.test(host) || /^[0-9.]+$/.test(host)))) throw new Error('Invalid observer network endpoint');
+    if (![certificateFile, privateKeyFile].every((path) => text(path) && isAbsolute(path))) {
+      throw new Error('Set absolute observer certificateFile and privateKeyFile');
+    }
+    observer = { bindAddress, host, port: boundedInteger(settings.port, 1, 65535, 'observer port'), certificateFile, privateKeyFile };
+  }
+  return { stateDirectory, limits, projects, observer };
 }

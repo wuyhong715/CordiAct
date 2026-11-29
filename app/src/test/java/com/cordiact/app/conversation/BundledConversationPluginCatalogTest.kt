@@ -50,10 +50,13 @@ import com.cordiact.core.conversation.ModelDescriptor
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.development.DevelopmentException
 import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.HostTaskDiff
+import com.cordiact.core.development.HostTaskReviewEvidence
 import com.cordiact.core.development.PullRequestReviewEvidence
 import com.cordiact.core.development.PullRequestReviewSource
 import com.cordiact.core.development.ProjectInstructionRevision
 import com.cordiact.core.development.codeReviewPullRequestInput
+import com.cordiact.core.development.codeReviewHostTaskInput
 import com.cordiact.core.file.WorkspaceFileBackend
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileEntry
@@ -456,6 +459,66 @@ class BundledConversationPluginCatalogTest {
             assertEquals(head, restored.headCommit)
             assertEquals(1, restored.fileCount)
         }
+    }
+
+    @Test
+    fun reviewHostTaskUsesCurrentSessionBudgetAndPersistsOnlySnapshotAttribution() {
+        val patch = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+after\n"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(patch.encodeToByteArray()).toHexString()
+        val diff = HostTaskDiff("repository", "task", "a".repeat(40), digest, patch)
+        var captures = 0
+        var boundTo: InteractionContext? = null
+        val catalog = BundledConversationPlugins.create(conversationStore, context.noBackupFilesDir)
+        val plugins = catalog.create(stateLookup = { manager.get(it)?.state }, reviewHostTask = { workspace, session, limit, submit ->
+            check(InteractionContext(session, workspace) == boundTo)
+            assertEquals(4096, limit)
+            captures++
+            submit(codeReviewHostTaskInput(workspace, diff, limit))
+        })
+        plugins.forEach { manager.registerBundledSystem(it); manager.enable(it.spec.id) }
+        val workspace = catalog.workspaceManager.create("Host review workspace").id
+        val sessions = plugins.filterIsInstance<SessionManagerService>().single()
+        val session = sessions.createSession(workspace, "Host review").id
+        val interactionContext = InteractionContext(session, workspace)
+        catalog.fileManager.write(workspace, ".cordiact/agent.toml", "[review]\nmaxPatchBytes = 4096\n".encodeToByteArray())
+        sessions.appendMessage(session, MessageRole.USER, "Unrelated local history")
+        val model = ModelId("fixture", "review")
+        val interaction = catalog.interactionService
+        val service = ConversationTurnService(sessions, object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                assertEquals(model, request.model)
+                assertTrue(request.tools.isEmpty())
+                assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), request.messages.map { it.role })
+                assertFalse(request.messages.any { "Unrelated local history" in it.content })
+                val evidence = JSONObject(request.messages.last().content)
+                assertEquals(patch, evidence.getString("patch"))
+                assertEquals("task", evidence.getString("run_id"))
+                onEvent(ModelEvent.Delta("No actionable findings"))
+                onEvent(ModelEvent.Completed())
+                return ModelCall {}
+            }
+        })
+        interaction.attachModelSubmitter(InteractionModelSubmitter { envelope, selected, parameters, onEvent ->
+            service.submitCodeReview(envelope.context.sessionId, selected, envelope.originalText,
+                requireNotNull(envelope.codeReview), parameters, onEvent)
+        })
+        val command = interaction.prepare("/review --host", interactionContext)
+        assertThrows(IllegalStateException::class.java) { interaction.dispatch(command, model) {} }
+        boundTo = interactionContext
+        assertThrows(IllegalArgumentException::class.java) {
+            interaction.dispatch(interaction.prepare("/review --host other-task", interactionContext), model) {}
+        }
+        assertTrue(interaction.dispatch(command, model) {}.modelTerminalEvent)
+        assertEquals(1, captures)
+        val row = sessions.messages(session).single { it.content == "/review --host" }
+        val metadata = requireNotNull(row.metadataJson)
+        assertFalse(JSONObject(metadata).getJSONObject("code_review").has("patch"))
+        val snapshot = requireNotNull(CodeReviewSnapshot.restore(metadata) as? HostTaskReviewEvidence)
+        assertEquals(diff.projectId, snapshot.projectId)
+        assertEquals(diff.runId, snapshot.runId)
+        assertEquals(diff.baseline, snapshot.baseCommit)
+        assertEquals(diff.revision, snapshot.patchSha256)
     }
 
     @Test

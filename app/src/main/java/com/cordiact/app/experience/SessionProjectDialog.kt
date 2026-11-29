@@ -56,6 +56,7 @@ internal fun SessionProjectDialog(
     detach: (SessionProjectSelection) -> Unit,
     onDismiss: () -> Unit,
     readPatchResults: (() -> List<ProjectPatchOperation>)? = null,
+    openHostTask: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<SessionProjectStatus?>(null) }
@@ -215,6 +216,9 @@ internal fun SessionProjectDialog(
                         }
                     }) { Text("补丁记录") }
                 } else if (error == null) Text("正在读取会话项目…")
+                if (openHostTask != null) TextButton(enabled = !busy, onClick = openHostTask) {
+                    Text("宿主任务")
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
