@@ -96,12 +96,14 @@ private class Harness(
     ).apply { onEnable() }
     val requests = mutableListOf<ChildTurnRequest>()
     var throwOnRun = false
+    var inspectRound: ((ChildTurnRequest) -> Unit)? = null
 
     val runtime = SubagentRuntime(
         sessions = sessions,
         runner = ChildTurnRunner { request ->
             requests += request
             if (throwOnRun) error("transport exploded")
+            inspectRound?.invoke(request)
             com.cordiact.core.subagent.ChildTurnOutcome(outcomeText, outcomeStop, 11, 22)
         },
         toolPlanner = ChildToolPlanner { _, _ -> tools },
@@ -123,6 +125,47 @@ private class Harness(
 private fun tool(name: String) = ModelToolSpec(name = name, description = "", parametersJson = "{}")
 
 class SubagentRuntimeTest {
+    @Test
+    fun `ordinary child admission belongs to one activation and repeated enable is idempotent`() {
+        val h = Harness()
+        val root = h.rootSession()
+        val spec = ChildSpec(WS, root.id, "task", "do it")
+        val parent = h.context(root.id)
+        val admitted = (h.runtime.admit(spec, parent) as SubagentRuntime.Admission.Admitted).child
+
+        h.runtime.onEnable()
+        assertTrue(admitted.stillAdmitted())
+        h.runtime.onDisable()
+        h.runtime.onEnable()
+
+        assertFalse(admitted.stillAdmitted())
+        assertEquals(ToolLoopStop.FAILED, h.runtime.execute(admitted, Long.MAX_VALUE).stop)
+        assertTrue(h.requests.isEmpty())
+        assertEquals(ToolLoopStop.COMPLETED, h.runtime.runChild(spec, parent, Long.MAX_VALUE).stop)
+        assertEquals(1, h.requests.size)
+    }
+
+    @Test
+    fun `ordinary child may settle the in flight result but its retired generation cannot request another round`() {
+        val h = Harness(tools = listOf(tool("files.read")))
+        val root = h.rootSession()
+        h.inspectRound = { request ->
+            val round = requireNotNull(request.maySendRound)
+            val admission = requireNotNull(request.context.delegatedToolAdmission)
+            assertTrue(round())
+            assertTrue(admission("files.read"))
+            h.runtime.onDisable()
+            h.runtime.onEnable()
+            assertFalse(round())
+            assertFalse(admission("files.read"))
+        }
+
+        val result = h.runtime.runChild(ChildSpec(WS, root.id, "task", "do it"), h.context(root.id), Long.MAX_VALUE)
+
+        assertEquals(ToolLoopStop.COMPLETED, result.stop)
+        assertEquals("done", result.text)
+    }
+
     @Test
     fun `package preset intersects exact parent bindings and stops a withdrawn admission`() {
         val h = Harness()

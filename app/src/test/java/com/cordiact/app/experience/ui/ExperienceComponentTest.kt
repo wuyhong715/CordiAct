@@ -15,6 +15,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import com.cordiact.app.experience.*
 import com.cordiact.app.experience.model.*
 import com.cordiact.core.conversation.ModelDescriptor
@@ -436,7 +437,7 @@ class ExperienceComponentTest {
             SessionProjectDialog(editable = true, read = { SessionProjectStatus(old, current, false, false) },
                 previewInstructions = { _, _ -> error("Untrusted binding needs no preview") },
                 bind = { previous, projectId, cwd, trust, revisions -> request.set(listOf(previous, projectId, cwd, trust, revisions)) },
-                detach = { error("Unexpected detach") }, onDismiss = {})
+                detach = { error("Unexpected detach") }, onDismiss = {}, ioDispatcher = Dispatchers.Main.immediate)
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("绑定已失效 · 原工作目录 archived").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("session-project-cwd").performTextReplacement("src/main")
@@ -458,7 +459,7 @@ class ExperienceComponentTest {
                     listOf(instruction, omitted)
                 },
                 bind = { previous, projectId, cwd, trust, revisions -> request.set(listOf(previous, projectId, cwd, trust, revisions)) },
-                detach = { error("Unexpected detach") }, onDismiss = {})
+                detach = { error("Unexpected detach") }, onDismiss = {}, ioDispatcher = Dispatchers.Main.immediate)
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("预览项目指令").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("预览项目指令").assertIsEnabled().performClick()

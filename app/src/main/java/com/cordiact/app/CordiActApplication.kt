@@ -323,10 +323,13 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             dispatcher = toolDispatcher,
             toolContext = request.context.copy(projectSelection = project?.selection),
             systemContext = listOfNotNull(request.systemContext, project?.modelContext()).joinToString("\n\n").takeIf(String::isNotBlank),
-            sourceMetadataJson = request.preset?.let { preset -> org.json.JSONObject().apply {
-                put("subagent_preset_id", preset.id)
-                put("subagent_preset_source", preset.source)
-            }.toString() },
+            sourceMetadataJson = org.json.JSONObject().apply {
+                request.preset?.let { preset ->
+                    put("subagent_preset_id", preset.id)
+                    put("subagent_preset_source", preset.source)
+                }
+                project?.let { put("project_context", org.json.JSONObject(it.receipt())) }
+            }.takeIf { it.length() > 0 }?.toString(),
             maySendRound = {
                 projects.withExpected(request.context.workspaceId, request.sessionId, project?.selection) {}
                 request.maySendRound?.invoke() != false
@@ -456,6 +459,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 systemContext = project?.modelContext(),
                 projectBound = project != null,
                 checkProject = { projects.withExpected(session.workspaceId, sessionId, project?.selection) {} },
+                projectReceipt = project?.receipt(),
             ) { }
         }.onFailure { Log.e(TAG, "Woken turn for $sessionId failed to start", it) }.isSuccess
     }
@@ -772,15 +776,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     put("original_input", envelope.originalText)
                     put("expanded_input", envelope.submittedText)
                     packageContext?.let { put("plugin_context_sources", org.json.JSONArray(it.sources)) }
-                    project?.let { selected -> put("project_context", org.json.JSONObject().apply {
-                        put("project_id", selected.selection.projectId)
-                        put("cwd", selected.selection.cwd)
-                        put("instructions", org.json.JSONArray().apply {
-                            selected.instructions.forEach { source -> put(org.json.JSONObject()
-                                .put("path", source.path).put("revision", source.revision ?: org.json.JSONObject.NULL)
-                                .put("status", source.status.name)) }
-                        })
-                    }) }
+                    project?.let { put("project_context", org.json.JSONObject(it.receipt())) }
                     sessionPreset?.ref?.let { put("session_preset", it.id); put("session_preset_version", it.version); put("session_preset_sha256", it.sha256) }
                 }.toString(),
                 onUserMessagePersisted = {

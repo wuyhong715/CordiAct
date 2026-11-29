@@ -649,7 +649,8 @@ class AndroidConversationSessionStore(
             val title = "分支 · ${source.title}".take(120).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
             val result = create(id, workspaceId, title, nowMillis)
             sessionProjectStore.selection(sourceSessionId)?.let { selection ->
-                sessionProjectStore.save(selection.copy(sessionId = id, selectionId = UUID.randomUUID().toString()))
+                sessionProjectStore.save(selection.copy(sessionId = id, trustInstructions = false,
+                    approvedInstructions = emptyList(), selectionId = UUID.randomUUID().toString()))
             }
             db.query(
                 TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_ROLE, COL_MESSAGE_METADATA),

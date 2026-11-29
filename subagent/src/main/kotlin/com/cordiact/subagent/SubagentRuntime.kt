@@ -44,14 +44,16 @@ class SubagentRuntime(
 ) : SubagentRuntimeService {
 
     @Volatile
-    private var enabled = false
+    private var activation: Any? = null
 
+    @Synchronized
     internal fun onEnable() {
-        enabled = true
+        if (activation == null) activation = Any()
     }
 
+    @Synchronized
     internal fun onDisable() {
-        enabled = false
+        activation = null
     }
 
     override val maxDepth: Int get() = limits.maxDepth
@@ -60,7 +62,7 @@ class SubagentRuntime(
         sessions.getSession(sessionId)?.depth ?: -1
 
     override fun canDelegate(context: ToolInvocationContext): Boolean {
-        if (!enabled || !ownsActiveSession(context)) return false
+        if (activation == null || !ownsActiveSession(context)) return false
         val parentId = context.sessionId ?: return false
         val depth = depthOf(parentId)
         return depth >= 0 && depth < limits.maxDepth
@@ -88,7 +90,7 @@ class SubagentRuntime(
 
     override fun listPresets(context: ToolInvocationContext): List<ChildPresetInfo> {
         val parent = context.sessionId?.let(sessions::getSession) ?: return emptyList()
-        if (!enabled || parent.workspaceId != context.workspaceId || parent.archivedAtMillis != null || !canDelegate(context)) return emptyList()
+        if (parent.workspaceId != context.workspaceId || parent.archivedAtMillis != null || !canDelegate(context)) return emptyList()
         return packagePresets?.subagents(parent.workspaceId).orEmpty().map { ChildPresetInfo(it.id, it.title, it.source) }
     }
 
@@ -97,7 +99,7 @@ class SubagentRuntime(
         parent: ToolInvocationContext,
         deadlineAtMillis: Long,
     ): ChildResult {
-        check(enabled) { "Subagent runtime is not enabled" }
+        check(activation != null) { "Subagent runtime is not enabled" }
         return when (val admission = admit(spec, parent)) {
             is Admission.Refused -> failed(spec, admission.reason)
             is Admission.Admitted -> execute(admission.child, deadlineAtMillis)
@@ -113,7 +115,7 @@ class SubagentRuntime(
      */
     @Synchronized
     fun admit(spec: ChildSpec, parent: ToolInvocationContext): Admission {
-        if (!enabled) return Admission.Refused("Subagent runtime is not enabled")
+        val acceptedActivation = activation ?: return Admission.Refused("Subagent runtime is not enabled")
         val parentSessionId = parent.sessionId
             ?: return Admission.Refused("Delegation requires a calling Session")
         val parentSession = sessions.getSession(parentSessionId)
@@ -157,7 +159,7 @@ class SubagentRuntime(
             return Admission.Refused(failure.message ?: "Could not create the delegated Session")
         }
 
-        return prepare(child, spec.label, spec.prompt, model, parent, preset)
+        return prepare(child, spec.label, spec.prompt, model, parent, preset, acceptedActivation)
     }
 
     private fun prepare(
@@ -167,8 +169,10 @@ class SubagentRuntime(
         model: ModelId,
         parent: ToolInvocationContext,
         preset: PackageAgentContributions.SubagentPreset?,
+        acceptedActivation: Any,
     ): Admission.Admitted {
-        fun presetCurrent() = preset == null || (enabled && packagePresets?.subagent(child.workspaceId, preset.id) === preset)
+        fun presetCurrent() = preset == null || packagePresets?.subagent(child.workspaceId, preset.id) === preset
+        fun maySendRound() = presetCurrent() && activation === acceptedActivation
         // The depth gate has two halves on purpose: hiding the delegation tools keeps a child
         // from planning work it cannot finish; the check in canDelegate is what actually enforces
         // the ceiling if that list is ever wrong.
@@ -188,7 +192,7 @@ class SubagentRuntime(
                     principalChain = parentSecurity.principalChain + com.cordiact.core.security.Principal(child.id, com.cordiact.core.security.PrincipalType.SUB_AGENT),
                     allowedGlobalCredentialIds = emptySet())
             },
-            delegatedToolAdmission = { id -> id in toolIds && presetCurrent() && parent.delegatedToolAdmission?.invoke(id) != false },
+            delegatedToolAdmission = { id -> id in toolIds && maySendRound() && parent.delegatedToolAdmission?.invoke(id) != false },
         )
         val baseContext = systemContextFor(child.workspaceId)
         val childSystemContext = if (preset == null) baseContext else listOfNotNull(baseContext,
@@ -207,34 +211,46 @@ class SubagentRuntime(
                     systemContext = childSystemContext,
                     deadlineAtMillis = 0L,
                     preset = preset?.let { ChildPresetInfo(it.id, it.title, it.source) },
-                    maySendRound = if (preset == null) null else ::presetCurrent,
+                    maySendRound = ::maySendRound,
                 ),
-                stillAdmitted = ::presetCurrent,
+                stillAdmitted = ::maySendRound,
                 observeRetirement = preset?.let { it::observeRetirement },
                 preset = preset,
+                presetCurrent = ::presetCurrent,
             ),
         )
     }
 
     /** Runs an admitted child. Callable from any thread; the runner owns its own synchronisation. */
-    fun execute(admitted: AdmittedChild, deadlineAtMillis: Long): ChildResult {
-        if (!admitted.stillAdmitted()) return ChildResult(admitted.sessionId, admitted.label, "The selected subagent preset was withdrawn", ToolLoopStop.FAILED)
+    internal fun execute(admitted: AdmittedChild, deadlineAtMillis: Long, callerActive: () -> Boolean = { true }): ChildResult {
+        fun mayContinue() = admitted.stillAdmitted() && callerActive()
+
+        fun failed(reason: String) = ChildResult(admitted.sessionId, admitted.label, reason, ToolLoopStop.FAILED)
+        fun unavailable() = failed(if (admitted.presetCurrent()) "The delegation activation was withdrawn"
+            else "The selected subagent preset was withdrawn")
+        if (!mayContinue()) return unavailable()
         val outcome = try {
             admitted.observeRetirement?.invoke { cancelChildTurn(admitted.sessionId) }.use {
-                if (!admitted.stillAdmitted()) return ChildResult(admitted.sessionId, admitted.label, "The selected subagent preset was withdrawn", ToolLoopStop.FAILED)
-                runner.run(admitted.request.copy(deadlineAtMillis = deadlineAtMillis))
+                if (!mayContinue()) return unavailable()
+                val request = admitted.request
+                val context = request.context
+                runner.run(request.copy(
+                    deadlineAtMillis = deadlineAtMillis,
+                    maySendRound = ::mayContinue,
+                    context = context.copy(delegatedToolAdmission = { id ->
+                        context.delegatedToolAdmission?.invoke(id) != false && mayContinue()
+                    }),
+                ))
             }
         } catch (failure: Exception) {
             // The child Session stays: it holds whatever the child wrote before failing, and the
             // user can open it. Only the result is reported as a failure.
-            return ChildResult(
-                sessionId = admitted.sessionId,
-                label = admitted.label,
-                text = failure.message ?: "The delegated turn failed",
-                stop = ToolLoopStop.FAILED,
-            )
+            return if (mayContinue()) failed(failure.message ?: "The delegated turn failed") else unavailable()
         }
-        if (!admitted.stillAdmitted()) return ChildResult(admitted.sessionId, admitted.label, "The selected subagent preset was withdrawn", ToolLoopStop.FAILED)
+        if (!admitted.presetCurrent()) return unavailable()
+        if (!mayContinue() && outcome.stop != ToolLoopStop.COMPLETED && outcome.text.isBlank()) {
+            return unavailable()
+        }
 
         val (text, truncated) = truncate(outcome.text, limits.maxResultChars)
         return ChildResult(
@@ -260,7 +276,8 @@ class SubagentRuntime(
         preset: PackageAgentContributions.SubagentPreset? = null,
         recovered: Boolean = false,
     ): Admission {
-        if (!enabled || !ownsActiveSession(parent)) return Admission.Refused("Delegation requires an active parent Session")
+        val acceptedActivation = activation ?: return Admission.Refused("Subagent runtime is not enabled")
+        if (!ownsActiveSession(parent)) return Admission.Refused("Delegation requires an active parent Session")
         val child = sessions.getSession(childSessionId)?.takeIf {
             it.parentSessionId == parent.sessionId && it.workspaceId == parent.workspaceId && it.archivedAtMillis == null
         } ?: return Admission.Refused("Unknown child")
@@ -275,7 +292,7 @@ class SubagentRuntime(
         }
         val model = parent.modelRoute()
             ?: return Admission.Refused("No model route for the delegated agent")
-        return prepare(child, child.agentLabel ?: child.title, prompt, model, parent, preset)
+        return prepare(child, child.agentLabel ?: child.title, prompt, model, parent, preset, acceptedActivation)
     }
 
     private fun hasUnrestrictedHistory(sessionId: String): Boolean {
@@ -294,6 +311,7 @@ class SubagentRuntime(
         val stillAdmitted: () -> Boolean = { true },
         val observeRetirement: ((() -> Unit) -> AutoCloseable)? = null,
         val preset: PackageAgentContributions.SubagentPreset? = null,
+        val presetCurrent: () -> Boolean = { true },
     )
 
     /** The outcome of [admit]. A refusal carries its reason instead of a flag to read back. */

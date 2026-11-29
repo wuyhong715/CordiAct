@@ -2,7 +2,10 @@ package com.cordiact.core.development
 
 import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.SessionKind
+import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileService
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
 import java.util.UUID
 
 data class SessionProjectSelection(
@@ -35,6 +38,18 @@ data class SessionProjectTurn(
             append("\n\n# ").append(source.path).append('\n').append(text)
         }
     }
+
+    fun receipt(): String = JsonObject().apply {
+        addProperty("project_id", selection.projectId)
+        addProperty("cwd", selection.cwd)
+        add("instructions", JsonArray().apply {
+            instructions.forEach { source -> add(JsonObject().apply {
+                addProperty("path", source.path)
+                addProperty("revision", source.revision)
+                addProperty("status", source.status.name)
+            }) }
+        })
+    }.toString()
 }
 
 interface SessionProjectStore {
@@ -57,13 +72,22 @@ class SessionProjectBindings(
         requireUserSession(workspaceId, sessionId)
         val selection = store.selection(sessionId)
         val project = projects.current(workspaceId)
-        val current = selection != null && selection.workspaceId == workspaceId && selection.projectId == project?.id
-        val instructionsCurrent = current && selection?.let {
-            !it.trustInstructions || runCatching {
-                instructions(requireNotNull(project), it.cwd).revisions() == it.approvedInstructions
-            }.getOrDefault(false)
-        } == true
-        return SessionProjectStatus(selection, project, current, instructionsCurrent)
+        if (selection == null || project == null || selection.workspaceId != workspaceId || selection.projectId != project.id) {
+            return SessionProjectStatus(selection, project, isCurrent = false, instructionsCurrent = false)
+        }
+        return try {
+            projects.withCurrent(project) {
+                requireCurrentDirectory(project, selection.cwd)
+                val instructionsCurrent = !selection.trustInstructions || runCatching {
+                    instructions(project, selection.cwd).revisions() == selection.approvedInstructions
+                }.getOrDefault(false)
+                SessionProjectStatus(selection, project, isCurrent = true, instructionsCurrent = instructionsCurrent)
+            }
+        } catch (_: DevelopmentException) {
+            SessionProjectStatus(selection, project, isCurrent = false, instructionsCurrent = false)
+        } catch (_: ProjectRegistrationChanged) {
+            SessionProjectStatus(selection, projects.current(workspaceId), isCurrent = false, instructionsCurrent = false)
+        }
     }
 
     @Synchronized
@@ -115,12 +139,23 @@ class SessionProjectBindings(
     fun captureTurn(workspaceId: String, sessionId: String, selection: SessionProjectSelection): SessionProjectTurn =
         withExpected(workspaceId, sessionId, selection) { current ->
             val project = requireNotNull(current)
+            requireCurrentDirectory(project, selection.cwd)
             val sources = if (selection.trustInstructions) instructions(project, selection.cwd) else emptyList()
             if (sources.revisions() != selection.approvedInstructions) {
                 stale("Project instructions changed. Confirm their revisions in the session project settings.")
             }
             SessionProjectTurn(selection, sources)
         }
+
+    /** Isolated operations use the selected project without importing its instructions. */
+    @Synchronized
+    fun <T> withCurrentScope(workspaceId: String, sessionId: String, block: (WorkspaceProjectBinding?) -> T): T {
+        val selection = store.selection(projectOwner(workspaceId, sessionId).id)
+        return withExpected(workspaceId, sessionId, selection) { project ->
+            if (selection != null) requireCurrentDirectory(requireNotNull(project), selection.cwd)
+            block(project)
+        }
+    }
 
     @Synchronized
     fun <T> withExpected(
@@ -166,6 +201,16 @@ class SessionProjectBindings(
     private fun requireDirectory(project: WorkspaceProjectBinding, cwd: String) {
         val directory = if (cwd == ".") project.relativeRoot else projects.resolvePatch(project, cwd)
         files.list(project.workspaceId, directory, limit = 1)
+    }
+
+    private fun requireCurrentDirectory(project: WorkspaceProjectBinding, cwd: String) {
+        try {
+            requireDirectory(project, cwd)
+        } catch (_: WorkspaceFileException) {
+            stale("Project working directory is unavailable. Reopen the session project settings.")
+        } catch (_: IllegalArgumentException) {
+            stale("Project working directory is unavailable. Reopen the session project settings.")
+        }
     }
 
     private fun instructions(project: WorkspaceProjectBinding, cwd: String): List<RepositoryInstruction> =

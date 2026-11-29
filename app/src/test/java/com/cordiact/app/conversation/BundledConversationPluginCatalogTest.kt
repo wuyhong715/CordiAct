@@ -35,6 +35,8 @@ import com.cordiact.app.tool.AndroidToolDispatcher
 import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.conversation.ModelCall
 import com.cordiact.core.conversation.ModelEvent
+import com.cordiact.core.development.DevelopmentException
+import com.cordiact.core.development.ProjectInstructionRevision
 import com.cordiact.core.file.WorkspaceFileBackend
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileEntry
@@ -239,6 +241,7 @@ class BundledConversationPluginCatalogTest {
             interaction.dispatch(interaction.prepare("/review ../outside.patch", context), model) {}
         }
         catalog.fileManager.write(workspace.id, "projects/example/$path", patch)
+        catalog.fileManager.write(workspace.id, "projects/example/src/main.txt", "source".encodeToByteArray())
         catalog.fileManager.write(workspace.id, ".cordiact/agent.toml",
             "[project]\nroot = \"projects/example\"".encodeToByteArray())
         val projectCommand = interaction.prepare("/review --project $path", context)
@@ -253,9 +256,27 @@ class BundledConversationPluginCatalogTest {
         assertThrows(IllegalArgumentException::class.java) {
             interaction.dispatch(interaction.prepare("/review --project ../../$path", context), model) {}
         }
+        val revisions = catalog.sessionProjects.previewInstructions(workspace.id, session.id, project.id, "src")
+            .map { ProjectInstructionRevision(it.path, it.revision, it.status) }
+        val selection = catalog.sessionProjects.bind(workspace.id, session.id, null, project.id, "src",
+            trustInstructions = true, approvedInstructions = revisions)
+        catalog.fileManager.write(workspace.id, "projects/example/AGENTS.md", "changed rules".encodeToByteArray())
+        assertFalse(catalog.sessionProjects.status(workspace.id, session.id).instructionsCurrent)
+        // Both spellings use the project root and do not require the isolated review to trust its rules.
+        assertTrue(interaction.dispatch(command, model) {}.modelTerminalEvent)
+        assertTrue(interaction.dispatch(projectCommand, model) {}.modelTerminalEvent)
+
         catalog.workspaceProjects.replace(workspace.id, project, null)
+        for (prepared in listOf(command, projectCommand)) {
+            val stale = assertThrows(DevelopmentException::class.java) { interaction.dispatch(prepared, model) {} }
+            assertEquals(DevelopmentException.Code.STALE, stale.code)
+        }
+        catalog.sessionProjects.detach(workspace.id, session.id, selection)
         assertThrows(IllegalStateException::class.java) { interaction.dispatch(projectCommand, model) {} }
-        assertEquals(2, submissions)
+        expectedPath = path
+        expectedProjectId = null
+        assertTrue(interaction.dispatch(command, model) {}.modelTerminalEvent)
+        assertEquals(5, submissions)
     }
 
     @Test

@@ -89,8 +89,12 @@ class AutomationTaskRuntime(private val app: CordiActApplication) {
                 ?: available.firstOrNull { it.supportsStreaming && !com.cordiact.app.experience.settings.WorkspaceConnections.isScopedModel(it.id.providerId) }?.id
                 ?: error("没有可执行的模型，请先配置模型")
             val security = app.credentialVaultRuntime.newSecurityContext(run.workspaceId, sessionId, model.providerId, model.modelId)
+            val projects = app.conversationCatalog.sessionProjects
+            val project = projects.captureTurn(run.workspaceId, sessionId)
+            fun checkProject() = projects.withExpected(run.workspaceId, sessionId, project?.selection) {}
             val context = ToolInvocationContext(workspaceId = run.workspaceId, sessionId = sessionId,
-                modelProviderId = model.providerId, modelId = model.modelId, securityContext = security)
+                modelProviderId = model.providerId, modelId = model.modelId, securityContext = security,
+                projectSelection = project?.selection)
             val loop = ToolLoopPlugin(
                 ToolLoopLimits(
                     maxRounds = task.maxToolRounds,
@@ -110,6 +114,7 @@ class AutomationTaskRuntime(private val app: CordiActApplication) {
                     app.automationToolSpecs(run.workspaceId, model).filterNot { it.name == "automation_tasks" }, loop,
                     ToolDispatcher { ctx, call ->
                         check(!expired.get() && service.runs(run.workspaceId, run.taskId).any { it.id == run.id && it.state == TaskRunState.RUNNING }) { "运行已结束，拒绝后续工具调用" }
+                        checkProject()
                         val dispatchToken = requireNotNull(service.beginTool(run.id)) { "运行已结束" }
                         publishPresence(run.id, com.cordiact.core.jobs.ExecutionPhase.TOOL)
                         try {
@@ -131,8 +136,10 @@ class AutomationTaskRuntime(private val app: CordiActApplication) {
                         }
                     }, context,
                     parameters = com.cordiact.core.conversation.GenerationParameters(reasoningEffort = seed.effort),
-                    systemContext = "此轮来源为自动化任务。仅在当前工作区执行，不创建递归调度；没有用户在场不代表获得额外权限。",
-                    sourceMetadataJson = "{\"source\":\"automation\",\"taskId\":\"${task.id}\",\"runId\":\"${run.id}\"}")
+                    systemContext = listOfNotNull("此轮来源为自动化任务。沿用当前执行权限，禁止递归调度。", project?.modelContext()).joinToString("\n\n"),
+                    sourceMetadataJson = org.json.JSONObject().put("source", "automation").put("taskId", task.id).put("runId", run.id)
+                        .apply { project?.let { put("project_context", org.json.JSONObject(it.receipt())) } }.toString(),
+                    maySendRound = { checkProject(); true })
                 when {
                     expired.get() -> service.finish(run.id, TaskRunState.FAILED, "达到后台任务时长上限（本地执行最多8分钟）")
                     outcome is ToolLoopOutcome.Completed -> service.finish(run.id, TaskRunState.SUCCEEDED, summary = outcome.text)

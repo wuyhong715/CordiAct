@@ -499,7 +499,7 @@ class ConversationTurnService(
                 ModelMessage(MessageRole.USER, guidance)
             }
             val initial = buildProjectedHistory(sessionId, model, systemContext, emptyList(), onEvent, requestParameters, tools,
-                messagesAfter = priorGuidance)
+                messagesAfter = priorGuidance, projectBound = toolContext.projectSelection != null)
 
             val inputLimit = modelInputLimit(model, requestParameters)
             val toolTokens = toolDefinitionTokens(tools)
@@ -699,6 +699,7 @@ class ConversationTurnService(
         parameters: GenerationParameters? = null,
         projectBound: Boolean = false,
         checkProject: (() -> Unit)? = null,
+        projectReceipt: String? = null,
         onEvent: (ModelEvent) -> Unit,
     ): ModelCall {
         requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
@@ -706,7 +707,7 @@ class ConversationTurnService(
             "A woken turn needs at least one pending report"
         }
         return runTurn(sessionId, model, userText = null, emptyList(), parameters, systemContext, onEvent,
-            projectBound = projectBound, checkProject = checkProject)
+            projectBound = projectBound, checkProject = checkProject, projectReceipt = projectReceipt)
     }
 
     /**
@@ -753,6 +754,7 @@ class ConversationTurnService(
         codeReview: CodeReviewInput? = null,
         projectBound: Boolean = false,
         checkProject: (() -> Unit)? = null,
+        projectReceipt: String? = null,
     ): ModelCall {
         checkProject?.invoke()
         check(sessionPreset?.isCurrent() != false) { PRESET_WITHDRAWN }
@@ -902,7 +904,8 @@ class ConversationTurnService(
                                             tools = emptyList(),
                                         )
                                         savedReplyId = sessions.appendMessage(sessionId, MessageRole.ASSISTANT, reply.toString(),
-                                            completionMetadata(null, event.outputLimitReached, trace = turnTrace)).id
+                                            completionMetadata(null, event.outputLimitReached, trace = turnTrace,
+                                                projectReceipt = projectReceipt)).id
                                     } catch (_: Exception) {
                                         finish()
                                         onEvent(ModelEvent.Failed("persistence_error", "Could not save model reply"))
@@ -1151,9 +1154,11 @@ private fun completionMetadata(
     toolLimitReached: Boolean = false,
     trace: PersistedTurnTrace? = null,
     replyFailure: PersistedReplyFailure? = null,
+    projectReceipt: String? = null,
 ): String? {
-    if (!outputLimitReached && !toolLimitReached && trace == null && replyFailure == null) return evidence
+    if (!outputLimitReached && !toolLimitReached && trace == null && replyFailure == null && projectReceipt == null) return evidence
     return com.google.gson.JsonObject().apply {
+        projectReceipt?.let { add("project_context", com.google.gson.JsonParser.parseString(it)) }
         replyFailure?.let { addProperty(PersistedReplyFailure.METADATA_FIELD, it.name) }
         if (outputLimitReached) addProperty("outputLimitReached", true)
         if (toolLimitReached) addProperty("toolLimitReached", true)

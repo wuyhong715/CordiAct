@@ -178,7 +178,8 @@ class AndroidConversationSessionStoreTest {
         assertEquals(binding, store.sessionProjectStore.selection(source.id))
         val inherited = requireNotNull(store.sessionProjectStore.selection(fork.id))
         assertNotEquals(binding.selectionId, inherited.selectionId)
-        assertEquals(binding.copy(sessionId = fork.id, selectionId = inherited.selectionId), inherited)
+        assertEquals(binding.copy(sessionId = fork.id, trustInstructions = false, approvedInstructions = emptyList(),
+            selectionId = inherited.selectionId), inherited)
         store.sessionProjectStore.remove(fork.id)
         assertEquals(binding, store.sessionProjectStore.selection(source.id))
         assertNull(store.sessionProjectStore.selection(fork.id))

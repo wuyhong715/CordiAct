@@ -61,15 +61,17 @@ class BackgroundSubagentRuntime(
 ) : BackgroundSubagentService, TurnNoticeSource {
 
     @Volatile
-    private var enabled = false
+    private var activation: Any? = null
+
+    private val enabled: Boolean get() = activation != null
 
     internal fun onEnable() {
-        enabled = true
+        completionLock.withLock { if (activation == null) activation = Any() }
     }
 
     internal fun onDisable() {
         completionLock.withLock {
-            enabled = false
+            activation = null
             completionChanged.signalAll()
         }
     }
@@ -108,7 +110,7 @@ class BackgroundSubagentRuntime(
     private val slots = Semaphore(limits.maxRunningChildren, true)
 
     override fun spawn(spec: ChildSpec, parent: ToolInvocationContext): ChildRun {
-        check(enabled) { "Background delegation is not enabled" }
+        val acceptedActivation = checkNotNull(activation) { "Background delegation is not enabled" }
         val parentSessionId = parent.sessionId
             ?: error("Delegation requires a calling Session")
 
@@ -179,7 +181,7 @@ class BackgroundSubagentRuntime(
         live[admitted.sessionId] = run
 
         // The worker owns the slot until its turn finishes.
-        submit(run, admitted)
+        submit(run, admitted, acceptedActivation)
         return describe(run)
     }
 
@@ -189,10 +191,10 @@ class BackgroundSubagentRuntime(
      * Shared by spawn and send so both settle identically: a failure path that only one of them
      * knew about would leave a run looking RUNNING forever.
      */
-    private fun submit(run: LiveRun, admitted: SubagentRuntime.AdmittedChild) {
+    private fun submit(run: LiveRun, admitted: SubagentRuntime.AdmittedChild, acceptedActivation: Any) {
         val completion = run.completion
         try {
-            executor.execute { runToSettle(run, admitted, completion) }
+            executor.execute { runToSettle(run, admitted, completion, acceptedActivation) }
         } catch (_: RejectedExecutionException) {
             try {
                 settle(run, null, "The delegated worker is unavailable")
@@ -202,13 +204,21 @@ class BackgroundSubagentRuntime(
         }
     }
 
-    private fun runToSettle(run: LiveRun, admitted: SubagentRuntime.AdmittedChild, completion: TurnCompletion) {
+    private fun runToSettle(
+        run: LiveRun,
+        admitted: SubagentRuntime.AdmittedChild,
+        completion: TurnCompletion,
+        acceptedActivation: Any,
+    ) {
         try {
             synchronized(run) {
                 if (run.closed) return
                 run.worker = Thread.currentThread()
             }
-            settle(run, runtime.execute(admitted, clockMillis() + limits.runTimeoutMillis), null)
+            val result = runtime.execute(admitted, clockMillis() + limits.runTimeoutMillis) {
+                activation === acceptedActivation && !run.closed
+            }
+            settle(run, result, null)
         } catch (_: InterruptedException) {
             settle(run, null, "The run was interrupted")
             Thread.currentThread().interrupt()
@@ -331,6 +341,7 @@ class BackgroundSubagentRuntime(
     fun isForgettable(childSessionId: String): Boolean = live[childSessionId]?.closed == true
 
     override fun send(parent: ToolInvocationContext, childId: String, message: String): ChildRun {
+        val acceptedActivation = checkNotNull(activation) { "Background delegation is not enabled" }
         val text = validateMessage(message)
         val run = ownedRun(parent, childId)
         return synchronized(run) {
@@ -354,7 +365,7 @@ class BackgroundSubagentRuntime(
             run.needsRecovery = false
             run.completion = TurnCompletion()
             run.state = ChildRunState.RUNNING
-            submit(run, (admission as SubagentRuntime.Admission.Admitted).child)
+            submit(run, (admission as SubagentRuntime.Admission.Admitted).child, acceptedActivation)
             describe(run)
         }
     }

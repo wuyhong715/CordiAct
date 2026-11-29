@@ -285,6 +285,60 @@ class BackgroundSubagentTest {
     }
 
     @Test
+    fun `queued worker cannot start a turn after background activation retires`() {
+        val worker = Executors.newSingleThreadExecutor()
+        val release = CountDownLatch(1)
+        try {
+            worker.submit { release.await() }
+            val h = BackgroundHarness(executor = worker)
+            val child = h.spawn()
+            h.background.onDisable()
+            h.background.onEnable()
+            release.countDown()
+
+            h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+
+            assertTrue(h.prompts.isEmpty())
+            assertEquals(ChildRunState.FAILED, h.runStore.runOf(child.sessionId)?.state)
+            assertTrue(h.runStore.runOf(child.sessionId)?.diagnostic.orEmpty().contains("activation was withdrawn"))
+            assertNotNull(h.sessions.getSession(child.sessionId))
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `background activation retirement keeps a completed in flight result and blocks further rounds`() {
+        val h = BackgroundHarness()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val allowed = Collections.synchronizedList(mutableListOf<Boolean>())
+        h.runTurn = { request ->
+            val maySend = requireNotNull(request.maySendRound)
+            allowed += maySend()
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            allowed += maySend()
+            ChildTurnOutcome("already requested model result", ToolLoopStop.COMPLETED)
+        }
+        val child = h.spawn()
+        try {
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            h.background.onDisable()
+            h.background.onEnable()
+        } finally {
+            release.countDown()
+        }
+        val result = h.background.waitFor(h.context(), listOf(child.sessionId), 5_000).single()
+
+        assertEquals(listOf(true, false), allowed)
+        assertEquals(ChildRunState.COMPLETED, result.state)
+        assertEquals("already requested model result", result.result?.text)
+        assertEquals(ChildRunState.COMPLETED, h.runStore.runOf(child.sessionId)?.state)
+    }
+
+    @Test
     fun `spawn returns immediately while the child keeps running`() {
         val h = BackgroundHarness()
         h.gateEnabled = true

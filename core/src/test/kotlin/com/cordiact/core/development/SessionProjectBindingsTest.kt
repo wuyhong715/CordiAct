@@ -52,6 +52,24 @@ class SessionProjectBindingsTest {
     }
 
     @Test
+    fun deletingWorkingDirectoryMakesEvenAnUntrustedSelectionStale() {
+        val fixture = Fixture()
+        val selection = fixture.bind(cwd = "src")
+        fixture.files.removeDirectory("projects/demo/src")
+
+        val status = fixture.bindings.status(WORKSPACE, OWNER)
+        assertEquals(selection, status.selection)
+        assertEquals(fixture.project, status.project)
+        assertFalse(status.isCurrent)
+        assertFalse(status.instructionsCurrent)
+        assertStale { fixture.bindings.captureTurn(WORKSPACE, OWNER) }
+        assertStale { fixture.bindings.withCurrentScope(WORKSPACE, OWNER) { error("Missing cwd reached scope") } }
+
+        val rebound = fixture.bind(expected = selection, cwd = ".")
+        assertEquals(rebound, assertNotNull(fixture.bindings.captureTurn(WORKSPACE, OWNER)).selection)
+    }
+
+    @Test
     fun trustedInstructionsMatchTheApprovedDirectoryChainAndEachRevision() {
         val fixture = Fixture()
         val root = fixture.preview(".")
@@ -174,6 +192,10 @@ class SessionProjectBindingsTest {
 
         fun put(path: String, text: String, revision: String) {
             sources[path] = WorkspaceFileContent(text.encodeToByteArray(), revision)
+        }
+
+        fun removeDirectory(path: String) {
+            sources.keys.removeAll { it.startsWith("$path/") }
         }
 
         override fun list(workspaceId: String, relativeDirectory: String, cursor: String?, limit: Int): WorkspaceFilePage {

@@ -32,6 +32,7 @@ import com.cordiact.core.development.RepositoryInstruction
 import com.cordiact.core.development.SessionProjectSelection
 import com.cordiact.core.development.SessionProjectStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,6 +52,7 @@ internal fun SessionProjectDialog(
     bind: (SessionProjectSelection?, String, String, Boolean, List<ProjectInstructionRevision>?) -> Unit,
     detach: (SessionProjectSelection) -> Unit,
     onDismiss: () -> Unit,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<SessionProjectStatus?>(null) }
@@ -61,7 +63,7 @@ internal fun SessionProjectDialog(
     var preview by remember { mutableStateOf<InstructionPreview?>(null) }
 
     suspend fun readStatus() {
-        val snapshot = withContext(Dispatchers.IO) { read() }
+        val snapshot = withContext(ioDispatcher) { read() }
         status = snapshot
         val active = snapshot.selection?.takeIf { snapshot.isCurrent }
         cwd = active?.cwd ?: "."
@@ -74,7 +76,7 @@ internal fun SessionProjectDialog(
         error = null
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { change() }
+                withContext(ioDispatcher) { change() }
                 onDismiss()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -95,7 +97,7 @@ internal fun SessionProjectDialog(
         error = null
         scope.launch {
             try {
-                val sources = withContext(Dispatchers.IO) { previewInstructions(projectId, cwd).toList() }
+                val sources = withContext(ioDispatcher) { previewInstructions(projectId, cwd).toList() }
                 preview = InstructionPreview(selection, projectId, cwd, sources)
             } catch (cancelled: CancellationException) {
                 throw cancelled

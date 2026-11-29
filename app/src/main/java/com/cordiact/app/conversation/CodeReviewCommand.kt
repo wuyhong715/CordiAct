@@ -1,6 +1,9 @@
 package com.cordiact.app.conversation
 
+import com.cordiact.core.conversation.ModelCall
 import com.cordiact.core.development.CodeReviewSource
+import com.cordiact.core.development.SessionProjectBindings
+import com.cordiact.core.development.WorkspaceProjectBinding
 import com.cordiact.core.development.WorkspaceProjectBindings
 import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.settings.WorkspaceDefaults
@@ -15,6 +18,7 @@ internal fun codeReviewCommand(
     files: WorkspaceFileService,
     projectedDirectory: String?,
     projects: WorkspaceProjectBindings,
+    sessionProjects: SessionProjectBindings,
 ): CommandDescriptor {
     val defaults = WorkspaceDefaults(files)
     val source = CodeReviewSource(files, projectedDirectory)
@@ -33,13 +37,22 @@ internal fun codeReviewCommand(
             require(envelope.mentions.isEmpty() && envelope.attachments.isEmpty() &&
                 envelope.submittedText == envelope.originalText) { "代码审查需要直接指定补丁路径" }
             val workspaceId = envelope.context.workspaceId
-            val project = if (projectFlag) checkNotNull(projects.current(workspaceId)) {
-                "请先在工作区设置中登记项目目录"
-            } else null
-            val path = project?.let { projects.resolvePatch(it, argument) } ?: argument
-            val review = source.read(workspaceId, path, defaults.reviewMaxPatchBytes(workspaceId), project?.id)
-            val dispatch = { submitter.submit(envelope.copy(codeReview = review), model, null, onEvent) }
-            val call = if (project == null) dispatch() else projects.withCurrent(project, dispatch)
+            fun review(project: WorkspaceProjectBinding?): ModelCall {
+                val path = project?.let { projects.resolvePatch(it, argument) } ?: argument
+                val review = source.read(workspaceId, path, defaults.reviewMaxPatchBytes(workspaceId), project?.id)
+                return submitter.submit(envelope.copy(codeReview = review), model, null, onEvent)
+            }
+
+            val call = sessionProjects.withCurrentScope(workspaceId, envelope.context.sessionId) { boundProject ->
+                when {
+                    boundProject != null -> review(boundProject)
+                    projectFlag -> {
+                        val project = checkNotNull(projects.current(workspaceId)) { "请先在工作区设置中登记项目目录" }
+                        projects.withCurrent(project) { review(project) }
+                    }
+                    else -> review(null)
+                }
+            }
             CommandExecutionResult(completed = false, modelCall = call)
         },
     )
