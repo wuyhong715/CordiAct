@@ -2,6 +2,8 @@ package com.cordiact.core.workspace
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.FileTime
+import java.time.Instant
 import kotlin.test.*
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.PersonIdent
@@ -47,6 +49,9 @@ class WorkspaceGitHistoryTest {
                 }
                 assertNotNull(WorkspaceGitHistory.memoryStatus(root))
                 File(memory, ".gitattributes").writeText("note.md filter=fixture\n")
+                // Equal byte counts and different timestamps force JGit to compare the contents.
+                note.writeText("edited")
+                Files.setLastModifiedTime(note.toPath(), FileTime.from(Instant.parse("2000-01-01T00:00:00Z")))
                 assertNull(WorkspaceGitHistory.memoryStatus(root))
             }
         } finally { root.deleteRecursively() }
