@@ -24,7 +24,8 @@ class WorkspaceAutomaticCodeReviewSettingsTest {
         try {
             val first = AndroidConversationSessionStore(context, database).use { store ->
                 store.ensureDefault(1L)
-                store.createWorkspace("other", "Other", "workspaces/other", 2L)
+                store.createWorkspace("other", "Other",
+                    "workspaces/${java.util.UUID.nameUUIDFromBytes("other".encodeToByteArray())}", 2L)
                 val settings = WorkspaceAutomaticCodeReviewSettings(store)
                 assertFalse(settings.enabled(DEFAULT_WORKSPACE_ID))
                 settings.setEnabled(DEFAULT_WORKSPACE_ID, true)

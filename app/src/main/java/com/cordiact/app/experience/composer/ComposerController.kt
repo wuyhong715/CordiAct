@@ -241,7 +241,7 @@ class ComposerController(
 
     private fun normalizedDescriptor(result: com.cordiact.app.attachment.ImportedAttachmentResult): AttachmentDescriptor {
         val rendition = result.sendRendition ?: return result.descriptor
-        val transform = runCatching { org.json.JSONObject(rendition.transformJson) }.getOrNull()
+        val transform = rendition.transformJson?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
         val width = transform?.optInt("width")?.takeIf { it > 0 }
         val height = transform?.optInt("height")?.takeIf { it > 0 }
         return result.descriptor.copy(byteSize = rendition.byteSize,
