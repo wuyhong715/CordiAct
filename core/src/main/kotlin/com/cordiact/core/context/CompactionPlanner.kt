@@ -2,6 +2,7 @@ package com.cordiact.core.context
 
 import com.cordiact.core.conversation.ConversationMessage
 import com.cordiact.core.conversation.MessageRole
+import com.cordiact.core.conversation.ModelMessage
 import kotlin.math.max
 
 object CompactionPlanner {
@@ -40,7 +41,7 @@ object CompactionPlanner {
         for (i in messages.indices.reversed()) {
             if (i < headEndIndex) break
             val msg = messages[i]
-            accumulatedTailTokens += estimator.estimate(msg.content) + 4
+            accumulatedTailTokens += estimateMessage(msg, estimator)
             if (msg.role == MessageRole.USER) {
                 userTurnsSeen++
             }
@@ -60,8 +61,8 @@ object CompactionPlanner {
 
         if (body.isEmpty()) return null
 
-        val bodyTokens = body.sumOf { estimator.estimate(it.content) + 4 }
-        val tailTokens = tail.sumOf { estimator.estimate(it.content) + 4 }
+        val bodyTokens = body.sumOf { estimateMessage(it, estimator) }
+        val tailTokens = tail.sumOf { estimateMessage(it, estimator) }
 
         return CompactionPlan(
             startMessageId = body.first().id,
@@ -78,6 +79,9 @@ object CompactionPlanner {
     /**
      * Adjusts cut point backwards if necessary so tool call and result pairs stay together.
      */
+    private fun estimateMessage(message: ConversationMessage, estimator: TokenEstimator): Int =
+        estimator.estimateMessages(listOf(ModelMessage(message.role, message.content, parts = message.parts)))
+
     internal fun safeCutIndex(messages: List<ConversationMessage>, desiredIndex: Int): Int {
         var idx = desiredIndex.coerceIn(0, messages.size)
 

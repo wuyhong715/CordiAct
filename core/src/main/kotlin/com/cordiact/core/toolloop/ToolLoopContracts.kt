@@ -204,9 +204,12 @@ class ToolLoopPlugin(
         val evidence = mutableListOf<ToolEvidence>()
         val lifecycleIds = hashSetOf<String>()
 
+        val effectiveCallLimit = context.toolOutputContextTokens?.let { budget ->
+            val admitted = (budget / 2048).coerceIn(1, limits.maxToolCalls)
+            admitted
+        } ?: limits.maxToolCalls
         val admittedResultChars = context.toolOutputContextTokens?.let {
-            // Reserve room for the framing, spill notice, and tool arguments for each result.
-            (it / limits.maxToolCalls - 256).coerceIn(1, limits.maxResultChars)
+            (it / effectiveCallLimit - 128).coerceIn(1024, limits.maxResultChars)
         } ?: limits.maxResultChars
         while (rounds < limits.maxRounds) {
             rounds++
@@ -266,7 +269,7 @@ class ToolLoopPlugin(
             )
 
             for (call in round.calls) {
-                if (calls >= limits.maxToolCalls) {
+                if (calls >= effectiveCallLimit) {
                     messages += ModelMessage(
                         role = com.cordiact.core.conversation.MessageRole.TOOL,
                         content = "Tool call limit reached; no further tools will run this turn.",
@@ -330,7 +333,7 @@ class ToolLoopPlugin(
             }
 
             val limit = when {
-                calls >= limits.maxToolCalls -> ToolLoopStop.CALL_LIMIT
+                calls >= effectiveCallLimit -> ToolLoopStop.CALL_LIMIT
                 rounds >= limits.maxRounds -> ToolLoopStop.ROUND_LIMIT
                 else -> continue
             }

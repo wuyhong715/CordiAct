@@ -476,7 +476,7 @@ class ConfigurableModelBackend(
                         val cache = request.promptCache
                         val name = if (cache != null && cache.mode != PromptCacheMode.DISABLED &&
                             !cache.prefixDigest.isNullOrBlank() && supportsGeminiResourceCache) {
-                            ensureGeminiCache(request, key, cache)
+                            ensureGeminiCache(request, key, cache, running)
                         } else null
                         return request.copy(promptCache = cache?.copy(cachedContentName = name))
                     }
@@ -931,6 +931,12 @@ class ConfigurableModelBackend(
         (config.allowInsecureLoopbackForTests && config.providerId.startsWith("deepseek"))
     private val isPublicOpenAi = endpointHost == "api.openai.com" || config.allowInsecureLoopbackForTests
 
+    private fun usesMaxCompletionTokens(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        return id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4") ||
+            id.startsWith("gpt-5")
+    }
+
     private fun mappedValue(value: ReasoningEffort?, mappings: Map<ReasoningEffort, String>?, label: String): String? {
         if (value == null || value == ReasoningEffort.AUTO) return null
         return mappings?.get(value) ?: throw IllegalArgumentException(
@@ -1112,13 +1118,16 @@ class ConfigurableModelBackend(
         request: ModelGenerationRequest,
         credential: String,
         cache: com.cordiact.core.conversation.PromptCacheContext,
-    ): String? = synchronized(geminiCaches) {
+        running: RunningCall,
+    ): String? {
         val key = geminiCacheKey(request, credential, cache)
         val now = System.currentTimeMillis()
-        geminiCaches.entries.removeIf { it.value.expiresAtMillis <= now }
-        geminiCaches[key]?.let {
-            check(it.name != null || cache.mode != PromptCacheMode.REQUIRE) { "Gemini cached content creation failed" }
-            return@synchronized it.name
+        synchronized(geminiCaches) {
+            geminiCaches.entries.removeIf { it.value.expiresAtMillis <= now }
+            geminiCaches[key]?.let {
+                check(it.name != null || cache.mode != PromptCacheMode.REQUIRE) { "Gemini cached content creation failed" }
+                return it.name
+            }
         }
         val stored = runCatching { promptCacheResources?.get(key) }.getOrNull()
         if (stored != null && stored.expiresAtMillis > now && stored.name.matches(geminiResourceName)) {
@@ -1154,7 +1163,9 @@ class ConfigurableModelBackend(
             }
         }
         val connection = address.openConnection() as HttpURLConnection
+        check(running.attachConnection(connection))
         val result = try {
+            check(!running.cancelled.get())
             connection.requestMethod = "POST"
             connection.instanceFollowRedirects = false
             connection.connectTimeout = config.connectTimeoutMillis
@@ -1176,9 +1187,12 @@ class ConfigurableModelBackend(
             GeminiCache(null, now + 60_000L)
         } finally {
             connection.disconnect()
+            running.connection.compareAndSet(connection, null)
         }
-        if (geminiCaches.size >= 64) geminiCaches.remove(geminiCaches.keys.first())
-        geminiCaches[key] = result
+        synchronized(geminiCaches) {
+            if (geminiCaches.size >= 64) geminiCaches.remove(geminiCaches.keys.first())
+            geminiCaches[key] = result
+        }
         result.name?.let { name ->
             runCatching { promptCacheResources?.put(key, PromptCacheResource(name, result.expiresAtMillis)) }
         }
@@ -1235,7 +1249,7 @@ class ConfigurableModelBackend(
         addProperty("model", request.model.modelId)
         addProperty("stream", true)
         parameters.temperature?.let { addProperty("temperature", it) }
-        val outputField = if (endpointHost == "api.openai.com" && capabilities?.reasoningEffortValues?.isNotEmpty() == true) {
+        val outputField = if (endpointHost == "api.openai.com" && usesMaxCompletionTokens(request.model.modelId)) {
             "max_completion_tokens"
         } else "max_tokens"
         (parameters.maxOutputTokens ?: request.outputBudgetTokens)?.let { addProperty(outputField, it) }

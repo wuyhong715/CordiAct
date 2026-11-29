@@ -262,8 +262,8 @@ class DefaultContextCompactor(
             head = head,
             body = body,
             tail = tail,
-            bodyTokens = body.sumOf { estimator.estimate(it.content) + 4 },
-            tailTokens = tail.sumOf { estimator.estimate(it.content) + 4 },
+            bodyTokens = body.sumOf { estimator.estimateMessages(listOf(com.cordiact.core.conversation.ModelMessage(it.role, it.content, parts = it.parts))) },
+            tailTokens = tail.sumOf { estimator.estimateMessages(listOf(com.cordiact.core.conversation.ModelMessage(it.role, it.content, parts = it.parts))) },
             reason = CompactionReason.OVERFLOW,
         )
     }
