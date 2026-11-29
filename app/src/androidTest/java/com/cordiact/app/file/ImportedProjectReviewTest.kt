@@ -9,6 +9,8 @@ import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.development.CodeReviewInput
+import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.ImportedProjectReviewEvidence
 import com.cordiact.core.development.ProjectDirectoryEntry
 import com.cordiact.core.development.ProjectDirectorySource
 import com.cordiact.core.file.WorkspaceFileException
@@ -34,7 +36,8 @@ class ImportedProjectReviewTest {
         val tempRoot = Files.createTempDirectory(context.cacheDir.toPath(), "project-import-test").toFile()
         val privateRoot = File(tempRoot, "data")
         val databasePath = File(tempRoot, "conversations.sqlite").absolutePath
-        val original = "val version = 1\n".encodeToByteArray()
+        val unchanged = List(500) { index -> "// Fixture line for Android compatibility $index\n" }.joinToString("")
+        val original = ("val version = 1\n" + unchanged).encodeToByteArray()
         val originalBytes = original.copyOf()
         val source = object : ProjectDirectorySource {
             override val rootId = "source"
@@ -64,10 +67,11 @@ class ImportedProjectReviewTest {
                     val workspace = catalog.workspaceManager.create("Imported project")
                     val imported = catalog.projectImports.importDirectory(workspace.id, null, source)
                     val directory = File(catalog.workspaceManager.resolveRoot(workspace.id), imported.relativeRoot)
-                    assertTrue(File(directory, ".git").isDirectory)
+                    assertTrue(File(directory, ".cordiact-import-base").isDirectory)
+                    assertFalse(File(directory, ".git").exists())
                     assertTrue(File(directory, ".cordiact-import-baseline").isFile)
                     assertEquals(listOf("src"), catalog.fileManager.list(workspace.id, imported.relativeRoot).entries.map { it.name })
-                    for (hidden in listOf(".git/HEAD", ".cordiact-import-baseline")) {
+                    for (hidden in listOf(".cordiact-import-base/src/Version.kt", ".cordiact-import-baseline")) {
                         val denied = assertThrows(WorkspaceFileException::class.java) {
                             catalog.fileManager.read(workspace.id, "${imported.relativeRoot}/$hidden")
                         }
@@ -76,7 +80,8 @@ class ImportedProjectReviewTest {
                     val path = "${imported.relativeRoot}/src/Version.kt"
                     val initial = catalog.fileManager.read(workspace.id, path)
                     assertArrayEquals(original, initial.bytes)
-                    catalog.fileManager.write(workspace.id, path, "val version = 2\n".encodeToByteArray(), initial.revision)
+                    catalog.fileManager.write(workspace.id, path, ("val version = 2\n" + unchanged).encodeToByteArray(), initial.revision)
+                    assertArrayEquals(original, File(directory, ".cordiact-import-base/src/Version.kt").readBytes())
                     workspace.id to imported
                 } finally {
                     plugins.asReversed().forEach { it.onDisable() }
@@ -110,6 +115,10 @@ class ImportedProjectReviewTest {
                     val review = requireNotNull(submitted)
                     assertEquals(workspaceId, review.workspaceId)
                     assertEquals(registered.id, review.projectId)
+                    val receipt = requireNotNull(CodeReviewSnapshot.restore(review.metadata()) as? ImportedProjectReviewEvidence)
+                    assertEquals(registered.relativeRoot, receipt.path)
+                    assertEquals(review.revision, receipt.patchSha256)
+                    assertEquals(1, receipt.fileCount)
                     val patch = org.json.JSONObject(review.messages().last().content).getString("patch")
                     assertTrue(patch.contains("b/src/Version.kt"))
                     assertTrue(patch.contains("-val version = 1"))

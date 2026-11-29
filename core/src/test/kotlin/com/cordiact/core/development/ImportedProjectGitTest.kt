@@ -1,5 +1,6 @@
 package com.cordiact.core.development
 
+import com.cordiact.core.file.MAX_READ_BYTES
 import java.io.File
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
@@ -22,10 +23,11 @@ class ImportedProjectGitTest {
         root.resolve("delete.txt").writeText("deleted content\n")
         val git = ImportedProjectGit()
         val baseline = git.capture(root)
-        val metadata = root.resolve(".git")
+        val metadata = root.resolve(".cordiact-import-base")
         assertTrue(Regex("[a-f0-9]{40}").matches(baseline))
-        assertEquals(listOf("objects"), metadata.list()?.toList())
+        assertFalse(root.resolve(".git").exists())
         val before = snapshotFiles(metadata)
+        assertEquals(setOf("delete.txt", "src/edited.txt"), before.keys)
         assertContentEquals(ByteArray(0), git.diff(root, baseline, 2048))
 
         root.resolve("src/edited.txt").writeText("updated content\n")
@@ -69,31 +71,58 @@ class ImportedProjectGitTest {
     }
 
     @Test
-    fun `does not open source git metadata alternates or external file links`() = withProject { root ->
+    fun `ignores imported git metadata and rejects worktree links and a changed baseline`() = withProject { root ->
         val git = ImportedProjectGit()
         val source = root.resolve("source.txt").apply { writeText("original\n") }
+        val ignored = root.resolve(".git/objects/info/alternates").apply { parentFile.mkdirs() }
+        ignored.writeText("/unexpected\n")
         val baseline = git.capture(root)
-        val metadata = root.resolve(".git")
+        val stored = root.resolve(".cordiact-import-base/source.txt")
         Files.createSymbolicLink(root.resolve("link.txt").toPath(), source.toPath())
         assertFailsWith<IllegalArgumentException> { git.diff(root, baseline, 2048) }
         assertTrue(root.resolve("link.txt").delete())
-
-        val config = metadata.resolve("config").apply { writeText("[include]\npath = /unexpected\n") }
-        assertFailsWith<IllegalStateException> { git.diff(root, baseline, 2048) }
-        assertTrue(config.delete())
-        val info = metadata.resolve("objects/info").apply { mkdir() }
-        info.resolve("alternates").writeText(source.toString())
-        assertFailsWith<IllegalStateException> { git.diff(root, baseline, 2048) }
-        assertTrue(info.deleteRecursively())
-
-        val looseCommit = metadata.resolve("objects/${baseline.take(2)}/${baseline.drop(2)}")
-        val originalCommit = looseCommit.readBytes()
-        assertTrue(looseCommit.delete())
-        Files.createSymbolicLink(looseCommit.toPath(), source.toPath())
-        assertFailsWith<IllegalStateException> { git.diff(root, baseline, 2048) }
-        assertTrue(looseCommit.delete())
-        looseCommit.writeBytes(originalCommit)
         assertContentEquals(ByteArray(0), git.diff(root, baseline, 2048))
+
+        stored.writeText("tampered\n")
+        assertFailsWith<IllegalStateException> { git.diff(root, baseline, 2048) }
+        assertTrue(stored.delete())
+        Files.createSymbolicLink(stored.toPath(), source.toPath())
+        assertFailsWith<IllegalArgumentException> { git.diff(root, baseline, 2048) }
+        assertTrue(stored.delete())
+        stored.writeText("original\n")
+        assertContentEquals(ByteArray(0), git.diff(root, baseline, 2048))
+    }
+
+    @Test
+    fun `formats quoted paths and large text and rejects changed binary content`() = withProject { root ->
+        val git = ImportedProjectGit()
+        val file = root.resolve("含空格 file.txt")
+        val prefix = (1..1200).joinToString(separator = "\n", postfix = "\n") { "fixture line $it" }
+        file.writeText(prefix + "before\n")
+        val baseline = git.capture(root)
+        file.writeText(prefix + "after\n")
+        val patch = git.diff(root, baseline, 2048)
+        val parsed = Patch().apply { parse(patch, 0, patch.size) }
+        assertTrue(parsed.errors.isEmpty(), parsed.errors.joinToString())
+        assertEquals(file.name, parsed.files.single().newPath)
+        assertTrue(patch.decodeToString().contains("-before\n+after\n"))
+
+        root.resolve("invalid.txt").writeBytes(prefix.encodeToByteArray() + byteArrayOf(0))
+        assertFailsWith<IllegalArgumentException> { git.diff(root, baseline, 2048) }
+    }
+
+    @Test
+    fun `accepts larger unchanged imports and rejects review when such a file changes`() = withProject { root ->
+        val git = ImportedProjectGit()
+        val file = root.resolve("large.txt")
+        val contents = "line\n".repeat(MAX_READ_BYTES / 5 + 1)
+        file.writeText(contents)
+        val baseline = git.capture(root)
+        assertContentEquals(ByteArray(0), git.diff(root, baseline, 2048))
+
+        file.appendText("changed\n")
+        val failure = assertFailsWith<IllegalArgumentException> { git.diff(root, baseline, 2048) }
+        assertTrue(failure.message.orEmpty().contains("$MAX_READ_BYTES-byte review limit"))
     }
 
     @Test
@@ -103,7 +132,7 @@ class ImportedProjectGitTest {
         Thread.currentThread().interrupt()
         try {
             assertFailsWith<InterruptedException> { git.capture(root) }
-            assertFalse(root.resolve(".git").exists())
+            assertFalse(root.resolve(".cordiact-import-base").exists())
             assertFailsWith<InterruptedException> { git.diff(root, "a".repeat(40), 2048) }
         } finally {
             Thread.interrupted()

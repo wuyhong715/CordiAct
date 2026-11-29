@@ -1,11 +1,15 @@
 package com.cordiact.core.development
 
+import com.cordiact.core.file.MAX_READ_BYTES
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -15,131 +19,116 @@ import java.nio.file.attribute.FileTime
 import java.time.Instant
 import java.time.ZoneOffset
 import org.eclipse.jgit.diff.DiffFormatter
+import org.eclipse.jgit.diff.HistogramDiff
+import org.eclipse.jgit.diff.RawText
+import org.eclipse.jgit.diff.RawTextComparator
 import org.eclipse.jgit.dircache.DirCache
 import org.eclipse.jgit.dircache.DirCacheEntry
-import org.eclipse.jgit.dircache.DirCacheIterator
-import org.eclipse.jgit.lib.AnyObjectId
 import org.eclipse.jgit.lib.CommitBuilder
-import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ObjectInserter
-import org.eclipse.jgit.lib.ObjectLoader
-import org.eclipse.jgit.lib.ObjectReader
 import org.eclipse.jgit.lib.PersonIdent
-import org.eclipse.jgit.lib.Repository
-import org.eclipse.jgit.revwalk.RevWalk
-import org.eclipse.jgit.storage.file.FileRepositoryBuilder
-import org.eclipse.jgit.treewalk.CanonicalTreeParser
+import org.eclipse.jgit.util.QuotedString
 
-/** Git objects and an immutable commit for an app-owned imported project. */
+/** Git-compatible identities and text diffs over an app-owned, imported baseline. */
 class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImportLimits.DEFAULT) {
     /** Call only on an unpublished staging directory. An import owns cleanup if capture fails. */
     fun capture(directory: File): String {
         checkNotInterrupted()
         val root = physicalDirectory(directory)
-        val git = Files.createDirectory(root.resolve(Constants.DOT_GIT))
-        Files.createDirectory(git.resolve(Constants.OBJECTS))
-        return repository(git).use { repository ->
-            repository.newObjectInserter().use { inserter ->
-                val snapshot = snapshot(root, inserter::insert)
-                verifySnapshot(root, snapshot)
-                val identity = PersonIdent("CordiAct", "project-import@cordiact.local", Instant.EPOCH, ZoneOffset.UTC)
-                val commit = CommitBuilder().apply {
-                    setTreeId(snapshot.entries.writeTree(inserter))
-                    setAuthor(identity)
-                    setCommitter(identity)
-                    setMessage("Import project baseline\n")
+        val stored = Files.createDirectory(root.resolve(BASELINE_DIRECTORY))
+        val buffer = ByteArray(64 * 1024)
+        val captured = visiblePaths(root) { path, attrs ->
+            val target = stored.resolve(root.relativize(path))
+            Files.createDirectories(target.parent)
+            Files.createFile(target)
+            openFile(path).use { input ->
+                FileOutputStream(target.toFile()).use { output ->
+                    var remaining = attrs.size()
+                    while (remaining > 0) {
+                        val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                        check(count > 0) { "Imported project changed during baseline capture" }
+                        output.write(buffer, 0, count)
+                        remaining -= count
+                    }
+                    check(input.read() == -1) { "Imported project changed during baseline capture" }
+                    output.fd.sync()
                 }
-                inserter.insert(commit).also { inserter.flush() }.name
             }
         }
+        check(visiblePaths(root) == captured) { "Imported project changed during baseline capture" }
+        return HashOnlyInserter().use { hasher -> commitId(snapshot(stored, hasher), hasher) }
     }
 
-    /** Computes a bounded diff without writing Git objects, a working-tree index, or refs. */
+    /** Verify the baseline identity and compute a bounded diff without writing Git or working files. */
     fun diff(directory: File, baselineCommit: String, maxBytes: Int): ByteArray {
         checkNotInterrupted()
         require(COMMIT_ID.matches(baselineCommit)) { "Invalid imported project baseline commit" }
         require(maxBytes in 1..CodeReviewSource.MAX_PATCH_BYTES) { "Invalid project diff limit" }
         val root = physicalDirectory(directory)
-        val git = root.resolve(Constants.DOT_GIT)
-        val objects = git.resolve(Constants.OBJECTS)
-        check(attributes(git).isDirectory && attributes(objects).isDirectory) { "Imported project baseline is unavailable" }
-        Files.newDirectoryStream(git).use { entries ->
-            check(entries.all { it == objects }) { "Invalid imported project Git metadata" }
-        }
-        Files.newDirectoryStream(objects).use { entries ->
-            check(entries.all { OBJECT_PREFIX.matches(it.fileName.toString()) && attributes(it).isDirectory }) {
-                "Invalid imported project Git objects"
-            }
-        }
-
-        ObjectInserter.Formatter().use { hasher ->
-            val snapshot = snapshot(root, hasher::idFor)
+        val baselineRoot = root.resolve(BASELINE_DIRECTORY)
+        check(Files.isDirectory(baselineRoot, NOFOLLOW_LINKS)) { "Imported project baseline is unavailable" }
+        return HashOnlyInserter().use { hasher ->
+            val baseline = snapshot(baselineRoot, hasher)
+            check(commitId(baseline, hasher) == baselineCommit) { "Imported project baseline contents changed" }
+            val current = snapshot(root, hasher)
             val output = PatchOutput(maxBytes)
-            repository(git).use { repository ->
-                val reader = SnapshotReader(repository.newObjectReader(), objects, snapshot, hasher)
-                reader.use {
-                    val baseline = RevWalk(reader).use { walk ->
-                        val commit = walk.parseCommit(ObjectId.fromString(baselineCommit))
-                        CanonicalTreeParser().apply { reset(reader, commit.tree) }
-                    }
-                    DiffFormatter(output).use { formatter ->
-                        // No worktree iterator means no attributes, ignores, hooks or worktree filters.
-                        formatter.setReader(reader, Config())
-                        formatter.setAbbreviationLength(Constants.OBJECT_ID_STRING_LENGTH)
-                        formatter.setBinaryFileThreshold(limits.maxFileBytes)
-                        val changes = formatter.scan(baseline, DirCacheIterator(snapshot.entries))
-                        for (entry in changes) {
-                            checkNotInterrupted()
-                            formatter.format(entry)
-                        }
-                    }
+            val algorithm = HistogramDiff()
+            DiffFormatter(output).use { formatter ->
+                for (path in (baseline.files.keys + current.files.keys).sorted()) {
+                    checkNotInterrupted()
+                    val old = baseline.files[path]
+                    val new = current.files[path]
+                    if (old?.id == new?.id) continue
+                    val before = readText(old, hasher)
+                    val after = readText(new, hasher)
+                    output.write(fileHeader(path, old?.id, new?.id).encodeToByteArray())
+                    formatter.format(algorithm.diff(RawTextComparator.DEFAULT, before, after), before, after)
                 }
             }
-            verifySnapshot(root, snapshot)
-            return output.bytes()
+            check(visiblePaths(baselineRoot) == baseline.paths && visiblePaths(root) == current.paths) {
+                "Imported project changed during review capture"
+            }
+            output.bytes()
         }
     }
 
-    private fun repository(git: Path): Repository {
-        val builder = object : FileRepositoryBuilder() {
-            override fun getAlternateObjectDirectories(): Array<File> = emptyArray()
-        }
-        return builder.setGitDir(git.toFile())
-            .setGitCommonDir(git.toFile())
-            .setObjectDirectory(git.resolve(Constants.OBJECTS).toFile())
-            .setBare()
-            .setMustExist(true)
-            .build()
-    }
-
-    private data class Stamp(val key: Any?, val size: Long, val modified: FileTime, val created: FileTime) {
-        constructor(attrs: BasicFileAttributes) : this(attrs.fileKey(), attrs.size(), attrs.lastModifiedTime(), attrs.creationTime())
-    }
-
-    private data class Snapshot(val entries: DirCache, val paths: Map<Path, Stamp>, val blobs: Map<AnyObjectId, Path>)
-
-    private fun snapshot(root: Path, objectId: (Int, Long, InputStream) -> ObjectId): Snapshot {
+    private fun commitId(snapshot: Snapshot, hasher: HashOnlyInserter): String {
         val entries = DirCache.newInCore()
         val builder = entries.builder()
-        val blobs = mutableMapOf<AnyObjectId, Path>()
-        val paths = visiblePaths(root) { path, attrs ->
-            val relativePath = root.relativize(path).joinToString("/")
-            val id = openFile(path).use { input -> objectId(Constants.OBJ_BLOB, attrs.size(), input) }
-            blobs.putIfAbsent(id, path)
-            val entry = DirCacheEntry(relativePath)
+        for ((path, file) in snapshot.files) {
+            checkNotInterrupted()
+            val entry = DirCacheEntry(path)
             entry.setFileMode(FileMode.REGULAR_FILE)
-            entry.setObjectId(id)
+            entry.setObjectId(file.id)
             builder.add(entry)
         }
         builder.finish()
-        return Snapshot(entries, paths, blobs)
+        val identity = PersonIdent("CordiAct", "project-import@cordiact.local", Instant.EPOCH, ZoneOffset.UTC)
+        val commit = CommitBuilder().apply {
+            setTreeId(entries.writeTree(hasher))
+            setAuthor(identity)
+            setCommitter(identity)
+            setMessage("Import project baseline\n")
+        }
+        return hasher.insert(commit).name
     }
 
-    private fun verifySnapshot(root: Path, snapshot: Snapshot) {
-        check(visiblePaths(root) == snapshot.paths) { "Imported project changed during review capture" }
+    private fun snapshot(root: Path, hasher: HashOnlyInserter): Snapshot {
+        val files = mutableMapOf<String, Blob>()
+        val paths = visiblePaths(root) { path, attrs ->
+            val stamp = Stamp(attrs)
+            val id = openFile(path).use { input ->
+                hasher.idFor(Constants.OBJ_BLOB, stamp.size, input).also {
+                    check(input.read() == -1) { "Imported project changed during review capture" }
+                }
+            }
+            check(Stamp(attributes(path)) == stamp) { "Imported project changed during review capture" }
+            files[root.relativize(path).joinToString("/")] = Blob(path, stamp, id)
+        }
+        return Snapshot(paths, files)
     }
 
     private fun visiblePaths(root: Path, onFile: (Path, BasicFileAttributes) -> Unit = { _, _ -> }): Map<Path, Stamp> {
@@ -154,7 +143,7 @@ class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImport
                 for (path in children) {
                     checkNotInterrupted()
                     val name = path.fileName.toString()
-                    if (path.parent == root && name in IMPORT_METADATA) continue
+                    if (directory == root && name in IMPORT_METADATA) continue
                     require(++entries <= limits.maxEntries) { "Imported project has too many entries" }
                     if (name.startsWith('.')) continue
                     require(isVisibleWorkspacePath(root.relativize(path).joinToString("/"))) { "Invalid imported project path" }
@@ -177,37 +166,50 @@ class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImport
         return observed
     }
 
-    private class SnapshotReader(
-        private val source: ObjectReader,
-        private val objects: Path,
-        private val snapshot: Snapshot,
-        private val hasher: ObjectInserter.Formatter,
-    ) : ObjectReader.Filter() {
-        override fun delegate(): ObjectReader = source
-
-        override fun open(objectId: AnyObjectId): ObjectLoader = open(objectId, ObjectReader.OBJ_ANY)
-
-        override fun open(objectId: AnyObjectId, typeHint: Int): ObjectLoader {
-            val path = snapshot.blobs[objectId]
-            if (path != null && (typeHint == ObjectReader.OBJ_ANY || typeHint == Constants.OBJ_BLOB)) {
-                val stamp = snapshot.paths.getValue(path)
-                val bytes = ByteArray(stamp.size.toInt())
-                DataInputStream(openFile(path)).use { input ->
-                    input.readFully(bytes)
-                    check(input.read() == -1) { "Imported project changed during review capture" }
-                }
-                check(hasher.idFor(Constants.OBJ_BLOB, bytes) == objectId && Stamp(attributes(path)) == stamp) {
-                    "Imported project changed during review capture"
-                }
-                return ObjectLoader.SmallObject(Constants.OBJ_BLOB, bytes)
-            }
-            val name = objectId.name()
-            val objectPath = objects.resolve(name.substring(0, 2)).resolve(name.substring(2))
-            check(attributes(objectPath).isRegularFile && objectPath.toFile().canonicalFile.toPath() == objectPath) {
-                "Invalid imported project Git object"
-            }
-            return source.open(objectId, typeHint)
+    private fun readText(blob: Blob?, hasher: HashOnlyInserter): RawText {
+        if (blob == null) return RawText.EMPTY_TEXT
+        require(blob.stamp.size <= MAX_READ_BYTES) { "A changed project file exceeds the $MAX_READ_BYTES-byte review limit" }
+        val bytes = ByteArray(blob.stamp.size.toInt())
+        DataInputStream(openFile(blob.path)).use { input ->
+            input.readFully(bytes)
+            check(input.read() == -1) { "Imported project changed during review capture" }
         }
+        check(hasher.idFor(Constants.OBJ_BLOB, bytes) == blob.id && Stamp(attributes(blob.path)) == blob.stamp) {
+            "Imported project changed during review capture"
+        }
+        require(!RawText.isBinary(bytes, bytes.size, true) && 0.toByte() !in bytes) {
+            "Imported project changes contain a binary file"
+        }
+        try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))
+        } catch (_: CharacterCodingException) {
+            throw IllegalArgumentException("Imported project changes contain a file that is not UTF-8 text")
+        }
+        return RawText(bytes)
+    }
+
+    private fun fileHeader(path: String, old: ObjectId?, new: ObjectId?): String = buildString {
+        val a = QuotedString.GIT_PATH.quote("a/$path")
+        val b = QuotedString.GIT_PATH.quote("b/$path")
+        append("diff --git ").append(a).append(' ').appendLine(b)
+        if (old == null) appendLine("new file mode 100644")
+        if (new == null) appendLine("deleted file mode 100644")
+        append("index ").append((old ?: ObjectId.zeroId()).name).append("..").append((new ?: ObjectId.zeroId()).name)
+        if (old != null && new != null) append(" 100644")
+        appendLine()
+        append("--- ").appendLine(if (old == null) "/dev/null" else a)
+        append("+++ ").appendLine(if (new == null) "/dev/null" else b)
+    }
+
+    private data class Stamp(val key: Any?, val size: Long, val modified: FileTime, val created: FileTime) {
+        constructor(attrs: BasicFileAttributes) : this(attrs.fileKey(), attrs.size(), attrs.lastModifiedTime(), attrs.creationTime())
+    }
+
+    private data class Blob(val path: Path, val stamp: Stamp, val id: ObjectId)
+    private data class Snapshot(val paths: Map<Path, Stamp>, val files: Map<String, Blob>)
+
+    private class HashOnlyInserter : ObjectInserter.Formatter() {
+        override fun insert(objectType: Int, length: Long, input: InputStream): ObjectId = idFor(objectType, length, input)
     }
 
     private class PatchOutput(private val limit: Int) : OutputStream() {
@@ -226,14 +228,15 @@ class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImport
         fun bytes(): ByteArray = buffer.toByteArray()
 
         private fun checkBudget(length: Int) {
+            checkNotInterrupted()
             require(length <= limit - buffer.size()) { "Imported project diff exceeds the review limit of $limit bytes" }
         }
     }
 
     private companion object {
         val COMMIT_ID = Regex("[0-9a-f]{40}")
-        val OBJECT_PREFIX = Regex("[0-9a-f]{2}")
-        val IMPORT_METADATA = setOf(Constants.DOT_GIT, ".cordiact-import-baseline")
+        const val BASELINE_DIRECTORY = ".cordiact-import-base"
+        val IMPORT_METADATA = setOf(BASELINE_DIRECTORY, ".cordiact-import-baseline")
 
         fun attributes(path: Path): BasicFileAttributes = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 
