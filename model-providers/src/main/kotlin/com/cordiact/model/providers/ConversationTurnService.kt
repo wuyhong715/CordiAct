@@ -30,6 +30,7 @@ import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.ModelMessage
+import com.cordiact.core.conversation.ModelRoutePin
 import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.conversation.ModelToolSpec
@@ -41,7 +42,9 @@ import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
 import com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_PREFIX
 import com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA
+import com.cordiact.core.development.AppliedPatchReviewEvidence
 import com.cordiact.core.development.CodeReviewInput
+import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.plugin.PackageAgentContributions.SessionPreset
 import com.cordiact.core.plugin.PackageTurnRejected
 import com.cordiact.core.tool.ToolInvocationContext
@@ -50,6 +53,9 @@ import com.cordiact.core.toolloop.ToolDispatcher
 import com.cordiact.core.toolloop.ToolLoopOutcome
 import com.cordiact.core.toolloop.ToolLoopService
 import com.cordiact.core.toolloop.ToolLoopStop
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.security.MessageDigest
@@ -114,6 +120,16 @@ class ConversationTurnService(
     private val compactionInputs = linkedMapOf<String, CompactionInput>()
     private val activeSessions = ConcurrentHashMap.newKeySet<String>()
     private val activeCallsBySession = ConcurrentHashMap<String, ModelCall>()
+    private val activeAppliedReviews = ConcurrentHashMap.newKeySet<String>()
+
+    companion object {
+        const val APPLIED_PATCH_REVIEW_ORIGIN = "applied_patch_review"
+
+        fun isAppliedPatchReview(metadataJson: String?): Boolean = metadataJson != null &&
+            APPLIED_PATCH_REVIEW_ORIGIN in metadataJson && runCatching {
+                JsonParser.parseString(metadataJson).asJsonObject.get("host_origin")?.asString == APPLIED_PATCH_REVIEW_ORIGIN
+            }.getOrDefault(false)
+    }
 
     /** A stale cancellation handle cannot address a newer turn's provider round by session ID. */
     private class ToolTurnRun(private val authoring: AutoCloseable? = null) {
@@ -210,6 +226,7 @@ class ConversationTurnService(
 
     private fun ConversationMessage.isHistoryMessage(): Boolean =
         !isAgentPresetPrefix() && !isWorkspaceInstructionPrefix() &&
+            (role != MessageRole.ASSISTANT || !isAppliedPatchReview(metadataJson)) &&
             (role == MessageRole.SYSTEM || role == MessageRole.USER || role == MessageRole.ASSISTANT)
 
     private fun rawHistoryOf(sessionId: String): List<ConversationMessage> =
@@ -246,6 +263,8 @@ class ConversationTurnService(
         referenceContext: String? = null,
         sessionPreset: SessionPreset? = null,
         checkProject: (() -> Unit)? = null,
+        reviewMaxBytes: Int = CodeReviewSource.DEFAULT_PATCH_BYTES,
+        onAppliedPatchReviewReady: ((ModelId, String, CodeReviewInput) -> Unit)? = null,
         onEvent: (ModelEvent) -> Unit,
     ): ModelCall {
         require(text.isNotBlank() || parts.isNotEmpty()) { "Message must not be blank" }
@@ -261,11 +280,29 @@ class ConversationTurnService(
         check(sessionPreset == null || (sessionPreset.profile.workspaceId == session.workspaceId && session.kind == SessionKind.USER)) {
             PRESET_WITHDRAWN
         }
+        val reviewProject = toolContext.projectSelection?.takeIf {
+            onAppliedPatchReviewReady != null && session.kind == SessionKind.USER && session.archivedAtMillis == null &&
+                it.sessionId == sessionId && it.workspaceId == session.workspaceId
+        }
+        val appliedReviews = reviewProject?.let {
+            require(reviewMaxBytes in 1..CodeReviewSource.MAX_PATCH_BYTES)
+            linkedMapOf<AppliedPatchReviewEvidence, CodeReviewInput>()
+        }
         check(activeSessions.add(sessionId)) { "A model turn is already active for this Session" }
 
         val run = ToolTurnRun(toolContext.authoredPluginTurn)
         val terminal = run.terminal
         val controller = run.controller
+        val collectAppliedReview: ((CodeReviewInput) -> Unit)? = appliedReviews?.let { reviews ->
+            collect@{ review ->
+                val evidence = review.snapshot as? AppliedPatchReviewEvidence ?: return@collect
+                if (review.workspaceId != session.workspaceId || review.projectId != reviewProject?.projectId) return@collect
+                synchronized(reviews) {
+                    if (!terminal.get() && reviews.size < MAX_APPLIED_PATCH_REVIEWS) reviews.putIfAbsent(evidence, review)
+                    Unit
+                }
+            }
+        }
         activeCallsBySession[sessionId] = controller
         val presetUse = sessionPreset?.observeRetirement(controller::cancel)
         fun checkCurrent() {
@@ -366,6 +403,7 @@ class ConversationTurnService(
             var noticesAcknowledged = false
             val effectiveContext = bindToolRegistrations(toolContext, offeredTools).copy(
                 toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, offeredTools),
+                appliedPatchReviewInput = null,
                 foregroundCurrent = toolContext.foregroundCurrent?.let { foreground ->
                     { !terminal.get() && foreground() }
                 },
@@ -381,7 +419,8 @@ class ConversationTurnService(
                 if (sessionPreset != null && call.name !in allowedToolNames) {
                     ModelMessage(MessageRole.TOOL, "Tool unavailable for this session preset", toolSuccess = false,
                         toolCallId = call.id, toolName = call.name)
-                } else dispatcher.dispatch(context, call)
+                } else dispatcher.dispatch(context.copy(appliedPatchReviewInput = collectAppliedReview,
+                    appliedPatchReviewMaxBytes = reviewMaxBytes), call)
             }
             val outcome = toolLoop.run(effectiveContext, initial, guardedDispatcher, finalizeWithoutTools = { messages ->
                 checkCurrent()
@@ -434,6 +473,12 @@ class ConversationTurnService(
             run.closeAuthoring()
             if (activeCallsBySession.remove(sessionId, controller)) activeSessions.remove(sessionId)
             onEvent(if (completion is ModelEvent.Completed) completion.copy(savedReplyId = savedReply?.id) else completion)
+            if (savedReply != null && outcome is ToolLoopOutcome.Completed && completion is ModelEvent.Completed &&
+                !completion.outputLimitReached && !completion.toolLimitReached && !terminal.get() &&
+                !Thread.currentThread().isInterrupted && appliedReviews != null && onAppliedPatchReviewReady != null) {
+                val reviews = synchronized(appliedReviews) { appliedReviews.values.toList() }
+                reviews.forEach { review -> runCatching { onAppliedPatchReviewReady(model, savedReply.id, review) } }
+            }
             runCatching { onTurnCompleted?.invoke(sessionId) }
         } catch (error: Exception) {
             run.closeAuthoring()
@@ -449,6 +494,7 @@ class ConversationTurnService(
         } finally {
             presetUse?.close()
             terminal.set(true)
+            appliedReviews?.let { synchronized(it) { it.clear() } }
             run.closeAuthoring()
             // A terminal callback may already have started a new turn. Never clear its ownership.
             if (activeCallsBySession.remove(sessionId, controller)) activeSessions.remove(sessionId)
@@ -508,6 +554,7 @@ class ConversationTurnService(
             val toolTokens = toolDefinitionTokens(tools)
             val effectiveContext = bindToolRegistrations(
                 toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null, foregroundCurrent = null,
+                    appliedPatchReviewInput = null,
                     delegatedInputMessageId = input.id,
                     toolOutputContextTokens = (inputLimit - tokenEstimator.estimateForModel(initial, model.modelId) - toolTokens).coerceAtLeast(0),
                     fitsModelInput = { messages, includeTools ->
@@ -688,6 +735,25 @@ class ConversationTurnService(
         userMetadataJson = review.metadata(), codeReview = review,
     )
 
+    /** Runs one host-initiated review independently of the foreground turn, with its own cancellation handle. */
+    fun reviewAppliedPatch(
+        sessionId: String,
+        model: ModelId,
+        review: CodeReviewInput,
+        sourceReplyId: String,
+        parameters: GenerationParameters? = null,
+        checkProject: (() -> Unit)? = null,
+        route: ModelRoutePin? = null,
+        onEvent: (ModelEvent) -> Unit,
+    ): ModelCall = try {
+        require(review.snapshot is AppliedPatchReviewEvidence && sourceReplyId.isNotBlank())
+        runTurn(sessionId, model, null, emptyList(), parameters, null, onEvent, codeReview = review,
+            checkProject = checkProject, appliedReviewSourceReplyId = sourceReplyId, appliedReviewRoute = route)
+    } catch (failure: Exception) {
+        onEvent(appliedPatchReviewUnavailable(failure))
+        ModelCall {}
+    }
+
     /**
      * Runs a turn the runtime started, not the user.
      *
@@ -758,6 +824,8 @@ class ConversationTurnService(
         projectBound: Boolean = false,
         checkProject: (() -> Unit)? = null,
         projectReceipt: String? = null,
+        appliedReviewSourceReplyId: String? = null,
+        appliedReviewRoute: ModelRoutePin? = null,
     ): ModelCall {
         checkProject?.invoke()
         check(sessionPreset?.isCurrent() != false) { PRESET_WITHDRAWN }
@@ -768,12 +836,19 @@ class ConversationTurnService(
             PRESET_WITHDRAWN
         }
         val requestParameters = if (codeReview == null) generationFor(session.workspaceId, model, parameters) else parameters
-        check(activeSessions.add(sessionId)) { "A model turn is already active for this Session" }
+        val appliedReviewMetadata = appliedReviewSourceReplyId?.let { sourceReplyId ->
+            JsonParser.parseString(requireNotNull(codeReview).metadata()).asJsonObject.apply {
+                addProperty("host_origin", APPLIED_PATCH_REVIEW_ORIGIN)
+                addProperty("source_reply_id", sourceReplyId)
+            }
+        }
+        val turnGate = if (appliedReviewMetadata == null) activeSessions else activeAppliedReviews
+        check(turnGate.add(sessionId)) { "A model turn is already active for this Session" }
         if (userText != null) {
             try {
                 checkUserTurn(session.workspaceId, userText, userParts)
             } catch (failure: Exception) {
-                activeSessions.remove(sessionId)
+                turnGate.remove(sessionId)
                 if (failure !is PackageTurnRejected) throw failure
                 onEvent(ModelEvent.Failed("turn_blocked", requireNotNull(failure.message)))
                 return ModelCall {}
@@ -783,7 +858,7 @@ class ConversationTurnService(
             // The durable queue wins at the head of a turn. Drop the mid-turn shadow copy.
             if (codeReview == null) notices?.pending(sessionId).orEmpty().also { inbox?.drain(sessionId) } else emptyList()
         } catch (failure: Exception) {
-            activeSessions.remove(sessionId)
+            turnGate.remove(sessionId)
             throw failure
         }
         val terminal = AtomicBoolean(false)
@@ -793,8 +868,8 @@ class ConversationTurnService(
         lateinit var controller: ModelCall
         fun finish(): Boolean {
             if (!terminal.compareAndSet(false, true)) return false
-            activeCallsBySession.remove(sessionId, controller)
-            activeSessions.remove(sessionId)
+            if (appliedReviewMetadata == null) activeCallsBySession.remove(sessionId, controller)
+            turnGate.remove(sessionId)
             presetUse.getAndSet(null)?.close()
             return true
         }
@@ -803,11 +878,15 @@ class ConversationTurnService(
                 if (!finish()) return
                 pendingCall.getAndSet(null)
             }
-            provider?.cancel()
-            if (withdrawn) onEvent(ModelEvent.Failed("session_preset_withdrawn", PRESET_WITHDRAWN))
+            try {
+                provider?.cancel()
+            } finally {
+                if (withdrawn) onEvent(ModelEvent.Failed("session_preset_withdrawn", PRESET_WITHDRAWN))
+                if (appliedReviewMetadata != null) onEvent(ModelEvent.Failed("review_cancelled", "Applied patch review was cancelled"))
+            }
         }
         controller = ModelCall { cancel(withdrawn = false) }
-        activeCallsBySession[sessionId] = controller
+        if (appliedReviewMetadata == null) activeCallsBySession[sessionId] = controller
         val subscription = sessionPreset?.observeRetirement { cancel(withdrawn = true) }
         synchronized(callbackLock) {
             if (terminal.get()) subscription?.close() else presetUse.set(subscription)
@@ -857,8 +936,19 @@ class ConversationTurnService(
                 cancel(withdrawn = true)
                 return
             }
-            val call = try {
+            try {
                 checkProject?.invoke()
+            } catch (failure: Exception) {
+                synchronized(callbackLock) {
+                    if (finish()) {
+                        if (codeReview == null) runCatching { onTurnCompleted?.invoke(sessionId) }
+                        onEvent(if (appliedReviewMetadata != null) appliedPatchReviewUnavailable(failure)
+                            else ModelEvent.Failed("dispatch_error", "Model request could not be started"))
+                    }
+                }
+                return
+            }
+            val call = try {
                 models.generate(
                     ModelGenerationRequest(
                         sessionId = sessionId,
@@ -869,6 +959,7 @@ class ConversationTurnService(
                         workspaceId = session.workspaceId,
                         promptCache = if (codeReview == null) promptCacheContext(sessionId, historyToSend, emptyList())
                             else PromptCacheContext(mode = PromptCacheMode.DISABLED),
+                        routePin = appliedReviewRoute,
                     ),
                 ) { event ->
                     synchronized(callbackLock) {
@@ -887,6 +978,20 @@ class ConversationTurnService(
                                 }
                             }
                             is ModelEvent.Completed -> {
+                                if (appliedReviewMetadata != null) {
+                                    if (event.outputLimitReached || event.toolLimitReached) {
+                                        finish()
+                                        onEvent(ModelEvent.Failed("review_incomplete", "Applied patch review did not finish"))
+                                        return@generate
+                                    }
+                                    try {
+                                        checkProject?.invoke()
+                                    } catch (failure: Exception) {
+                                        finish()
+                                        onEvent(appliedPatchReviewUnavailable(failure))
+                                        return@generate
+                                    }
+                                }
                                 if (codeReview != null && reply.isBlank()) {
                                     finish()
                                     onEvent(ModelEvent.Failed("review_empty", "The reviewer returned no result"))
@@ -908,7 +1013,7 @@ class ConversationTurnService(
                                         )
                                         savedReplyId = sessions.appendMessage(sessionId, MessageRole.ASSISTANT, reply.toString(),
                                             completionMetadata(null, event.outputLimitReached, trace = turnTrace,
-                                                projectReceipt = projectReceipt)).id
+                                                projectReceipt = projectReceipt, appliedReviewMetadata = appliedReviewMetadata)).id
                                     } catch (_: Exception) {
                                         finish()
                                         onEvent(ModelEvent.Failed("persistence_error", "Could not save model reply"))
@@ -1158,9 +1263,11 @@ private fun completionMetadata(
     trace: PersistedTurnTrace? = null,
     replyFailure: PersistedReplyFailure? = null,
     projectReceipt: String? = null,
+    appliedReviewMetadata: JsonObject? = null,
 ): String? {
-    if (!outputLimitReached && !toolLimitReached && trace == null && replyFailure == null && projectReceipt == null) return evidence
-    return com.google.gson.JsonObject().apply {
+    if (!outputLimitReached && !toolLimitReached && trace == null && replyFailure == null && projectReceipt == null &&
+        appliedReviewMetadata == null) return evidence
+    return (appliedReviewMetadata ?: JsonObject()).apply {
         projectReceipt?.let { add("project_context", com.google.gson.JsonParser.parseString(it)) }
         replyFailure?.let { addProperty(PersistedReplyFailure.METADATA_FIELD, it.name) }
         if (outputLimitReached) addProperty("outputLimitReached", true)
@@ -1203,6 +1310,14 @@ private fun completionMetadata(
     }.toString()
 }
 
+private fun appliedPatchReviewUnavailable(failure: Exception): ModelEvent.Failed =
+    if (failure is InterruptedException || failure is CancellationException || Thread.currentThread().isInterrupted) {
+        ModelEvent.Failed("review_cancelled", "Applied patch review was cancelled")
+    } else {
+        ModelEvent.Failed("review_unavailable", "Applied patch review is unavailable in this session")
+    }
+
+private const val MAX_APPLIED_PATCH_REVIEWS = 4
 private const val MAX_TRACE_TOOLS = 64
 private const val MAX_TRACE_PREVIEW_CHARS = 600
 private const val MAX_TRACE_REASONING_CHARS = 4_000

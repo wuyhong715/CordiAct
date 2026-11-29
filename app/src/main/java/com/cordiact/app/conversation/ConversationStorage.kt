@@ -9,7 +9,7 @@ import com.cordiact.core.attachment.AttachmentId
 import com.cordiact.core.attachment.AttachmentReferenceIndex
 import com.cordiact.core.context.ContextCompactionStore
 import com.cordiact.core.conversation.ConversationSessionStore
-import com.cordiact.core.development.ProjectPatchOperationStore
+import com.cordiact.core.development.ProjectPatchReviewStore
 import com.cordiact.core.inbox.ParentAgentInbox
 import com.cordiact.core.jobs.JobStore
 import com.cordiact.core.subagent.AgentRunStore
@@ -31,7 +31,7 @@ interface ConversationStorage : ConversationSessionStore, WorkspaceStore, Mutabl
     AgentRunStore, ContextCompactionStore, JobStore {
     val parentAgentInbox: ParentAgentInbox
     val sessionProjectStore: com.cordiact.core.development.SessionProjectStore
-    val projectPatchOperationStore: ProjectPatchOperationStore
+    val projectPatchOperationStore: ProjectPatchReviewStore
     fun pluginSetting(workspaceId: String, pluginId: String, key: String): String?
     fun putPluginSetting(workspaceId: String, pluginId: String, key: String, value: String?)
     fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage

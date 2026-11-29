@@ -82,7 +82,8 @@ internal fun registerProjectPatchTools(
             patches.apply(context.workspaceId, session, selection, args.required("operationId"), mayWrite = {
                 recheck()
                 security.workspaceId == context.workspaceId && security.sessionId == session && mayWrite(security)
-            }, approvalCurrent = foregroundCurrent).let { it.result(ok = it.state == ProjectPatchState.APPLIED) }
+            }, approvalCurrent = foregroundCurrent, reviewMaxBytes = context.appliedPatchReviewMaxBytes,
+                onAppliedReviewInput = context.appliedPatchReviewInput).let { it.result(ok = it.state == ProjectPatchState.APPLIED) }
         },
         tool(PROJECT_PATCH_STATUS_TOOL_ID, "Read project patch result",
             "Read the recorded state and revisions for a patch operation in this conversation.",

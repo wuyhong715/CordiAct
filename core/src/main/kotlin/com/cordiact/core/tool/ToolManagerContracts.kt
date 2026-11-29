@@ -213,6 +213,9 @@ data class ToolInvocationContext(
     @Transient val foregroundCurrent: (() -> Boolean)? = null,
     /** Revalidates this invocation after its own approval. Issued only to host-approved writes. */
     @Transient val recheckApprovedWrite: (() -> Unit)? = null,
+    /** Exact patch evidence stays in the foreground turn until its reply settles. */
+    @Transient val appliedPatchReviewInput: ((com.cordiact.core.development.CodeReviewInput) -> Unit)? = null,
+    @Transient val appliedPatchReviewMaxBytes: Int = com.cordiact.core.development.CodeReviewSource.DEFAULT_PATCH_BYTES,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =
@@ -797,6 +800,9 @@ class ToolManagerPlugin(
             // The executor receives its authorization context, never the loop's event channel
             // or receipt identity. A nested call is not the tool shown on this trace row.
             definition.executor.invoke(context.copy(onEvent = null, historyInvocation = null,
+                appliedPatchReviewInput = context.appliedPatchReviewInput.takeIf {
+                    hostEffect == com.cordiact.core.security.ToolEffectClass.APPROVED_WORKSPACE_WRITE
+                },
                 recheckApprovedWrite = if (hostEffect == com.cordiact.core.security.ToolEffectClass.APPROVED_WORKSPACE_WRITE) {
                     { recheck(); policyGuard?.invoke() }
                 } else null,

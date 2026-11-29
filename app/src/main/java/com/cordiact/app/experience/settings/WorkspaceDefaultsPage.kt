@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.cordiact.app.CordiActApplication
+import com.cordiact.app.conversation.WorkspaceAutomaticCodeReviewSettings
 import com.cordiact.app.experience.GlyphName
 import com.cordiact.app.experience.settings.components.SettingsGroup
 import com.cordiact.app.experience.settings.components.SettingsRow
@@ -43,6 +44,7 @@ internal fun WorkspaceDefaultsPage(
     }
     key(workspaceId) {
         val store = remember(app) { WorkspaceDefaults(app.conversationCatalog.fileManager) }
+        val automaticReview = remember(app) { WorkspaceAutomaticCodeReviewSettings(app.conversationCatalog.conversationStore) }
         val scope = rememberCoroutineScope()
         var data by remember { mutableStateOf<WorkspaceDefaults.Snapshot?>(null) }
         var revision by remember { mutableIntStateOf(0) }
@@ -118,6 +120,7 @@ internal fun WorkspaceDefaultsPage(
             }
             WorkspaceProjectSettings(
                 workspaceId, app.conversationCatalog.workspaceProjects, busy || scopeBusy,
+                automaticReview = automaticReview,
                 importDirectory = { owner, expected, uri ->
                     app.conversationCatalog.projectImports.importDirectory(owner, expected, AndroidProjectDirectorySource(app.contentResolver, uri))
                 },

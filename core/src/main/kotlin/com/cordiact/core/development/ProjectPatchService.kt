@@ -54,6 +54,8 @@ class ProjectPatchService(
     fun apply(
         workspaceId: String, sessionId: String, selection: SessionProjectSelection, operationId: String,
         mayWrite: () -> Boolean, approvalCurrent: () -> Boolean = { true },
+        reviewMaxBytes: Int = CodeReviewSource.DEFAULT_PATCH_BYTES,
+        onAppliedReviewInput: ((CodeReviewInput) -> Unit)? = null,
     ): ProjectPatchOperation {
         requireOwner(workspaceId, sessionId, selection)
         val operation = status(workspaceId, sessionId, operationId)
@@ -86,11 +88,12 @@ class ProjectPatchService(
         if (remainingTtl(waiting) <= 0) return terminate(waiting, ProjectPatchState.STALE, "Patch proposal expired")
         if (!decision.approved) return terminate(waiting, ProjectPatchState.REJECTED, "Patch approval was not granted")
         var applying: ProjectPatchOperation? = null
-        try {
-            return sessions.withExpected(workspaceId, sessionId, selection) { project ->
+        var appliedReplacement: Replacement? = null
+        val outcome = try {
+            sessions.withExpected(workspaceId, sessionId, selection) { project ->
                 val currentProject = requireNotNull(project)
                 val workspacePath = projects.resolvePatch(currentProject, waiting.path)
-                val replacement = recheckReplacement(workspacePath, waiting)
+                val replacement = recheckReplacement(workspacePath, waiting, retainOriginal = onAppliedReviewInput != null)
                 if (remainingTtl(waiting) <= 0) return@withExpected terminate(waiting, ProjectPatchState.STALE, "Patch proposal expired")
                 if (!allowed(approvalCurrent)) return@withExpected terminate(waiting, ProjectPatchState.CANCELLED, "Patch approval is no longer current")
                 if (!allowed(mayWrite)) return@withExpected terminate(waiting, ProjectPatchState.REJECTED, "Writing is not authorized")
@@ -102,7 +105,9 @@ class ProjectPatchService(
                 if (!allowed(approvalCurrent)) return@withExpected terminate(started, ProjectPatchState.CANCELLED, "Patch approval is no longer current")
                 if (!allowed(mayWrite)) return@withExpected terminate(started, ProjectPatchState.REJECTED, "Writing is not authorized")
                 if (remainingTtl(started) <= 0) return@withExpected terminate(started, ProjectPatchState.STALE, "Patch proposal expired")
-                write(started, workspacePath, replacement) {
+                write(started, workspacePath, replacement, onOwnApplied = onAppliedReviewInput?.let {
+                    { appliedReplacement = replacement }
+                }) {
                     if (!allowed(mayWrite)) throw WorkspaceFileException(
                         WorkspaceFileException.Code.WRITE_AUTHORIZATION_CHANGED, "Writing is not authorized",
                     )
@@ -120,6 +125,17 @@ class ProjectPatchService(
             }
             return terminateBeforeWrite(waiting, failure)
         }
+        val captured = appliedReplacement
+        if (onAppliedReviewInput != null && captured != null) {
+            try {
+                val input = codeReviewAppliedPatchInput(outcome, checkNotNull(captured.original), captured.bytes, reviewMaxBytes)
+                onAppliedReviewInput(input)
+            } catch (failure: Exception) {
+                if (failure is InterruptedException) Thread.currentThread().interrupt()
+                // A review failure cannot change the confirmed write receipt.
+            }
+        }
+        return outcome
     }
 
     fun status(workspaceId: String, sessionId: String, operationId: String): ProjectPatchOperation =
@@ -177,7 +193,8 @@ class ProjectPatchService(
         )
 
     private fun write(
-        operation: ProjectPatchOperation, path: String, replacement: Replacement, beforeCommit: () -> Unit,
+        operation: ProjectPatchOperation, path: String, replacement: Replacement,
+        onOwnApplied: (() -> Unit)?, beforeCommit: () -> Unit,
     ): ProjectPatchOperation {
         val result = try {
             files.replaceExistingAtomically(operation.workspaceId, path, replacement.bytes, operation.expectedRevision, beforeCommit)
@@ -199,21 +216,26 @@ class ProjectPatchService(
         }
         val revision = result.revision?.takeIf(String::isNotBlank)
             ?: return terminate(operation, ProjectPatchState.UNKNOWN, "The filesystem did not return a revision")
-        return terminate(operation, ProjectPatchState.APPLIED, resultRevision = revision)
+        val applied = persistTerminal(operation, ProjectPatchState.APPLIED, resultRevision = revision)
+            ?: return loadOwnedOperation(operation.workspaceId, operation.sessionId, operation.id)
+        onOwnApplied?.invoke()
+        return applied
     }
 
-    private fun recheckReplacement(path: String, operation: ProjectPatchOperation): Replacement {
+    private fun recheckReplacement(path: String, operation: ProjectPatchOperation, retainOriginal: Boolean = false): Replacement {
         val replacement = replacement(operation.workspaceId, path, operation.expectedRevision,
-            checkNotNull(operation.oldText), checkNotNull(operation.newText))
+            checkNotNull(operation.oldText), checkNotNull(operation.newText), retainOriginal)
         if (replacement.digest != operation.resultDigest || replacement.line != operation.line) {
             throw DevelopmentException(DevelopmentException.Code.STALE, "Patch content changed")
         }
         return replacement
     }
 
-    private data class Replacement(val bytes: ByteArray, val line: Int, val digest: String)
+    private data class Replacement(val bytes: ByteArray, val line: Int, val digest: String, val original: ByteArray?)
 
-    private fun replacement(workspaceId: String, path: String, revision: String, oldText: String, newText: String): Replacement {
+    private fun replacement(
+        workspaceId: String, path: String, revision: String, oldText: String, newText: String, retainOriginal: Boolean = false,
+    ): Replacement {
         val file = files.read(workspaceId, path, maxBytes = DevelopmentService.MAX_SOURCE_BYTES + 1)
         if (revision != file.revision) throw DevelopmentException(DevelopmentException.Code.STALE, "File revision changed")
         if (file.bytes.size > DevelopmentService.MAX_SOURCE_BYTES) fileLimit()
@@ -235,7 +257,7 @@ class ProjectPatchService(
         }
         if (bytes.size > DevelopmentService.MAX_SOURCE_BYTES) fileLimit()
         return Replacement(bytes, replacementLine(source, start),
-            MessageDigest.getInstance("SHA-256").digest(bytes).toHexString())
+            MessageDigest.getInstance("SHA-256").digest(bytes).toHexString(), if (retainOriginal) file.bytes.copyOf() else null)
     }
 
     private fun fileLimit(): Nothing =
@@ -278,10 +300,15 @@ class ProjectPatchService(
 
     private fun terminate(
         operation: ProjectPatchOperation, next: ProjectPatchState, reason: String? = null, resultRevision: String? = null,
-    ): ProjectPatchOperation {
+    ): ProjectPatchOperation = persistTerminal(operation, next, reason, resultRevision)
+        ?: loadOwnedOperation(operation.workspaceId, operation.sessionId, operation.id)
+
+    private fun persistTerminal(
+        operation: ProjectPatchOperation, next: ProjectPatchState, reason: String? = null, resultRevision: String? = null,
+    ): ProjectPatchOperation? {
         val now = clockMillis()
         if (!store.transition(operation.id, operation.state, next, now, resultRevision, reason)) {
-            return loadOwnedOperation(operation.workspaceId, operation.sessionId, operation.id)
+            return null
         }
         return operation.copy(state = next, updatedAtMillis = now, resultRevision = resultRevision,
             reason = reason, oldText = null, newText = null)

@@ -300,6 +300,18 @@ data class ModelGenerationRequest(
     val providerOptions: ProviderGenerationOptions = ProviderGenerationOptions.None,
     /** Stable prompt-cache identity. Null preserves legacy provider behavior. */
     val promptCache: PromptCacheContext? = null,
+    /** Host-only route identity captured for a queued automatic review. */
+    @Transient val routePin: ModelRoutePin? = null,
+)
+
+/** Opaque identity for one approved model backend route. Never serialized or supplied by models. */
+class ModelRoutePin internal constructor(
+    internal val workspaceId: String,
+    internal val sessionId: String,
+    internal val model: ModelId,
+    internal val backend: ModelBackend,
+    internal val scoped: Boolean,
+    internal val routeToken: Any,
 )
 
 /** Durable attribution of a host-observed tool result, never an authorization or a payload claim. */
@@ -395,6 +407,7 @@ interface ModelBackend {
 interface ModelAdapterService {
     fun models(): List<ModelDescriptor>
     fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall
+    fun captureRoute(workspaceId: String, sessionId: String, model: ModelId): ModelRoutePin? = null
 }
 
 /**
@@ -738,6 +751,18 @@ class ModelAdapterPlugin(kernel: PluginKernel? = null) : ManagedPlugin, ModelAda
         }.distinctBy { it.id }
     }
 
+    override fun captureRoute(workspaceId: String, sessionId: String, model: ModelId): ModelRoutePin? = synchronized(this) {
+        require(workspaceId.isNotBlank() && sessionId.isNotBlank()) { "Model route scope is required" }
+        if (!enabled) return@synchronized null
+        val scope = scopedBackends
+        val scoped = scope?.owns?.invoke(model.providerId) == true
+        val binding = if (scoped) null else backends[model.providerId]?.takeIf { current(it) }
+        val backend = if (scoped) scope?.resolve?.invoke(ModelGenerationRequest(sessionId, model, emptyList(), workspaceId = workspaceId))
+            else binding?.backend
+        if (backend == null || backend.models().none { it.id == model }) return@synchronized null
+        ModelRoutePin(workspaceId, sessionId, model, backend, scoped, binding ?: backend)
+    }
+
     private fun current(binding: OwnedBackend?): Boolean = synchronized(this) {
         enabled && (binding == null || (backends[binding.providerId] === binding && binding.active()))
     }
@@ -748,10 +773,19 @@ class ModelAdapterPlugin(kernel: PluginKernel? = null) : ManagedPlugin, ModelAda
             return ModelCall {}
         }
         if (!current(null)) return fail("plugin_disabled", "Model Adapter is not enabled")
+        val pin = request.routePin
+        if (pin != null && (pin.workspaceId != request.workspaceId || pin.sessionId != request.sessionId || pin.model != request.model)) {
+            return fail("route_changed", "The selected model route changed before dispatch")
+        }
         val scope = scopedBackends
         val scoped = scope?.owns?.invoke(request.model.providerId) == true
         val binding = if (scoped) null else synchronized(this) { backends[request.model.providerId] }
         val selected = if (scoped) scope?.resolve?.invoke(request) else binding?.takeIf { current(it) }?.backend
+        val selectedBinding = if (scoped) null else binding
+        if (pin != null && (selected == null || selected !== pin.backend || scoped != pin.scoped ||
+                (if (scoped) selected else selectedBinding) !== pin.routeToken)) {
+            return fail("route_changed", "The selected model route changed before dispatch")
+        }
         if (selected == null) {
             return fail("provider_unavailable", "No adapter is available for '${request.model.providerId}'")
         }
@@ -764,7 +798,10 @@ class ModelAdapterPlugin(kernel: PluginKernel? = null) : ManagedPlugin, ModelAda
         }
         if (!admitted) return fail("provider_unavailable", "Model provider is no longer available")
         try {
-            if (current(binding)) pending.attach(selected.generate(request, pending::deliver)) else pending.retire()
+            // The pin is a host capability. Validate it here, then strip it before any provider
+            // adapter sees the request so it cannot enter wire payloads, logs, or provider state.
+            val backendRequest = request.routePin?.let { request.copy(routePin = null) } ?: request
+            if (current(binding)) pending.attach(selected.generate(backendRequest, pending::deliver)) else pending.retire()
         } catch (failure: Exception) {
             pending.deliver(ModelEvent.Failed("provider_error", failure.message ?: "Model request failed", retryable = true))
         }

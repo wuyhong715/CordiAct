@@ -10,8 +10,11 @@ import org.eclipse.jgit.patch.Patch
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
+import org.eclipse.jgit.diff.RawText
+import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.ObjectInserter
 
-/** A read-only patch snapshot supplied by an explicit workspace review command. */
+/** A read-only patch snapshot supplied by a workspace review command or a confirmed write. */
 class CodeReviewInput internal constructor(
     val workspaceId: String,
     val path: String,
@@ -24,16 +27,26 @@ class CodeReviewInput internal constructor(
         addProperty("path", path)
         addProperty("revision", revision)
         snapshot?.let { evidence ->
-            addProperty("base_commit", evidence.baseCommit)
             addProperty("file_count", evidence.fileCount)
             when (evidence) {
                 is PullRequestReviewEvidence -> {
                     addProperty("source", GITHUB_PULL_REQUEST)
                     addProperty("repository", evidence.repository)
                     addProperty("pull_request", evidence.number)
+                    addProperty("base_commit", evidence.baseCommit)
                     addProperty("head_commit", evidence.headCommit)
                 }
-                is ImportedProjectReviewEvidence -> addProperty("source", IMPORTED_PROJECT_CHANGES)
+                is ImportedProjectReviewEvidence -> {
+                    addProperty("source", IMPORTED_PROJECT_CHANGES)
+                    addProperty("base_commit", evidence.baseCommit)
+                }
+                is AppliedPatchReviewEvidence -> {
+                    addProperty("source", APPLIED_PROJECT_PATCH)
+                    addProperty("project_id", evidence.projectId)
+                    addProperty("operation_id", evidence.operationId)
+                    addProperty("old_revision", evidence.oldRevision)
+                    addProperty("new_revision", evidence.newRevision)
+                }
             }
         }
     }
@@ -66,30 +79,40 @@ class CodeReviewSource(
 }
 
 sealed interface CodeReviewSnapshot {
-    val baseCommit: String
     val fileCount: Int
     val patchSha256: String
 
     companion object {
         fun restore(metadataJson: String): CodeReviewSnapshot? = runCatching {
-            val review = JsonParser.parseString(metadataJson).asJsonObject.getAsJsonObject("code_review")
-            val source = review?.get("source")?.asString ?: return null
-            val base = review.get("base_commit").asString
+            val review = JsonParser.parseString(metadataJson).asJsonObject.getAsJsonObject("code_review") ?: return null
+            val source = review.get("source")?.asString ?: return null
             val files = review.get("file_count").asString.toInt()
             val digest = review.get("revision").asString
-            if (!GIT_COMMIT_ID.matches(base) || !PATCH_DIGEST.matches(digest) || files <= 0) return null
+            if (!PATCH_DIGEST.matches(digest) || files <= 0) return null
             when (source) {
                 GITHUB_PULL_REQUEST -> {
+                    val base = review.get("base_commit").asString
                     val number = review.get("pull_request").asString.toInt()
                     val target = GitHubPullRequestTarget.parse("${review.get("repository").asString}#$number")
                     val head = review.get("head_commit").asString
-                    if (!GIT_COMMIT_ID.matches(head)) return null
+                    if (!GIT_COMMIT_ID.matches(base) || !GIT_COMMIT_ID.matches(head)) return null
                     PullRequestReviewEvidence("${target.owner}/${target.repository}", target.number, base, head, files, digest)
                 }
                 IMPORTED_PROJECT_CHANGES -> {
+                    val base = review.get("base_commit").asString
                     val path = review.get("path").asString
-                    if (!isVisibleWorkspacePath(path)) return null
+                    if (!GIT_COMMIT_ID.matches(base) || !isVisibleWorkspacePath(path)) return null
                     ImportedProjectReviewEvidence(path, base, files, digest)
+                }
+                APPLIED_PROJECT_PATCH -> {
+                    val path = review.get("path").asString
+                    val project = review.get("project_id").asString
+                    val operation = review.get("operation_id").asString
+                    val old = review.get("old_revision").asString
+                    val new = review.get("new_revision").asString
+                    if (files != 1 || !isVisibleWorkspacePath(path) || project.isBlank() || !PATCH_OPERATION_ID.matches(operation) ||
+                        old.isBlank() || new.isBlank()) return null
+                    AppliedPatchReviewEvidence(path, project, operation, old, new, digest)
                 }
                 else -> null
             }
@@ -100,7 +123,7 @@ sealed interface CodeReviewSnapshot {
 data class PullRequestReviewEvidence internal constructor(
     val repository: String,
     val number: Int,
-    override val baseCommit: String,
+    val baseCommit: String,
     val headCommit: String,
     override val fileCount: Int,
     override val patchSha256: String,
@@ -108,10 +131,45 @@ data class PullRequestReviewEvidence internal constructor(
 
 data class ImportedProjectReviewEvidence internal constructor(
     val path: String,
-    override val baseCommit: String,
+    val baseCommit: String,
     override val fileCount: Int,
     override val patchSha256: String,
 ) : CodeReviewSnapshot
+
+data class AppliedPatchReviewEvidence internal constructor(
+    val path: String,
+    val projectId: String,
+    val operationId: String,
+    val oldRevision: String,
+    val newRevision: String,
+    override val patchSha256: String,
+) : CodeReviewSnapshot {
+    override val fileCount: Int get() = 1
+}
+
+/** Build review evidence from the confirmed write receipt and its exact preimage and postimage. */
+fun codeReviewAppliedPatchInput(
+    operation: ProjectPatchOperation, before: ByteArray, after: ByteArray, maxBytes: Int,
+): CodeReviewInput {
+    require(operation.state == ProjectPatchState.APPLIED && isVisibleWorkspacePath(operation.path) &&
+        operation.projectId.isNotBlank() && PATCH_OPERATION_ID.matches(operation.id) && operation.expectedRevision.isNotBlank())
+    val resultRevision = requireNotNull(operation.resultRevision?.takeIf(String::isNotBlank))
+    require(before.size <= DevelopmentService.MAX_SOURCE_BYTES && after.size <= DevelopmentService.MAX_SOURCE_BYTES)
+    require(patchDigest(after) == operation.resultDigest && !before.contentEquals(after))
+    require('\u0000' !in decodeReviewText(before) && '\u0000' !in decodeReviewText(after)) { "Patch must be UTF-8 text" }
+    val patch = ObjectInserter.Formatter().use { hasher ->
+        UnifiedProjectDiff(maxBytes).use { diff ->
+            diff.add(operation.path, hasher.idFor(Constants.OBJ_BLOB, before), hasher.idFor(Constants.OBJ_BLOB, after),
+                RawText(before), RawText(after))
+            diff.bytes()
+        }
+    }
+    val validated = validatedReviewPatch(patch, maxBytes)
+    val digest = patchDigest(patch)
+    val evidence = AppliedPatchReviewEvidence(operation.path, operation.projectId, operation.id, operation.expectedRevision,
+        resultRevision, digest)
+    return CodeReviewInput(operation.workspaceId, operation.path, digest, validated.text, operation.projectId, evidence)
+}
 
 internal fun codeReviewImportedChangesInput(
     project: WorkspaceProjectBinding, baseline: String, patch: ByteArray, maxBytes: Int,
@@ -160,11 +218,7 @@ private data class ValidatedReviewPatch(val text: String, val fileCount: Int)
 private fun validatedReviewPatch(bytes: ByteArray, maxBytes: Int, verify: (Patch) -> Unit = {}): ValidatedReviewPatch {
     require(maxBytes in 1..CodeReviewSource.MAX_PATCH_BYTES)
     require(bytes.size <= maxBytes) { "Patch exceeds the review limit of $maxBytes bytes. Split it and review each part." }
-    val text = try {
-        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-    } catch (_: CharacterCodingException) {
-        throw IllegalArgumentException("Patch must be UTF-8 text")
-    }
+    val text = decodeReviewText(bytes)
     require('\u0000' !in text) { "Patch must be UTF-8 text" }
     val parsed = Patch().apply { parse(bytes, 0, bytes.size) }
     require(parsed.errors.isEmpty() && parsed.files.isNotEmpty() &&
@@ -174,10 +228,18 @@ private fun validatedReviewPatch(bytes: ByteArray, maxBytes: Int, verify: (Patch
     return ValidatedReviewPatch(text, parsed.files.size)
 }
 
+private fun decodeReviewText(bytes: ByteArray): String = try {
+    Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+} catch (_: CharacterCodingException) {
+    throw IllegalArgumentException("Patch must be UTF-8 text")
+}
+
 private val GIT_COMMIT_ID = Regex("[a-f0-9]{40}")
 private val PATCH_DIGEST = Regex("[a-f0-9]{64}")
+private val PATCH_OPERATION_ID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
 private const val GITHUB_PULL_REQUEST = "github_pull_request"
 private const val IMPORTED_PROJECT_CHANGES = "imported_project_changes"
+private const val APPLIED_PROJECT_PATCH = "applied_project_patch"
 
 private fun patchDigest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 

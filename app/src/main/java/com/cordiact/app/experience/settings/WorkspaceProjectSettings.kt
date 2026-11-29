@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.cordiact.app.conversation.WorkspaceAutomaticCodeReviewSettings
 import com.cordiact.app.experience.GlyphName
 import com.cordiact.app.experience.settings.components.SettingsGroup
 import com.cordiact.app.experience.settings.components.SettingsRow
@@ -39,6 +40,7 @@ internal fun WorkspaceProjectSettings(
     workspaceId: String,
     projects: WorkspaceProjectBindings,
     disabled: Boolean,
+    automaticReview: WorkspaceAutomaticCodeReviewSettings,
     importDirectory: (String, WorkspaceProjectBinding?, Uri) -> WorkspaceProjectBinding,
     onBusy: (Boolean) -> Unit,
 ) {
@@ -49,6 +51,9 @@ internal fun WorkspaceProjectSettings(
     var error by remember(workspaceId) { mutableStateOf<String?>(null) }
     var notice by remember(workspaceId) { mutableStateOf<String?>(null) }
     var draft by remember(workspaceId) { mutableStateOf<String?>(null) }
+    var reviewEnabled by remember(workspaceId) { mutableStateOf<Boolean?>(null) }
+    var reviewError by remember(workspaceId) { mutableStateOf<String?>(null) }
+    var confirmReview by rememberSaveable(workspaceId) { mutableStateOf(false) }
     var confirmImportProjectId by rememberSaveable(workspaceId) { mutableStateOf<String?>(null) }
     var pickerWorkspaceId by rememberSaveable(workspaceId) { mutableStateOf<String?>(null) }
     var pickerProjectId by rememberSaveable(workspaceId) { mutableStateOf<String?>(null) }
@@ -83,6 +88,37 @@ internal fun WorkspaceProjectSettings(
         if (disabled || !loaded || pickerWorkspaceId != null || confirmImportProjectId != null) return
         val expected = current
         update("未能更新项目。请检查目录是否存在，并在确认后重试。") { projects.replace(workspaceId, expected, root) }
+    }
+
+    fun setAutomaticReview(enabled: Boolean) {
+        if (busy || disabled || pickerWorkspaceId != null) return
+        confirmReview = false
+        busy = true
+        onBusy(true)
+        reviewError = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { automaticReview.setEnabled(workspaceId, enabled) }
+                reviewEnabled = enabled
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                reviewError = "无法保存自动代码审查设置。"
+            } finally {
+                busy = false
+                onBusy(false)
+            }
+        }
+    }
+
+    LaunchedEffect(workspaceId, automaticReview) {
+        try {
+            reviewEnabled = withContext(Dispatchers.IO) { automaticReview.enabled(workspaceId) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            reviewError = "无法读取自动代码审查设置。"
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -127,6 +163,7 @@ internal fun WorkspaceProjectSettings(
 
     SettingsSectionLabel("开发项目")
     val canEdit = loaded && !busy && !disabled && pickerWorkspaceId == null
+    val canChangeReview = reviewEnabled != null && !busy && !disabled && pickerWorkspaceId == null
     SettingsGroup {
         SettingsRow("项目目录", current?.relativeRoot ?: "选择当前工作区中的现有目录", GlyphName.Branch,
             canEdit) {
@@ -138,9 +175,21 @@ internal fun WorkspaceProjectSettings(
             val expected = current?.id
             if (expected != null) confirmImportProjectId = expected else chooseDirectory(null)
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsRow(
+            "自动代码审查",
+            when (reviewEnabled) {
+                true -> "已开启 · 使用该轮选定的模型"
+                false -> "已关闭"
+                null -> if (reviewError == null) "正在读取…" else "状态不可用"
+            },
+            GlyphName.Code,
+            canChangeReview,
+        ) { confirmReview = true }
     }
     Text("导入的本地副本拥有独立基线，可用 /review --changes 审查后续改动。在「会话项目」中绑定目录并确认是否信任 AGENTS.md。")
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    reviewError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     notice?.let { Text(it) }
     if (draft == null) error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     confirmImportProjectId?.let { expectedId ->
@@ -152,6 +201,23 @@ internal fun WorkspaceProjectSettings(
                 TextButton(enabled = canEdit && current?.id == expectedId, onClick = { chooseDirectory(expectedId) }) { Text("选择目录") }
             },
             dismissButton = { TextButton(onClick = { confirmImportProjectId = null }) { Text("取消") } },
+        )
+    }
+    if (confirmReview) {
+        val wasEnabled = reviewEnabled == true
+        AlertDialog(
+            onDismissRequest = { confirmReview = false },
+            title = { Text(if (wasEnabled) "关闭自动代码审查？" else "启用自动代码审查？") },
+            text = {
+                Text(if (wasEnabled) "已保存的审查结果会保留。"
+                else "开发回合成功完成后，应用会把该轮已写入的补丁及少量相邻上下文交给该轮选定的模型。审查结果显示在当前会话。")
+            },
+            confirmButton = {
+                TextButton(enabled = canChangeReview, onClick = { setAutomaticReview(!wasEnabled) }) {
+                    Text(if (wasEnabled) "关闭" else "启用")
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmReview = false }) { Text("取消") } },
         )
     }
     val path = draft

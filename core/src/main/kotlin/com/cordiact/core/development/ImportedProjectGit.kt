@@ -1,13 +1,11 @@
 package com.cordiact.core.development
 
 import com.cordiact.core.file.MAX_READ_BYTES
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
-import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
@@ -18,10 +16,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.time.Instant
 import java.time.ZoneOffset
-import org.eclipse.jgit.diff.DiffFormatter
-import org.eclipse.jgit.diff.HistogramDiff
 import org.eclipse.jgit.diff.RawText
-import org.eclipse.jgit.diff.RawTextComparator
 import org.eclipse.jgit.dircache.DirCache
 import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.lib.CommitBuilder
@@ -30,7 +25,6 @@ import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ObjectInserter
 import org.eclipse.jgit.lib.PersonIdent
-import org.eclipse.jgit.util.QuotedString
 
 /** Git-compatible identities and text diffs over an app-owned, imported baseline. */
 class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImportLimits.DEFAULT) {
@@ -74,9 +68,7 @@ class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImport
             val baseline = snapshot(baselineRoot, hasher)
             check(commitId(baseline, hasher) == baselineCommit) { "Imported project baseline contents changed" }
             val current = snapshot(root, hasher)
-            val output = PatchOutput(maxBytes)
-            val algorithm = HistogramDiff()
-            DiffFormatter(output).use { formatter ->
+            UnifiedProjectDiff(maxBytes).use { patch ->
                 for (path in (baseline.files.keys + current.files.keys).sorted()) {
                     checkNotInterrupted()
                     val old = baseline.files[path]
@@ -84,14 +76,13 @@ class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImport
                     if (old?.id == new?.id) continue
                     val before = readText(old, hasher)
                     val after = readText(new, hasher)
-                    output.write(fileHeader(path, old?.id, new?.id).encodeToByteArray())
-                    formatter.format(algorithm.diff(RawTextComparator.DEFAULT, before, after), before, after)
+                    patch.add(path, old?.id, new?.id, before, after)
                 }
+                check(visiblePaths(baselineRoot) == baseline.paths && visiblePaths(root) == current.paths) {
+                    "Imported project changed during review capture"
+                }
+                patch.bytes()
             }
-            check(visiblePaths(baselineRoot) == baseline.paths && visiblePaths(root) == current.paths) {
-                "Imported project changed during review capture"
-            }
-            output.bytes()
         }
     }
 
@@ -188,19 +179,6 @@ class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImport
         return RawText(bytes)
     }
 
-    private fun fileHeader(path: String, old: ObjectId?, new: ObjectId?): String = buildString {
-        val a = QuotedString.GIT_PATH.quote("a/$path")
-        val b = QuotedString.GIT_PATH.quote("b/$path")
-        append("diff --git ").append(a).append(' ').appendLine(b)
-        if (old == null) appendLine("new file mode 100644")
-        if (new == null) appendLine("deleted file mode 100644")
-        append("index ").append((old ?: ObjectId.zeroId()).name).append("..").append((new ?: ObjectId.zeroId()).name)
-        if (old != null && new != null) append(" 100644")
-        appendLine()
-        append("--- ").appendLine(if (old == null) "/dev/null" else a)
-        append("+++ ").appendLine(if (new == null) "/dev/null" else b)
-    }
-
     private data class Stamp(val key: Any?, val size: Long, val modified: FileTime, val created: FileTime) {
         constructor(attrs: BasicFileAttributes) : this(attrs.fileKey(), attrs.size(), attrs.lastModifiedTime(), attrs.creationTime())
     }
@@ -210,27 +188,6 @@ class ImportedProjectGit(private val limits: ProjectImportLimits = ProjectImport
 
     private class HashOnlyInserter : ObjectInserter.Formatter() {
         override fun insert(objectType: Int, length: Long, input: InputStream): ObjectId = idFor(objectType, length, input)
-    }
-
-    private class PatchOutput(private val limit: Int) : OutputStream() {
-        private val buffer = ByteArrayOutputStream()
-
-        override fun write(value: Int) {
-            checkBudget(1)
-            buffer.write(value)
-        }
-
-        override fun write(bytes: ByteArray, offset: Int, length: Int) {
-            checkBudget(length)
-            buffer.write(bytes, offset, length)
-        }
-
-        fun bytes(): ByteArray = buffer.toByteArray()
-
-        private fun checkBudget(length: Int) {
-            checkNotInterrupted()
-            require(length <= limit - buffer.size()) { "Imported project diff exceeds the review limit of $limit bytes" }
-        }
     }
 
     private companion object {

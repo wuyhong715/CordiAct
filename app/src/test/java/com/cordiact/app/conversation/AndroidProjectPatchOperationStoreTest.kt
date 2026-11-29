@@ -3,8 +3,13 @@ package com.cordiact.app.conversation
 import android.content.Context
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.SessionKind
+import com.cordiact.core.development.AppliedPatchReviewEvidence
+import com.cordiact.core.development.CodeReviewSnapshot
 import com.cordiact.core.development.ProjectPatchOperation
+import com.cordiact.core.development.ProjectPatchReviewState
 import com.cordiact.core.development.ProjectPatchState
+import com.cordiact.core.development.SessionProjectSelection
+import org.json.JSONObject
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
 import java.util.UUID
 import org.junit.After
@@ -49,7 +54,7 @@ class AndroidProjectPatchOperationStoreTest {
         storage.writableDatabase.version = 13
         reopen()
 
-        assertEquals(15, storage.writableDatabase.version)
+        assertEquals(16, storage.writableDatabase.version)
         assertEquals(message, storage.messages("owner").single())
         assertTrue(operations.interrupted().isEmpty())
         val operation = operation("pending")
@@ -64,6 +69,64 @@ class AndroidProjectPatchOperationStoreTest {
         reopen()
         assertEquals(ProjectPatchState.APPLYING, operations.interrupted().single().state)
     }
+
+    @Test
+    fun reviewQueueIsOwnerBoundAndRecoveryReconcilesSavedResultsWithoutResending() {
+        val workspace = DEFAULT_WORKSPACE_ID
+        val selection = SessionProjectSelection(workspace, "owner", "project", ".", false, selectionId = "selection")
+        val reply = storage.append("owner", MessageRole.ASSISTANT, "Changes saved", 8)
+        storage.create("neighbor", workspace, "Other conversation", 1)
+        val otherReply = storage.append("neighbor", MessageRole.ASSISTANT, "Unrelated reply", 8)
+        val queued = operation(UUID.randomUUID().toString())
+        val interrupted = operation(UUID.randomUUID().toString())
+        val completed = operation(UUID.randomUUID().toString())
+        val noLongerBound = selection.copy(selectionId = "different-generation")
+        for (operation in listOf(queued, interrupted, completed)) {
+            operations.insert(operation)
+            assertTrue(operations.transition(operation.id, ProjectPatchState.PREPARED, ProjectPatchState.WAITING_APPROVAL, 4))
+            assertTrue(operations.transition(operation.id, ProjectPatchState.WAITING_APPROVAL, ProjectPatchState.APPLYING, 5))
+            assertTrue(operations.transition(operation.id, ProjectPatchState.APPLYING, ProjectPatchState.APPLIED, 6, "after"))
+            val evidence = proof(operation, reply.id)
+            assertFalse(operations.queueReview(noLongerBound, evidence, reply.id))
+            assertFalse(operations.queueReview(selection, evidence, otherReply.id))
+            assertTrue(operations.queueReview(selection, evidence, reply.id))
+            assertFalse(operations.queueReview(selection, evidence, reply.id))
+        }
+        for (operation in listOf(interrupted, completed)) {
+            assertTrue(operations.transitionReview(workspace, "owner", operation.id,
+                ProjectPatchReviewState.QUEUED, ProjectPatchReviewState.RUNNING))
+        }
+        val review = storage.append("owner", MessageRole.ASSISTANT, "A review with findings", 9,
+            reviewMetadata(completed, reply.id))
+        reopen()
+        operations.recoverInterruptedReviews()
+        assertEquals(ProjectPatchReviewState.CANCELLED, operations.get(queued.id)?.automaticReview?.state)
+        assertEquals(ProjectPatchReviewState.UNKNOWN, operations.get(interrupted.id)?.automaticReview?.state)
+        assertEquals(ProjectPatchReviewState.COMPLETED, operations.get(completed.id)?.automaticReview?.state)
+        assertEquals(review.id, operations.get(completed.id)?.automaticReview?.resultMessageId)
+        assertEquals(reply.id, operations.get(completed.id)?.automaticReview?.sourceReplyId)
+        assertFalse(operations.queueReview(selection, proof(interrupted, reply.id), reply.id))
+        val fork = storage.fork("owner", workspace, "review-fork", 10)
+        assertEquals(listOf(reply.content), storage.messages(fork.id).map { it.content })
+        assertThrows(IllegalArgumentException::class.java) { storage.fork("owner", workspace, "bad-fork", 10, review.id) }
+    }
+
+    private fun proof(operation: ProjectPatchOperation, reply: String): AppliedPatchReviewEvidence =
+        checkNotNull(CodeReviewSnapshot.restore(reviewMetadata(operation, reply)) as? AppliedPatchReviewEvidence)
+
+    private fun reviewMetadata(operation: ProjectPatchOperation, reply: String) = JSONObject()
+        .put("host_origin", "applied_patch_review")
+        .put("source_reply_id", reply)
+        .put("code_review", JSONObject()
+            .put("source", "applied_project_patch")
+            .put("operation_id", operation.id)
+            .put("project_id", operation.projectId)
+            .put("path", operation.path)
+            .put("revision", "a".repeat(64))
+            .put("old_revision", operation.expectedRevision)
+            .put("new_revision", "after")
+            .put("file_count", 1))
+        .toString()
 
     @Test
     fun compareAndSetRejectsStaleWritersAndTerminalReceiptDropsFragments() {

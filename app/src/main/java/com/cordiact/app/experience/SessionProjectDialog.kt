@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.cordiact.core.development.DevelopmentException
 import com.cordiact.core.development.ProjectPatchOperation
+import com.cordiact.core.development.ProjectPatchReviewState
 import com.cordiact.core.development.ProjectPatchState
 import com.cordiact.core.development.ProjectInstructionRevision
 import com.cordiact.core.development.RepositoryInstruction
@@ -245,6 +246,17 @@ private fun ProjectPatchResultsDialog(results: List<ProjectPatchOperation>, onBa
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("${receipt.path}:${receipt.line}", style = MaterialTheme.typography.titleSmall)
                         Text(receipt.state.displayName(), style = MaterialTheme.typography.bodyMedium)
+                        receipt.automaticReview?.let { review ->
+                            val state = when (review.state) {
+                                ProjectPatchReviewState.QUEUED -> "等待审查"
+                                ProjectPatchReviewState.RUNNING -> "正在审查"
+                                ProjectPatchReviewState.COMPLETED -> "已完成 · 结果见会话"
+                                ProjectPatchReviewState.FAILED -> "审查失败"
+                                ProjectPatchReviewState.CANCELLED -> "已取消"
+                                ProjectPatchReviewState.UNKNOWN -> "结果未确认"
+                            }
+                            Text("自动代码审查 · $state", style = MaterialTheme.typography.bodyMedium)
+                        }
                         SelectionContainer {
                             Text(buildString {
                                 append("操作 ").appendLine(receipt.id)

@@ -11,6 +11,7 @@ import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileMutation
 import com.cordiact.core.file.WorkspaceFilePage
 import com.cordiact.core.file.WorkspaceFileService
+import com.google.gson.JsonParser
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -18,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -73,6 +75,75 @@ class ProjectPatchServiceTest {
         assertEquals(ProjectPatchState.STALE, fixture.apply(next.id).state)
         assertEquals(1, fixture.approvals.requests)
         assertEquals(0, fixture.files.writes)
+    }
+
+    @Test
+    fun `hands off the confirmed file diff once without keeping the patch in metadata`() {
+        val fixture = Fixture()
+        val operation = fixture.prepare()
+        val inputs = mutableListOf<CodeReviewInput>()
+        val applied = fixture.apply(operation.id, onAppliedReviewInput = { input ->
+            assertEquals(ProjectPatchState.APPLIED, fixture.status(operation.id).state)
+            inputs += input
+        })
+
+        assertEquals(ProjectPatchState.APPLIED, applied.state)
+        val input = inputs.single()
+        assertEquals(WORKSPACE, input.workspaceId)
+        assertEquals(operation.projectId, input.projectId)
+        val snapshot = assertIs<AppliedPatchReviewEvidence>(input.snapshot)
+        assertEquals(operation.id, snapshot.operationId)
+        assertEquals("src.txt", snapshot.path)
+        assertEquals(operation.projectId, snapshot.projectId)
+        assertEquals("r1", snapshot.oldRevision)
+        assertEquals("r2", snapshot.newRevision)
+        assertEquals(1, snapshot.fileCount)
+        assertEquals(input.revision, snapshot.patchSha256)
+        val userInput = JsonParser.parseString(input.messages().last().content).asJsonObject
+        assertEquals(operation.id, userInput.get("operation_id").asString)
+        assertEquals(operation.projectId, userInput.get("project_id").asString)
+        assertEquals("r1", userInput.get("old_revision").asString)
+        val diff = userInput.get("patch").asString
+        assertTrue(diff.startsWith("diff --git a/src.txt b/src.txt\n"))
+        assertTrue(diff.contains(" line one\r\n-original\r\n+changed\r\n"))
+        assertEquals(snapshot, CodeReviewSnapshot.restore(input.metadata()))
+        val metadata = JsonParser.parseString(input.metadata()).asJsonObject.getAsJsonObject("code_review")
+        assertFalse(metadata.has("patch"))
+        assertFalse(metadata.has("base_commit"))
+        assertNull(fixture.status(operation.id).oldText)
+        assertNull(fixture.status(operation.id).newText)
+        assertEquals(applied, fixture.apply(operation.id, onAppliedReviewInput = inputs::add))
+        assertEquals(1, inputs.size)
+    }
+
+    @Test
+    fun `an over-budget diff or failing consumer cannot change the confirmed write receipt`() {
+        val bounded = Fixture()
+        val first = bounded.prepare()
+        val attempts = mutableListOf<CodeReviewInput>()
+        val applied = bounded.apply(first.id, reviewMaxBytes = 16, onAppliedReviewInput = attempts::add)
+        assertEquals(ProjectPatchState.APPLIED, applied.state)
+        assertTrue(attempts.isEmpty())
+
+        val failing = Fixture()
+        val second = failing.prepare()
+        assertEquals(ProjectPatchState.APPLIED, failing.apply(second.id, onAppliedReviewInput = { input ->
+            attempts += input
+            error("Review consumer failed")
+        }).state)
+        assertEquals(1, attempts.size)
+        assertEquals(ProjectPatchState.APPLIED, failing.status(second.id).state)
+    }
+
+    @Test
+    fun `does not hand off review when the applied transition result is uncertain`() {
+        val fixture = Fixture()
+        val operation = fixture.prepare()
+        fixture.store.acknowledgeAppliedReceipt = false
+        val inputs = mutableListOf<CodeReviewInput>()
+        assertEquals(ProjectPatchState.APPLIED, fixture.apply(operation.id, onAppliedReviewInput = inputs::add).state)
+        assertTrue(inputs.isEmpty())
+        assertEquals(1, fixture.files.writes)
     }
 
     @Test
@@ -203,9 +274,11 @@ class ProjectPatchServiceTest {
         val fixture = Fixture()
         val operation = fixture.prepare()
         fixture.store.failAppliedReceipt = true
-        assertEquals(ProjectPatchState.UNKNOWN, fixture.apply(operation.id).state)
+        val inputs = mutableListOf<CodeReviewInput>()
+        assertEquals(ProjectPatchState.UNKNOWN, fixture.apply(operation.id, onAppliedReviewInput = inputs::add).state)
         assertEquals("line one\r\nchanged\r\n", fixture.files.content.bytes.decodeToString())
         assertEquals(ProjectPatchState.UNKNOWN, fixture.apply(operation.id).state)
+        assertTrue(inputs.isEmpty())
         assertEquals(1, fixture.files.writes)
     }
 
@@ -247,8 +320,10 @@ class ProjectPatchServiceTest {
         fun prepare(path: String = "src.txt", oldText: String = "original", newText: String = "changed") =
             service.prepare(WORKSPACE, SESSION, selection, path, files.content.revision, oldText, newText)
 
-        fun apply(id: String, mayWrite: () -> Boolean = { true }, approvalCurrent: () -> Boolean = { true }) =
-            service.apply(WORKSPACE, SESSION, selection, id, mayWrite, approvalCurrent)
+        fun apply(
+            id: String, mayWrite: () -> Boolean = { true }, approvalCurrent: () -> Boolean = { true },
+            reviewMaxBytes: Int = CodeReviewSource.DEFAULT_PATCH_BYTES, onAppliedReviewInput: ((CodeReviewInput) -> Unit)? = null,
+        ) = service.apply(WORKSPACE, SESSION, selection, id, mayWrite, approvalCurrent, reviewMaxBytes, onAppliedReviewInput)
 
         fun status(id: String) = service.status(WORKSPACE, SESSION, id)
     }
@@ -256,6 +331,7 @@ class ProjectPatchServiceTest {
     private class Store : ProjectPatchOperationStore {
         val operations = linkedMapOf<String, ProjectPatchOperation>()
         var failAppliedReceipt = false
+        var acknowledgeAppliedReceipt = true
         @Synchronized override fun insert(operation: ProjectPatchOperation) {
             check(operations.putIfAbsent(operation.id, operation) == null)
         }
@@ -273,7 +349,7 @@ class ProjectPatchServiceTest {
             operations[id] = operation.copy(state = next, updatedAtMillis = updatedAtMillis,
                 resultRevision = resultRevision, reason = reason, oldText = operation.oldText.takeUnless { next.isTerminal },
                 newText = operation.newText.takeUnless { next.isTerminal })
-            return true
+            return next != ProjectPatchState.APPLIED || acknowledgeAppliedReceipt
         }
         @Synchronized override fun interrupted() = operations.values.filter {
             it.state == ProjectPatchState.WAITING_APPROVAL || it.state == ProjectPatchState.APPLYING

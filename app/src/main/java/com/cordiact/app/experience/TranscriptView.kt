@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.cordiact.app.experience.composer.Motion
 import com.cordiact.app.experience.composer.motionDuration
 import com.cordiact.app.experience.model.*
+import com.cordiact.core.development.AppliedPatchReviewEvidence
 import com.cordiact.core.development.CodeReviewSnapshot
 import com.cordiact.core.development.ImportedProjectReviewEvidence
 import com.cordiact.core.development.PullRequestReviewEvidence
@@ -269,6 +270,7 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
             Text("子 Agent 预设 · ${preset.id} · ${preset.source}", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (turn.isAutomaticCodeReview) Text("自动代码审查", style = MaterialTheme.typography.titleSmall)
         turn.reviewSnapshot?.let { ReviewSnapshotDetails(it) }
         if (turn.packageContextSources.isNotEmpty()) {
             TextButton(onClick = { contextSourcesOpen = true }) { Text("插件上下文 · ${turn.packageContextSources.size} 项") }
@@ -299,7 +301,7 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
             }
         }
         turn.error?.let { ErrorStrip(it) }
-        if (!turn.isRunning && turn.answer.isNotEmpty()) {
+        if (!turn.isRunning && !turn.isAutomaticCodeReview && turn.answer.isNotEmpty()) {
             PackageMessageNodes(messageNodes(ExtensionPackageMessageEvent.ASSISTANT))
         }
         if (!turn.isRunning) {
@@ -339,20 +341,37 @@ private fun ReviewSnapshotDetails(evidence: CodeReviewSnapshot) {
     val target = when (evidence) {
         is PullRequestReviewEvidence -> "${evidence.repository} #${evidence.number}"
         is ImportedProjectReviewEvidence -> evidence.path
+        is AppliedPatchReviewEvidence -> evidence.path
     }
     TextButton(onClick = { open = true }) {
         Text("审查快照 · $target")
     }
     if (open) AlertDialog(
         onDismissRequest = { open = false },
-        title = { Text(if (evidence is PullRequestReviewEvidence) "GitHub PR 审查快照" else "项目改动审查快照") },
+        title = {
+            Text(when (evidence) {
+                is PullRequestReviewEvidence -> "GitHub PR 审查快照"
+                is ImportedProjectReviewEvidence -> "项目改动审查快照"
+                is AppliedPatchReviewEvidence -> "补丁审查快照"
+            })
+        },
         text = {
             SelectionContainer {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("$target · ${evidence.fileCount} 个文件")
-                    Text("基准提交\n${evidence.baseCommit}")
-                    if (evidence is PullRequestReviewEvidence) Text("变更提交\n${evidence.headCommit}")
+                    when (evidence) {
+                        is PullRequestReviewEvidence -> {
+                            Text("基准提交\n${evidence.baseCommit}")
+                            Text("变更提交\n${evidence.headCommit}")
+                        }
+                        is ImportedProjectReviewEvidence -> Text("基准提交\n${evidence.baseCommit}")
+                        is AppliedPatchReviewEvidence -> {
+                            Text("补丁操作\n${evidence.operationId}")
+                            Text("原修订\n${evidence.oldRevision}")
+                            Text("应用后修订\n${evidence.newRevision}")
+                        }
+                    }
                     Text("差异 SHA-256\n${evidence.patchSha256}")
                 }
             }

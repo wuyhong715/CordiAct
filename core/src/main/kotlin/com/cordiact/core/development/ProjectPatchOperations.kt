@@ -15,6 +15,14 @@ enum class ProjectPatchState {
         get() = this != PREPARED && this != WAITING_APPROVAL && this != APPLYING
 }
 
+enum class ProjectPatchReviewState { QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED, UNKNOWN }
+
+data class ProjectPatchAutomaticReview(
+    val state: ProjectPatchReviewState,
+    val sourceReplyId: String,
+    val resultMessageId: String?,
+)
+
 data class ProjectPatchOperation(
     val id: String,
     val workspaceId: String,
@@ -32,6 +40,7 @@ data class ProjectPatchOperation(
     val updatedAtMillis: Long,
     val resultRevision: String? = null,
     val reason: String? = null,
+    val automaticReview: ProjectPatchAutomaticReview? = null,
 )
 
 /** Durable receipt store. Terminal transitions erase the proposed edit fragments. */
@@ -57,4 +66,13 @@ interface ProjectPatchOperationStore {
     fun expirePrepared(cutoffMillis: Long, updatedAtMillis: Long)
 
     companion object { const val MAX_RECENT_OPERATIONS = 20 }
+}
+
+interface ProjectPatchReviewStore : ProjectPatchOperationStore {
+    fun queueReview(selection: SessionProjectSelection, proof: AppliedPatchReviewEvidence, sourceReplyId: String): Boolean
+    fun transitionReview(
+        workspaceId: String, sessionId: String, operationId: String, expected: ProjectPatchReviewState,
+        next: ProjectPatchReviewState, resultMessageId: String? = null,
+    ): Boolean
+    fun recoverInterruptedReviews()
 }

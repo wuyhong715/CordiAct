@@ -28,7 +28,7 @@ import com.cordiact.core.conversation.normalizeSessionTitle
 import com.cordiact.core.conversation.firstUserSentenceTitle
 import com.cordiact.core.conversation.SessionTitleProvider
 import com.cordiact.core.conversation.SessionKind
-import com.cordiact.core.development.ProjectPatchOperationStore
+import com.cordiact.core.development.ProjectPatchReviewStore
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
@@ -47,7 +47,7 @@ class AndroidConversationSessionStore(
 
     override val parentAgentInbox: com.cordiact.core.inbox.ParentAgentInbox = AndroidParentAgentInbox { writableDatabase }
     override val sessionProjectStore: com.cordiact.core.development.SessionProjectStore = AndroidSessionProjectStore { writableDatabase }
-    override val projectPatchOperationStore: ProjectPatchOperationStore = AndroidProjectPatchOperationStore { writableDatabase }
+    override val projectPatchOperationStore: ProjectPatchReviewStore = AndroidProjectPatchOperationStore { writableDatabase }
 
     override fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage =
         AndroidAttachmentCatalog(this, blobs, audit)
@@ -96,6 +96,7 @@ class AndroidConversationSessionStore(
         if (oldVersion < 13 && newVersion >= 13) AndroidSessionProjectStore.create(db)
         if (oldVersion < 14 && newVersion >= 14) AndroidProjectPatchOperationStore.create(db)
         if (oldVersion < 15 && newVersion >= 15) migrateV14ToV15(db)
+        if (oldVersion < 16 && newVersion >= 16) AndroidProjectPatchOperationStore.addReviewColumns(db)
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
     }
 
@@ -692,7 +693,9 @@ class AndroidConversationSessionStore(
                 null, null, "$COL_MESSAGE_ORDER DESC",
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val metadata = cursor.getString(1)?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    val raw = cursor.getString(1)
+                    if (com.cordiact.model.providers.ConversationTurnService.isAppliedPatchReview(raw)) continue
+                    val metadata = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
                     val failure = PersistedReplyFailure.parse(metadata?.optString(PersistedReplyFailure.METADATA_FIELD))
                     if (failure == null) return@use cursor.getLong(0).toString()
                 }
@@ -713,7 +716,9 @@ class AndroidConversationSessionStore(
                 while (cursor.moveToNext()) {
                     val sourceMessageId = cursor.getString(0)
                     val targetMessageId = UUID.randomUUID().toString()
-                    val metadata = forkMessageMetadata(cursor.getString(1), cursor.getString(2))
+                    val raw = cursor.getString(2)
+                    if (com.cordiact.model.providers.ConversationTurnService.isAppliedPatchReview(raw)) continue
+                    val metadata = forkMessageMetadata(cursor.getString(1), raw)
                     db.execSQL(
                         "INSERT INTO $TABLE_MESSAGES (${MESSAGE_COLUMNS.joinToString()},$COL_MESSAGE_ORDER) " +
                             "SELECT ?, ?, $COL_ROLE, $COL_CONTENT, $COL_CREATED_AT, ?, $COL_MESSAGE_ORDER " +
@@ -1399,7 +1404,7 @@ class AndroidConversationSessionStore(
 
     private companion object {
         const val DATABASE_NAME = "cordiact-conversations.db"
-        const val DATABASE_VERSION = 15
+        const val DATABASE_VERSION = 16
         const val TABLE_WORKSPACES = "workspaces"
         const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
         const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"

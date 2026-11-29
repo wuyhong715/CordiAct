@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.cordiact.app.CordiActApplication
 import com.cordiact.app.experience.model.*
 import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.AppliedPatchReviewEvidence
 import com.cordiact.core.action.ApprovalDecision
 import com.cordiact.core.action.ApprovalRequest
 import com.cordiact.core.conversation.*
@@ -13,10 +14,14 @@ import com.cordiact.core.workspace.Workspace
 import com.cordiact.interaction.InteractionContext
 import com.cordiact.interaction.WorkspaceClientContributions
 import com.cordiact.model.providers.ModelProtocol
+import com.cordiact.model.providers.ConversationTurnService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -128,22 +133,38 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
             }
         }
         viewModelScope.launch {
-            app.transcriptChanges.collect {
-                val state = mutable.value
-                val session = state.sessionId ?: return@collect
-                val workspace = state.workspace ?: return@collect
-                if (calls.containsKey(session)) return@collect
-                val version = selectionVersion
-                val messages = try { withContext(Dispatchers.IO) { readTranscript(workspace.id, session) } }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { return@collect }
-                if (version == selectionVersion && mutable.value.sessionId == session && !calls.containsKey(session)) {
-                    val turns = reconcile(session, messages)
-                    mutable.update { it.copy(turns = turns) }
+            var automaticReviewVersion = app.automaticReviewTranscriptChanges.value
+            combine(app.transcriptChanges, app.automaticReviewTranscriptChanges) { _, version -> version }
+                .collectLatest { version ->
+                    refreshVisibleTranscript(waitForRun = version != automaticReviewVersion)
+                    automaticReviewVersion = version
                 }
-            }
         }
         refresh()
+    }
+
+    private suspend fun refreshVisibleTranscript(waitForRun: Boolean) {
+        val state = mutable.value
+        val session = state.sessionId ?: return
+        val workspace = state.workspace ?: return
+        val version = selectionVersion
+        fun stillVisible() = version == selectionVersion && mutable.value.sessionId == session
+        while (stillVisible()) {
+            if (calls.containsKey(session)) {
+                if (!waitForRun) return
+                mutable.first { !stillVisible() || !calls.containsKey(session) }
+                if (!stillVisible()) return
+            }
+            val messages = try { withContext(Dispatchers.IO) { readTranscript(workspace.id, session) } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { return }
+            if (stillVisible() && !calls.containsKey(session)) {
+                val turns = reconcile(session, messages)
+                mutable.update { it.copy(turns = turns) }
+                return
+            }
+            if (!waitForRun) return
+        }
     }
 
     fun refresh() {
@@ -265,6 +286,7 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
     private fun readTranscript(workspaceId: String, sessionId: String): List<StoredMessage> =
         app.sessions.messages(sessionId).map { message ->
             val parsedMeta = message.metadataJson?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+            val review = if (parsedMeta?.has("code_review") == true) message.metadataJson?.let { CodeReviewSnapshot.restore(it) } else null
             val replyFailure = PersistedReplyFailure.parse(parsedMeta?.optString(PersistedReplyFailure.METADATA_FIELD))
             val phase = when {
                 replyFailure == PersistedReplyFailure.CANCELLED -> RunPhase.CANCELLED
@@ -333,10 +355,13 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                     parsedMeta?.opt("subagent_preset_id") as? String,
                     parsedMeta?.opt("subagent_preset_source") as? String,
                 ) else null,
-                reviewSnapshot = if (message.role == com.cordiact.core.conversation.MessageRole.USER &&
-                    parsedMeta?.has("code_review") == true) {
-                    message.metadataJson?.let { CodeReviewSnapshot.restore(it) }
-                } else null,
+                reviewSnapshot = when {
+                    message.role == MessageRole.USER && review !is AppliedPatchReviewEvidence -> review
+                    message.role == MessageRole.ASSISTANT && review is AppliedPatchReviewEvidence &&
+                        !parsedMeta?.optString("source_reply_id").isNullOrBlank() &&
+                        ConversationTurnService.isAppliedPatchReview(message.metadataJson) -> review
+                    else -> null
+                },
             )
         }
 

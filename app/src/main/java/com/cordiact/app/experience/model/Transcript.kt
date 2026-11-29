@@ -1,6 +1,7 @@
 package com.cordiact.app.experience.model
 
 import com.cordiact.core.conversation.ToolHistoryProvenance
+import com.cordiact.core.development.AppliedPatchReviewEvidence
 import com.cordiact.core.development.CodeReviewSnapshot
 
 /** Immutable presentation data. No Android or provider dependency: reducers are JVM-testable. */
@@ -24,6 +25,7 @@ data class TranscriptTurn(
     val reviewSnapshot: CodeReviewSnapshot? = null,
 ) {
     val isRunning: Boolean get() = phase == RunPhase.RUNNING
+    val isAutomaticCodeReview: Boolean get() = reviewSnapshot is AppliedPatchReviewEvidence
 }
 
 enum class RunPhase { RUNNING, COMPLETE, TRUNCATED, PARTIAL, FAILED, CANCELLED }
@@ -108,12 +110,17 @@ fun TranscriptTurn.reduce(event: TranscriptEvent): TranscriptTurn {
 /** Group persisted messages by user turn, restoring persisted trace metadata when present without fabricating absent timings. */
 fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
     val result = mutableListOf<TranscriptTurn>()
+    var conversationTurn = -1
     messages.forEach { message ->
         when (message.role) {
-            "USER" -> result += TranscriptTurn(message.id, message.content, startedAt = message.at, attachments = message.attachments,
-                packageContextSources = message.packageContextSources, subagentPreset = message.subagentPreset,
-                reviewSnapshot = message.reviewSnapshot)
+            "USER" -> {
+                conversationTurn = result.size
+                result += TranscriptTurn(message.id, message.content, startedAt = message.at, attachments = message.attachments,
+                    packageContextSources = message.packageContextSources, subagentPreset = message.subagentPreset,
+                    reviewSnapshot = message.reviewSnapshot)
+            }
             "ASSISTANT" -> {
+                val automaticReview = message.reviewSnapshot as? AppliedPatchReviewEvidence
                 val phase = message.phase
                 val completedReplyId = message.id.takeUnless { phase == RunPhase.FAILED || phase == RunPhase.CANCELLED }
                 val trace = message.trace
@@ -123,7 +130,8 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
                     if (traceReasoning.isNotEmpty()) add(ProcessEntry.Thinking(0, traceReasoning.length))
                     traceTools.forEach { add(ProcessEntry.Tool(it.id)) }
                 }
-                if (result.isEmpty()) {
+                if (automaticReview != null || conversationTurn == -1) {
+                    if (automaticReview == null) conversationTurn = result.size
                     result += TranscriptTurn(
                         id = message.id,
                         prompt = "",
@@ -136,10 +144,11 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
                         inputTokens = trace?.inputTokens,
                         outputTokens = trace?.outputTokens,
                         process = traceProcess,
-                        completedReplyId = completedReplyId,
+                        completedReplyId = completedReplyId.takeIf { automaticReview == null },
+                        reviewSnapshot = automaticReview,
                     )
                 } else {
-                    result[result.lastIndex] = result.last().let { existing ->
+                    result[conversationTurn] = result[conversationTurn].let { existing ->
                         val mergedReasoning = listOf(existing.reasoning, traceReasoning).filter(String::isNotBlank).joinToString("\n\n")
                         val existingToolIds = existing.tools.mapTo(hashSetOf()) { it.id }
                         val mergedTools = existing.tools + traceTools.filter { it.id !in existingToolIds }

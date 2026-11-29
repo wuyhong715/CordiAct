@@ -436,6 +436,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
      * that quietly runs on an unexpected model would be a surprising bill.
      */
     internal val transcriptChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal val automaticReviewTranscriptChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
     private fun wakeSession(sessionId: String): Boolean {
         if (turnService.isTurnActive(sessionId)) {
@@ -675,6 +676,13 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 Log.e(TAG, "Conversation turn observer failed", it)
             }
         }
+        val automaticReviewSettings = com.cordiact.app.conversation.WorkspaceAutomaticCodeReviewSettings(conversationStore)
+        val automaticReviews = com.cordiact.app.conversation.AutomaticProjectReviewRunner(
+            conversationStore.projectPatchOperationStore, automaticReviewSettings, conversationCatalog.sessionProjects, turnService,
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()),
+            notifyTranscript = { synchronized(automaticReviewTranscriptChanges) { automaticReviewTranscriptChanges.value++ } },
+            reportError = { Log.e(TAG, "Automatic project review receipt failed", it) },
+        )
         // Registered here because the tool list is built from the shared registry, and the
         // delegation tools must be in it before the first turn assembles its specs.
         // Always published: the preview window is a session surface, not an integration.
@@ -693,6 +701,15 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             }
             val projects = conversationCatalog.sessionProjects
             val project = projects.captureTurn(envelope.context.workspaceId, envelope.context.sessionId)
+            val automaticReviewAuthorization = if (project != null && envelope.command == null) {
+                runCatching { automaticReviewSettings.authorization(envelope.context.workspaceId) }.getOrNull()
+            } else null
+            val automaticReviewBudget = automaticReviewAuthorization?.let {
+                runCatching { workspaceDefaults.reviewMaxPatchBytes(envelope.context.workspaceId) }.getOrNull()
+            }
+            val automaticReviewRoute = automaticReviewBudget?.let {
+                runCatching { modelAdapterPlugin.captureRoute(envelope.context.workspaceId, envelope.context.sessionId, modelId) }.getOrNull()
+            }
             // `@` is an authorization, not an attachment. Nothing is read here: the reference
             // opens a range, the model then decides what to fetch through tools, and the grant
             // travels with those calls. Pre-reading would decide the model's research for it and
@@ -738,6 +755,11 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 securityContext = security,
                 projectSelection = project?.selection,
                 foregroundCurrent = authoring?.let { owner -> { owner.isOpen } },
+                appliedPatchReviewInput = if (automaticReviewAuthorization != null && automaticReviewBudget != null) {
+                    { _ -> Unit }
+                } else null,
+                appliedPatchReviewMaxBytes = automaticReviewBudget
+                    ?: com.cordiact.core.development.CodeReviewSource.DEFAULT_PATCH_BYTES,
             )
             val selectedPreset = conversationCatalog.sessionPackagePresets.selection(envelope.context.workspaceId, envelope.context.sessionId)
             val sessionPreset = selectedPreset?.let {
@@ -791,6 +813,13 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 referenceContext = memoryReference,
                 sessionPreset = sessionPreset,
                 checkProject = { projects.withExpected(envelope.context.workspaceId, envelope.context.sessionId, project?.selection) {} },
+                reviewMaxBytes = automaticReviewBudget ?: com.cordiact.core.development.CodeReviewSource.DEFAULT_PATCH_BYTES,
+                onAppliedPatchReviewReady = if (project != null && automaticReviewAuthorization != null && automaticReviewRoute != null) {
+                    { reviewModel, sourceReplyId, input ->
+                        automaticReviews.enqueue(project.selection, automaticReviewAuthorization, reviewModel, automaticReviewRoute,
+                            sourceReplyId, input)
+                    }
+                } else null,
                 onEvent = onEvent,
             )
         })
@@ -863,6 +892,8 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         com.cordiact.app.automation.tasks.AutomationTaskScheduling.install(this)
         runCatching { conversationCatalog.projectPatches?.recoverInterrupted() }
             .onFailure { Log.e(TAG, "Recovering interrupted project patches failed", it) }
+        runCatching { conversationStore.projectPatchOperationStore.recoverInterruptedReviews() }
+            .onFailure { Log.e(TAG, "Recovering interrupted automatic reviews failed", it) }
         // Nothing can legitimately be RUNNING at startup, so anything that says it is belongs to
         // the process that died. Recovering here queues a notice so the parent learns a child was
         // interrupted instead of waiting for it forever.

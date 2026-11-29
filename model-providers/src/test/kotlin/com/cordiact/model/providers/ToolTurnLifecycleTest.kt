@@ -7,8 +7,13 @@ import com.cordiact.core.attachment.Interpretation
 import com.cordiact.core.attachment.MessagePart
 import com.cordiact.core.context.ContextPolicy
 import com.cordiact.core.conversation.*
+import com.cordiact.core.development.CodeReviewInput
+import com.cordiact.core.development.CodeReviewSnapshot
 import com.cordiact.core.development.CodeReviewSource
+import com.cordiact.core.development.ProjectPatchOperation
+import com.cordiact.core.development.ProjectPatchState
 import com.cordiact.core.development.SessionProjectSelection
+import com.cordiact.core.development.codeReviewAppliedPatchInput
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.inbox.DeliveredParentMessage
@@ -32,6 +37,8 @@ import com.cordiact.core.toolloop.*
 import com.cordiact.core.workspace.Workspace
 import com.cordiact.core.workspace.WorkspaceManagerService
 import com.google.gson.JsonParser
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -255,6 +262,186 @@ class ToolTurnLifecycleTest {
         assertTrue(cancelled)
         assertEquals(listOf(MessageRole.USER), sessions.stored.map { it.role })
         assertFalse(service.isTurnActive("s"))
+    }
+
+    @Test fun `ordinary tool turns publish bounded applied receipts only after persisting and completing`() {
+        val requests = mutableListOf<ModelGenerationRequest>()
+        val sessions = Sessions()
+        val adapter = twoRounds(listOf(ModelToolCall("patch", "read", "{}")), requests)
+        val service = ConversationTurnService(sessions, adapter)
+        val model = ModelId("p", "m")
+        val selection = SessionProjectSelection("ws", "s", "project", ".", false)
+        val receipts = List(5) { appliedReview() }
+        val emitted = mutableListOf<CodeReviewInput>()
+        var completed: ModelEvent.Completed? = null
+
+        service.submitWithTools("s", model, "Implement change", spec, loop(), ToolDispatcher { context, call ->
+            assertEquals(400, context.appliedPatchReviewMaxBytes)
+            val accept = assertNotNull(context.appliedPatchReviewInput)
+            accept(appliedReview(projectId = "different-project"))
+            accept(appliedReview(workspaceId = "different-workspace"))
+            accept(codeReviewSource().read("ws", "change.patch", projectId = "project"))
+            accept(receipts.first())
+            receipts.forEach(accept)
+            toolResult(call)
+        }, ToolInvocationContext("ws", sessionId = "s", projectSelection = selection), reviewMaxBytes = 400,
+            onAppliedPatchReviewReady = { selected, sourceReplyId, review ->
+                assertFalse(service.isTurnActive("s"))
+                assertEquals(model, selected)
+                assertEquals(sessions.stored.last().id, sourceReplyId)
+                assertEquals(completed?.savedReplyId, sourceReplyId)
+                emitted += review
+            }) { if (it is ModelEvent.Completed) completed = it }
+
+        assertEquals(listOf("Implement change", "answer"), sessions.stored.map { it.content })
+        assertEquals(receipts.take(4), emitted)
+    }
+
+    @Test fun `unsuccessful or incomplete ordinary turns never enqueue an applied review`() {
+        for (reason in listOf("truncated", "partial", "cancelled", "provider failure", "blank", "write failure", "disabled")) {
+            var attempted = 0
+            val sessions = Sessions()
+            val storage = object : SessionManagerService by sessions {
+                override fun appendMessage(sessionId: String, role: MessageRole, content: String, metadataJson: String?): ConversationMessage {
+                    if (reason == "write failure" && role == MessageRole.ASSISTANT) error("write failed")
+                    return sessions.appendMessage(sessionId, role, content, metadataJson)
+                }
+            }
+            var rounds = 0
+            val adapter = object : ModelAdapterService {
+                override fun models() = emptyList<ModelDescriptor>()
+                override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                    if (++rounds == 1) {
+                        onEvent(ModelEvent.ToolCallsRequested(listOf(ModelToolCall("call", "read", "{}"))))
+                    } else if (reason != "blank") {
+                        onEvent(ModelEvent.Delta("reply"))
+                    }
+                    if (rounds > 1 && reason == "partial") {
+                        onEvent(ModelEvent.ToolCallsRequested(listOf(ModelToolCall("extra", "read", "{}"))))
+                    }
+                    if (rounds > 1 && reason == "provider failure") onEvent(ModelEvent.Failed("offline", "unavailable"))
+                    else onEvent(ModelEvent.Completed(outputLimitReached = rounds > 1 && reason == "truncated"))
+                    return ModelCall {}
+                }
+            }
+            val service = ConversationTurnService(storage, adapter)
+            val selection = SessionProjectSelection("ws", "s", "project", ".", false)
+            val toolLoop = if (reason == "partial") ToolLoopPlugin(ToolLoopLimits(maxRounds = 1)).apply { onEnable() } else loop()
+            var dispatched = false
+            val enqueue: ((ModelId, String, CodeReviewInput) -> Unit)? = if (reason == "disabled") null else { _, _, _ -> attempted++ }
+            service.submitWithTools("s", ModelId("p", "m"), "Implement change", spec, toolLoop, ToolDispatcher { context, call ->
+                dispatched = true
+                if (reason == "disabled") assertNull(context.appliedPatchReviewInput)
+                else assertNotNull(context.appliedPatchReviewInput)(appliedReview())
+                if (reason == "cancelled") assertTrue(service.cancelTurn("s"))
+                toolResult(call)
+            }, ToolInvocationContext("ws", sessionId = "s", projectSelection = selection), onAppliedPatchReviewReady = enqueue) {}
+
+            assertTrue(dispatched, reason)
+            assertEquals(0, attempted, reason)
+            assertFalse(service.isTurnActive("s"), reason)
+        }
+    }
+
+    @Test fun `applied review has an independent lease, stores its own result, and stays out of future prompts`() {
+        val sessions = Sessions()
+        sessions.appendMessage("s", MessageRole.USER, "private prior prompt")
+        val sourceReply = sessions.appendMessage("s", MessageRole.ASSISTANT, "applied change")
+        val review = appliedReview()
+        val requests = mutableListOf<ModelGenerationRequest>()
+        lateinit var emitReview: (ModelEvent) -> Unit
+        val adapter = object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                requests += request
+                if (requests.size == 1) emitReview = onEvent
+                else {
+                    onEvent(ModelEvent.Delta("ordinary reply"))
+                    onEvent(ModelEvent.Completed())
+                }
+                return ModelCall {}
+            }
+        }
+        val service = ConversationTurnService(sessions, adapter)
+        var foregroundCompletions = 0
+        service.onTurnCompleted = { foregroundCompletions++ }
+        val model = ModelId("p", "m")
+        val events = mutableListOf<ModelEvent>()
+        service.reviewAppliedPatch("s", model, review, sourceReply.id, onEvent = events::add)
+
+        val request = requests.single()
+        assertFalse(service.isTurnActive("s"))
+        assertFalse(service.cancelTurn("s"))
+        assertEquals(PromptCacheMode.DISABLED, request.promptCache?.mode)
+        assertTrue(request.tools.isEmpty())
+        assertEquals(review.messages(), request.messages)
+        assertEquals(2, sessions.stored.size)
+        val duplicate = mutableListOf<ModelEvent>()
+        service.reviewAppliedPatch("s", model, review, sourceReply.id, onEvent = duplicate::add)
+        assertEquals("review_unavailable", assertIs<ModelEvent.Failed>(duplicate.single()).code)
+        assertEquals(1, requests.size)
+
+        service.submit("s", model, "next prompt") {}
+        emitReview(ModelEvent.Delta("isolated review finding"))
+        emitReview(ModelEvent.Completed())
+        val result = sessions.stored.last()
+        val metadata = JsonParser.parseString(result.metadataJson).asJsonObject
+        assertEquals(listOf("private prior prompt", "applied change", "next prompt", "ordinary reply", "isolated review finding"),
+            sessions.stored.map { it.content })
+        assertEquals(MessageRole.ASSISTANT, result.role)
+        assertTrue(ConversationTurnService.isAppliedPatchReview(result.metadataJson))
+        assertEquals(sourceReply.id, metadata.get("source_reply_id").asString)
+        assertEquals(review.snapshot, CodeReviewSnapshot.restore(assertNotNull(result.metadataJson)))
+        assertFalse(metadata.getAsJsonObject("code_review").has("patch"))
+        assertEquals(result.id, assertIs<ModelEvent.Completed>(events.last()).savedReplyId)
+        assertEquals(1, foregroundCompletions)
+
+        service.submit("s", model, "continue work") {}
+        assertFalse(requests.last().messages.any { "isolated review finding" in it.content || "changed source" in it.content })
+        assertEquals(2, foregroundCompletions)
+    }
+
+    @Test fun `revoked truncated and cancelled applied reviews never persist a reply`() {
+        for ((reason, code) in listOf("revoked" to "review_unavailable", "truncated" to "review_incomplete", "cancelled" to "review_cancelled")) {
+            val sessions = Sessions()
+            val source = sessions.appendMessage("s", MessageRole.ASSISTANT, "ordinary reply")
+            var allowed = true
+            var providerCancelled = false
+            lateinit var emit: (ModelEvent) -> Unit
+            val adapter = object : ModelAdapterService {
+                override fun models() = emptyList<ModelDescriptor>()
+                override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                    emit = onEvent
+                    return ModelCall { providerCancelled = true }
+                }
+            }
+            val service = ConversationTurnService(sessions, adapter)
+            val events = mutableListOf<ModelEvent>()
+            val call = service.reviewAppliedPatch("s", ModelId("p", "m"), appliedReview(), source.id,
+                checkProject = { check(allowed) }, onEvent = events::add)
+
+            if (reason == "cancelled") call.cancel()
+            if (reason == "revoked") allowed = false
+            emit(ModelEvent.Delta("draft review"))
+            emit(ModelEvent.Completed(outputLimitReached = reason == "truncated"))
+            emit(ModelEvent.Completed())
+
+            assertEquals(listOf(source), sessions.stored, reason)
+            assertEquals(code, events.filterIsInstance<ModelEvent.Failed>().single().code, reason)
+            assertTrue(events.none { it is ModelEvent.Completed }, reason)
+            if (reason == "cancelled") assertTrue(providerCancelled)
+        }
+    }
+
+    private fun appliedReview(workspaceId: String = "ws", projectId: String = "project"): CodeReviewInput {
+        val after = "changed source\n".encodeToByteArray()
+        val operation = ProjectPatchOperation(
+            id = UUID.randomUUID().toString(), workspaceId = workspaceId, sessionId = "s", projectId = projectId,
+            selectionId = "selection", path = "src/example.kt", line = 1, expectedRevision = "old", resultRevision = "new",
+            resultDigest = MessageDigest.getInstance("SHA-256").digest(after).toHexString(), oldText = null, newText = null,
+            state = ProjectPatchState.APPLIED, createdAtMillis = 0L, updatedAtMillis = 1L,
+        )
+        return codeReviewAppliedPatchInput(operation, "original source\n".encodeToByteArray(), after, 400)
     }
 
     private fun codeReviewSource() = CodeReviewSource(object : WorkspaceFileService {
