@@ -91,6 +91,7 @@ data class ToolLoopRound(
     val text: String,
     val calls: List<ModelToolCall>,
     val events: List<ModelEvent>,
+    val continuation: com.cordiact.core.conversation.ModelContinuation? = null,
 )
 
 class ModelRoundFailure(val failure: com.cordiact.core.conversation.ModelEvent.Failed) : Exception(failure.message)
@@ -203,6 +204,17 @@ class ToolLoopPlugin(
         val evidence = mutableListOf<ToolEvidence>()
         val lifecycleIds = hashSetOf<String>()
 
+        // Admit fewer calls in small windows so each admitted result can carry useful content.
+        // The remainder covers framing and spill notices. Cap the preview before its first send.
+        val resultBudget = context.toolOutputContextTokens
+        val effectiveCallLimit = when {
+            resultBudget == null -> limits.maxToolCalls
+            resultBudget < 256 -> 0
+            else -> (resultBudget / 2048).coerceIn(1, limits.maxToolCalls)
+        }
+        val admittedResultChars = resultBudget?.let {
+            (it / effectiveCallLimit.coerceAtLeast(1) - 128).coerceIn(1, limits.maxResultChars)
+        } ?: limits.maxResultChars
         while (rounds < limits.maxRounds) {
             rounds++
 
@@ -257,10 +269,11 @@ class ToolLoopPlugin(
                 role = com.cordiact.core.conversation.MessageRole.ASSISTANT,
                 content = round.text,
                 toolCalls = round.calls,
+                continuation = round.continuation,
             )
 
             for (call in round.calls) {
-                if (calls >= limits.maxToolCalls) {
+                if (calls >= effectiveCallLimit) {
                     messages += ModelMessage(
                         role = com.cordiact.core.conversation.MessageRole.TOOL,
                         content = "Tool call limit reached; no further tools will run this turn.",
@@ -312,19 +325,19 @@ class ToolLoopPlugin(
                 )
                 result.metadataJson?.let { evidence += ToolEvidence(call.name, it) }
                 val targetSessionId = context.sessionId ?: "ephemeral"
-                val gatedResult = gate?.takeUnless { dispatched.suppressToolHistorySummary }
-                    ?.gate(targetSessionId, result, limits.maxResultChars)
-                    ?: if (result.content.length > limits.maxResultChars) {
+                val resultLimit = if (suppressSummary) limits.maxResultChars else admittedResultChars
+                val gatedResult = gate?.takeUnless { suppressSummary }?.gate(targetSessionId, result, resultLimit)
+                    ?: if (result.content.length > resultLimit) {
                         result.copy(
-                            content = result.content.substring(0, limits.maxResultChars) +
-                                "\n...[truncated ${result.content.length - limits.maxResultChars} chars]"
+                            content = result.content.take(resultLimit).trimEnd { it.isHighSurrogate() } +
+                                "\n...[truncated ${result.content.length - resultLimit} chars]"
                         )
                     } else result
                 messages += gatedResult
             }
 
             val limit = when {
-                calls >= limits.maxToolCalls -> ToolLoopStop.CALL_LIMIT
+                calls >= effectiveCallLimit -> ToolLoopStop.CALL_LIMIT
                 rounds >= limits.maxRounds -> ToolLoopStop.ROUND_LIMIT
                 else -> continue
             }

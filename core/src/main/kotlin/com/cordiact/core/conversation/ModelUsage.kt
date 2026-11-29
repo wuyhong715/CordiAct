@@ -10,6 +10,9 @@ data class ModelUsage(
     val status: Status,
     val inputTokens: Long? = null,
     val outputTokens: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+    val cacheMissTokens: Long? = null,
 ) {
     enum class Status { COMPLETED, FAILED, CANCELLED }
 }

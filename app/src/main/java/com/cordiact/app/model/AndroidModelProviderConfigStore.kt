@@ -11,12 +11,42 @@ import com.cordiact.model.providers.ModelParameterCapabilities
 import com.cordiact.model.providers.ModelProviderConfig
 import com.cordiact.model.providers.ModelProviderConfigStore
 import com.cordiact.model.providers.ModelProtocol
+import com.cordiact.model.providers.PromptCacheResource
+import com.cordiact.model.providers.PromptCacheResourceStore
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Persists provider metadata only. API keys are stored separately by AndroidProviderApiKeyStore. */
-class AndroidModelProviderConfigStore(context: Context) : ModelProviderConfigStore {
+class AndroidModelProviderConfigStore(context: Context) : ModelProviderConfigStore, PromptCacheResourceStore {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private val cache = context.getSharedPreferences("model_prompt_cache", Context.MODE_PRIVATE)
+
+    override fun get(digest: String): PromptCacheResource? =
+        cache.getString(digest, null)?.let(::readCacheResource)
+            ?.takeIf { it.expiresAtMillis > System.currentTimeMillis() }
+
+    override fun put(digest: String, resource: PromptCacheResource) = synchronized(WRITE_LOCK) {
+        val expiredBefore = System.currentTimeMillis()
+        val older = cache.all.entries.filter { it.key != digest }
+            .sortedByDescending { (it.value as? String)?.let(::readCacheResource)?.expiresAtMillis ?: 0L }
+        cache.edit().apply {
+            older.forEachIndexed { index, entry ->
+                if (index >= 63 || ((entry.value as? String)?.let(::readCacheResource)?.expiresAtMillis ?: 0L) <= expiredBefore) {
+                    remove(entry.key)
+                }
+            }
+            putString(digest, "${resource.expiresAtMillis}:${resource.name}")
+        }.apply()
+    }
+
+    override fun deleteResource(digest: String) = synchronized(WRITE_LOCK) {
+        cache.edit().remove(digest).apply()
+    }
+
+    private fun readCacheResource(value: String): PromptCacheResource? =
+        value.substringBefore(':').toLongOrNull()?.let { expiresAt ->
+            PromptCacheResource(value.substringAfter(':', ""), expiresAt)
+        }
 
     @Synchronized
     override fun load(): List<ModelProviderConfig> {
@@ -47,6 +77,8 @@ class AndroidModelProviderConfigStore(context: Context) : ModelProviderConfigSto
                                 temperature = value.optDouble("temperature").takeIf { it.isFinite() },
                                 maxOutputTokens = value.optInt("maxOutputTokens").takeIf { it > 0 },
                                 topP = value.optDouble("topP").takeIf { it.isFinite() },
+                                topK = value.optInt("topK").takeIf { it > 0 },
+                                stopSequences = value.optJSONArray("stopSequences").toStringList(),
                                 reasoningEffort = value.optString("reasoningEffort").takeIf { it.isNotBlank() }?.let(ReasoningEffort::valueOf),
                                 responseSpeed = value.optString("responseSpeed").takeIf { it.isNotBlank() }?.let(ResponseSpeed::valueOf),
                             )
@@ -57,6 +89,8 @@ class AndroidModelProviderConfigStore(context: Context) : ModelProviderConfigSto
                             temperature = defaults.optDouble("temperature").takeIf { defaults.has("temperature") },
                             maxOutputTokens = defaults.optInt("maxOutputTokens").takeIf { defaults.has("maxOutputTokens") },
                             topP = defaults.optDouble("topP").takeIf { defaults.has("topP") },
+                            topK = defaults.optInt("topK").takeIf { it > 0 },
+                            stopSequences = defaults.optJSONArray("stopSequences").toStringList(),
                             reasoningEffort = defaults.optString("reasoningEffort").takeIf { it.isNotBlank() }
                                 ?.let(ReasoningEffort::valueOf),
                             responseSpeed = defaults.optString("responseSpeed").takeIf { it.isNotBlank() }
@@ -131,18 +165,23 @@ class AndroidModelProviderConfigStore(context: Context) : ModelProviderConfigSto
                         value.temperature?.let { put("temperature", it) }
                         value.maxOutputTokens?.let { put("maxOutputTokens", it) }
                         value.topP?.let { put("topP", it) }
+                        value.topK?.let { put("topK", it) }
+                        if (value.stopSequences.isNotEmpty()) put("stopSequences", JSONArray(value.stopSequences))
                         value.reasoningEffort?.let { put("reasoningEffort", it.name) }
                         value.responseSpeed?.let { put("responseSpeed", it.name) }
                     }) }
                 })
                 val defaults = config.defaults
                 if (defaults.temperature != null || defaults.maxOutputTokens != null || defaults.topP != null ||
-                    defaults.reasoningEffort != null || defaults.responseSpeed != null
+                    defaults.reasoningEffort != null || defaults.responseSpeed != null ||
+                    defaults.topK != null || defaults.stopSequences.isNotEmpty()
                 ) {
                     put("defaults", JSONObject().apply {
                         defaults.temperature?.let { put("temperature", it) }
                         defaults.maxOutputTokens?.let { put("maxOutputTokens", it) }
                         defaults.topP?.let { put("topP", it) }
+                        defaults.topK?.let { put("topK", it) }
+                        if (defaults.stopSequences.isNotEmpty()) put("stopSequences", JSONArray(defaults.stopSequences))
                         defaults.reasoningEffort?.let { put("reasoningEffort", it.name) }
                         defaults.responseSpeed?.let { put("responseSpeed", it.name) }
                     })
@@ -216,3 +255,6 @@ private fun JSONObject?.toParameterMap(): Map<String, String> {
 private fun <K> Map<K, String>.toJsonObject(keyName: (K) -> String): JSONObject = JSONObject().apply {
     entries.forEach { (key, value) -> put(keyName(key), value) }
 }
+
+private fun JSONArray?.toStringList(): List<String> =
+    if (this == null) emptyList() else List(length()) { getString(it) }

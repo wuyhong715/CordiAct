@@ -1,0 +1,71 @@
+name: Model interoperability
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'core/**'
+      - 'model-providers/**'
+      - '.github/workflows/model-interoperability.yml'
+  workflow_dispatch:
+    inputs:
+      run_live:
+        description: 'Run live vendor cache and capability checks'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run model provider protocol fixtures
+        run: ./gradlew -p verification/jvm :model-providers:test --tests 'com.cordiact.model.providers.ConfigurableModelBackendTest' --tests 'com.cordiact.model.providers.ContextCompactionTurnTest' --no-daemon
+
+  live-vendors:
+    if: >
+      (github.event_name == 'workflow_dispatch' && inputs.run_live) ||
+      (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+       github.event.label.name == 'live-models' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run live vendor checks
+        env:
+          CORDIACT_RUN_LIVE_MODELS: 'true'
+          CORDIACT_LIVE_OPENAI_MODEL: ${{ vars.CORDIACT_LIVE_OPENAI_MODEL }}
+          CORDIACT_LIVE_DEEPSEEK_MODEL: ${{ vars.CORDIACT_LIVE_DEEPSEEK_MODEL }}
+          CORDIACT_LIVE_ANTHROPIC_MODEL: ${{ vars.CORDIACT_LIVE_ANTHROPIC_MODEL }}
+          CORDIACT_LIVE_GEMINI_MODEL: ${{ vars.CORDIACT_LIVE_GEMINI_MODEL }}
+          CORDIACT_LIVE_OPENAI_KEY: ${{ secrets.CORDIACT_LIVE_OPENAI_KEY }}
+          CORDIACT_LIVE_DEEPSEEK_KEY: ${{ secrets.CORDIACT_LIVE_DEEPSEEK_KEY }}
+          CORDIACT_LIVE_ANTHROPIC_KEY: ${{ secrets.CORDIACT_LIVE_ANTHROPIC_KEY }}
+          CORDIACT_LIVE_GEMINI_KEY: ${{ secrets.CORDIACT_LIVE_GEMINI_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$CORDIACT_LIVE_OPENAI_KEY"
+          test -n "$CORDIACT_LIVE_DEEPSEEK_KEY"
+          test -n "$CORDIACT_LIVE_ANTHROPIC_KEY"
+          test -n "$CORDIACT_LIVE_GEMINI_KEY"
+          ./gradlew -p verification/jvm :model-providers:test --tests 'com.cordiact.model.providers.LiveModelInteropTest' --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-interoperability-report
+          path: model-providers/build/test-results/test/
+          if-no-files-found: warn

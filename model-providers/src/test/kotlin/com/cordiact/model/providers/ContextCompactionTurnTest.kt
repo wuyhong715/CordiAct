@@ -57,6 +57,35 @@ class ContextCompactionTurnTest {
     }
 
     @Test
+    fun `overflow replaces only the history suffix and keeps the cache key`() {
+        val sessions = FakeSessionManager()
+        sessions.appendMessage("s1", MessageRole.SYSTEM, "Persisted instruction")
+        repeat(8) {
+            sessions.appendMessage("s1", MessageRole.USER, "Earlier request $it")
+            sessions.appendMessage("s1", MessageRole.ASSISTANT, "Useful intermediate evidence. ".repeat(8))
+        }
+        val requests = mutableListOf<ModelGenerationRequest>()
+        val adapter = object : ModelAdapterService by FakeModelAdapter(onGenerate = {}) {
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                requests += request
+                if (requests.size == 1) onEvent(ModelEvent.Failed("context_length_exceeded", "maximum context length"))
+                else {
+                    onEvent(ModelEvent.Delta("Answer"))
+                    onEvent(ModelEvent.Completed())
+                }
+                return ModelCall {}
+            }
+        }
+        val service = ConversationTurnService(sessions, adapter, compactionStore = InMemoryContextCompactionStore())
+        service.submit("s1", ModelId("deepseek", "deepseek-chat"), "Current request", systemContext = "Host instructions") {}
+        assertEquals(2, requests.size)
+        assertNotNull(requests[0].promptCache)
+        assertEquals(requests[0].promptCache, requests[1].promptCache)
+        assertEquals(requests[0].messages.take(2), requests[1].messages.take(2))
+        assertTrue(requests[1].messages.sumOf { it.content.length } < requests[0].messages.sumOf { it.content.length })
+    }
+
+    @Test
     fun `overflow retries deliver the same context and acknowledge notices only on success`() {
         val model = ModelId("deepseek", "deepseek-chat")
         for (retrySucceeds in listOf(true, false)) {

@@ -26,7 +26,8 @@ internal fun ProviderModelEditor(provider: ProviderSummary, model: String, vm: S
     val initialEfforts = provider.capabilities[model]?.reasoningEffortValues?.keys.orEmpty() - ReasoningEffort.AUTO
     val initialDefault = provider.modelDefaults[model]?.reasoningEffort ?: ReasoningEffort.AUTO
     val chat = provider.protocol != ModelProtocol.OPENAI_IMAGES
-    val canMap = provider.protocol in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES)
+    val canMap = provider.protocol in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES) &&
+        !runCatching { java.net.URI(provider.endpoint).host.equals("api.deepseek.com", ignoreCase = true) }.getOrDefault(false)
     var vision by rememberSaveable(provider.id, model) { mutableStateOf(initialVision) }
     var names by rememberSaveable(provider.id, model) { mutableStateOf(initialEfforts.joinToString(",") { it.name }) }
     var defaultName by rememberSaveable(provider.id, model) { mutableStateOf(initialDefault.name) }

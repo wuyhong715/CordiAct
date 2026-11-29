@@ -84,8 +84,14 @@ internal fun UsageSettingsPage(state: SettingsSnapshot, field: String? = null) {
         report.models.forEachIndexed { index, model ->
             if (index > 0) HorizontalDivider()
             Text("${model.provider} / ${model.model}", style = MaterialTheme.typography.titleSmall)
-            Text("${model.totals.calls} 次 · 输入 ${model.totals.input.display(model.totals.calls)} · 输出 ${model.totals.output.display(model.totals.calls)}",
+            val totals = model.totals
+            Text("${totals.calls} 次 · 输入 ${totals.input.display(totals.calls)} · 输出 ${totals.output.display(totals.calls)}",
                 style = MaterialTheme.typography.bodySmall)
+            val cache = listOf("命中" to totals.cacheRead, "写入" to totals.cacheWrite, "未命中" to totals.cacheMiss)
+                .filter { (_, tokens) -> tokens.reported > 0 }
+            if (cache.isNotEmpty()) Text(cache.joinToString(" · ") { (label, tokens) ->
+                "缓存$label ${tokens.display(totals.calls)}"
+            }, style = MaterialTheme.typography.bodySmall)
         }
     }
     val time = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }

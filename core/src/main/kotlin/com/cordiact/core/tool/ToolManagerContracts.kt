@@ -200,6 +200,8 @@ data class ToolInvocationContext(
     @Transient internal val historyInvocation: ToolHistoryInvocation? = null,
     /** Host-only gate for a child whose tool catalog was explicitly narrowed by a preset. */
     @Transient val delegatedToolAdmission: ((String) -> Boolean)? = null,
+    /** Remaining model input allocated to new tool output in this turn. */
+    @Transient val toolOutputContextTokens: Int? = null,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =

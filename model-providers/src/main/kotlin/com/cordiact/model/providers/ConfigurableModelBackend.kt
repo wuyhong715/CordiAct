@@ -17,6 +17,7 @@ import com.cordiact.core.attachment.TransmissionPlan
 import com.cordiact.core.attachment.TransmissionRequest
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelMessage
+import com.cordiact.core.conversation.ModelContinuation
 import com.cordiact.core.conversation.GenerationParameters
 import com.cordiact.core.conversation.ModelBackend
 import com.cordiact.core.conversation.ModelCall
@@ -27,6 +28,8 @@ import com.cordiact.core.context.OverflowClassifier
 import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.conversation.ModelId
+import com.cordiact.core.conversation.PromptCacheMode
+import com.cordiact.core.conversation.ProviderGenerationOptions
 import com.cordiact.core.conversation.ReasoningEffort
 import com.cordiact.core.conversation.ResponseSpeed
 import com.cordiact.model.providers.attachment.AttachmentWireEncoder
@@ -48,9 +51,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Whether a protocol can carry tool definitions and results.
  *
- * Only the OpenAI chat shape is implemented. The others are listed as unsupported rather than
- * half-supported: a protocol that accepts `tools` but cannot relay results would produce a turn
- * that looks like a model failure.
+ * Every supported protocol has an explicit request and stream shape below. A future protocol must
+ * be added here before it can expose tools, instead of silently accepting a partial transcript.
  */
 internal fun supportsToolCalls(protocol: ModelProtocol): Boolean = when (protocol) {
     ModelProtocol.OPENAI_IMAGES -> false
@@ -103,6 +105,7 @@ private fun emitToolCalls(
     pending: Map<Int, MutableToolCallFragment>,
     tools: List<ModelToolSpec>,
     emit: (ModelEvent) -> Unit,
+    continuation: ModelContinuation? = null,
 ) {
     if (pending.isEmpty()) return
     val names = tools.distinctBy { it.name }.associate { wireName(it.name) to it.name }
@@ -115,7 +118,7 @@ private fun emitToolCalls(
             ModelToolCall(id = id, name = requireNotNull(names[name]) { "Undeclared tool in provider response" }, argumentsJson = fragment.arguments.toString().ifBlank { "{}" },
                 geminiCallId = fragment.providerCallId, geminiThoughtSignature = fragment.thoughtSignature)
         }
-    if (calls.isNotEmpty()) emit(ModelEvent.ToolCallsRequested(calls))
+    if (calls.isNotEmpty()) emit(ModelEvent.ToolCallsRequested(calls, continuation))
 }
 
 enum class ModelProtocol {
@@ -188,6 +191,15 @@ class ModelProviderConfig private constructor(
         contextWindows.toMap(),
     )
 
+    fun effectiveParameterCapabilities(model: String): ModelParameterCapabilities? {
+        val declared = parameterCapabilities[model]
+        val documented = documentedParameters(protocol, endpoint, listOf(model))[model] ?: return declared
+        if (declared == null) return documented
+        // Released OpenAI configurations can have user-authored restrictions and tier mappings.
+        if (URI(endpoint.replace("{model}", "model")).host.equals("api.openai.com", ignoreCase = true)) return declared
+        return documented
+    }
+
     internal fun duplicate(
         providerId: String = this.providerId,
         models: List<String> = this.models,
@@ -196,6 +208,7 @@ class ModelProviderConfig private constructor(
         attachmentCapabilities: Map<String, AttachmentInputCapability>? = null,
         discoveredModels: List<String> = this.discoveredModels,
         modelDefaults: Map<String, GenerationParameters> = this.modelDefaults,
+        contextWindows: Map<String, Int> = this.contextWindows,
     ) = ModelProviderConfig(
         providerId, displayName, protocol, endpoint, models.toList(), connectTimeoutMillis, readTimeoutMillis, allowInsecureLoopbackForTests, defaults.copy(),
         parameterCapabilities.mapValues { (_, capabilities) ->
@@ -243,7 +256,7 @@ class ModelProviderConfig private constructor(
     fun withModelDefaults(values: Map<String, GenerationParameters>): ModelProviderConfig {
         require(values.keys.all { it in discoveredModels })
         values.forEach { (id, params) ->
-            val caps = parameterCapabilities[id]
+            val caps = effectiveParameterCapabilities(id)
             require(params.reasoningEffort == null || params.reasoningEffort == ReasoningEffort.AUTO || caps?.reasoningEffortValues?.containsKey(params.reasoningEffort) == true)
             require(params.responseSpeed == null || params.responseSpeed == ResponseSpeed.AUTO || caps?.responseSpeedValues?.containsKey(params.responseSpeed) == true)
         }
@@ -291,6 +304,15 @@ class ModelProviderConfig private constructor(
     }
 }
 
+data class PromptCacheResource(val name: String, val expiresAtMillis: Long)
+
+/** Host storage for opaque provider resource handles, indexed by a scoped digest. */
+interface PromptCacheResourceStore {
+    fun get(digest: String): PromptCacheResource?
+    fun put(digest: String, resource: PromptCacheResource)
+    fun deleteResource(digest: String)
+}
+
 /** Cancellable streaming adapter for the supported text-only model protocols. */
 private class StreamLimitException : IllegalStateException()
 
@@ -310,7 +332,10 @@ class ConfigurableModelBackend(
      * a refused plan is recorded as DENIED; an unavailable audit log aborts the send.
      */
     private val attachmentAudit: AttachmentAuditSink = NoopAttachmentAuditSink,
+    private val promptCacheResources: PromptCacheResourceStore? = null,
 ) : ModelBackend, AutoCloseable {
+    private val geminiCaches = linkedMapOf<String, GeminiCache>()
+    private data class GeminiCache(val name: String?, val expiresAtMillis: Long)
     private class RunningCall {
         val cancelled = AtomicBoolean(false)
         val connection = AtomicReference<HttpURLConnection?>()
@@ -354,14 +379,21 @@ class ConfigurableModelBackend(
     override val providerId: String get() = config.providerId
 
     override fun models(): List<ModelDescriptor> = (if (config.protocol == ModelProtocol.OPENAI_IMAGES) emptyList() else config.models).map {
-        val parameters = config.parameterCapabilities[it]
+        val parameters = config.effectiveParameterCapabilities(it)
         ModelDescriptor(
             ModelId(providerId, it), "${config.displayName} - $it", supportsStreaming = true,
             contextWindowTokens = config.contextWindows[it],
+            defaultOutputTokens = config.modelDefaults[it]?.maxOutputTokens ?: config.defaults.maxOutputTokens,
             capabilities = com.cordiact.core.conversation.ModelCapabilities(
                 reasoningEfforts = parameters?.reasoningEffortValues?.keys.orEmpty() - ReasoningEffort.AUTO,
                 responseSpeeds = parameters?.responseSpeedValues?.keys.orEmpty() - ResponseSpeed.AUTO,
                 attachments = config.attachmentCapabilities[it] ?: AttachmentInputCapability.UNSUPPORTED,
+                supportsStructuredOutput = config.protocol in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES, ModelProtocol.GEMINI_GENERATE_CONTENT),
+                supportsToolChoice = config.protocol != ModelProtocol.OPENAI_IMAGES,
+                supportsParallelToolCalls = config.protocol in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES),
+                supportsThinkingControls = config.protocol in setOf(ModelProtocol.ANTHROPIC_MESSAGES, ModelProtocol.GEMINI_GENERATE_CONTENT) ||
+                    config.providerId.contains("deepseek", ignoreCase = true),
+                supportsPromptCaching = config.protocol in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES, ModelProtocol.ANTHROPIC_MESSAGES, ModelProtocol.GEMINI_GENERATE_CONTENT),
             ),
         )
     }
@@ -376,6 +408,12 @@ class ConfigurableModelBackend(
         )
         val running = RunningCall()
         fun emitEvent(event: ModelEvent) = running.emit(onEvent, event)
+        try {
+            validateProviderOptions(request)
+        } catch (_: IllegalArgumentException) {
+            emitEvent(ModelEvent.Failed("unsupported_generation_options", "The selected model route does not support these options"))
+            return ModelCall {}
+        }
         val key = try {
             credentials.apiKey()?.trim().orEmpty()
         } catch (_: Exception) {
@@ -434,19 +472,44 @@ class ConfigurableModelBackend(
                 var terminal = false
                 try {
                     if (running.cancelled.get()) return@submit
-                    val connection = URI(requestUrl(request.model.modelId)).toURL().openConnection() as HttpURLConnection
-                    if (!running.attachConnection(connection)) return@submit
-                    connection.requestMethod = "POST"
-                    connection.instanceFollowRedirects = false
-                    connection.connectTimeout = config.connectTimeoutMillis
-                    connection.readTimeout = config.readTimeoutMillis
-                    connection.doOutput = true
-                    connection.setRequestProperty("Content-Type", "application/json")
-                    connection.setRequestProperty("Accept", "text/event-stream")
-                    setAuthHeaders(connection, key)
-                    connection.outputStream.use { it.write(requestBody(request, attachmentPlans).toString().toByteArray(StandardCharsets.UTF_8)) }
-                    if (running.cancelled.get()) return@submit
-                    val status = connection.responseCode
+                    fun requestWithCache(): ModelGenerationRequest {
+                        val cache = request.promptCache
+                        val name = if (cache != null && cache.mode != PromptCacheMode.DISABLED &&
+                            !cache.prefixDigest.isNullOrBlank() && supportsGeminiResourceCache) {
+                            ensureGeminiCache(request, key, cache, running)
+                        } else null
+                        return request.copy(promptCache = cache?.copy(cachedContentName = name))
+                    }
+                    fun send(wireRequest: ModelGenerationRequest): HttpURLConnection? {
+                        if (running.cancelled.get()) return null
+                        val body = requestBody(wireRequest, attachmentPlans).toString().toByteArray(StandardCharsets.UTF_8)
+                        val connection = URI(requestUrl(request.model.modelId)).toURL().openConnection() as HttpURLConnection
+                        if (!running.attachConnection(connection)) return null
+                        connection.requestMethod = "POST"
+                        connection.instanceFollowRedirects = false
+                        connection.connectTimeout = config.connectTimeoutMillis
+                        connection.readTimeout = config.readTimeoutMillis
+                        connection.doOutput = true
+                        connection.setRequestProperty("Content-Type", "application/json")
+                        connection.setRequestProperty("Accept", "text/event-stream")
+                        setAuthHeaders(connection, key)
+                        connection.outputStream.use { it.write(body) }
+                        return connection
+                    }
+                    var wireRequest = requestWithCache()
+                    var connection = send(wireRequest) ?: return@submit
+                    var status = connection.responseCode
+                    if (status == 404 && wireRequest.promptCache?.cachedContentName != null) {
+                        connection.disconnect()
+                        val digest = geminiCacheKey(request, key, checkNotNull(request.promptCache))
+                        synchronized(geminiCaches) {
+                            geminiCaches.remove(digest)
+                            runCatching { promptCacheResources?.deleteResource(digest) }
+                        }
+                        wireRequest = requestWithCache()
+                        connection = send(wireRequest) ?: return@submit
+                        status = connection.responseCode
+                    }
                     if (status !in 200..299) {
                         val failure = readHttpFailure(connection, status, key)
                         if (!running.cancelled.get()) {
@@ -475,7 +538,15 @@ class ConfigurableModelBackend(
                                     }
                                     if (hasText || calls.isNotEmpty()) {
                                         emitToolCalls(calls, request.tools, ::emitEvent)
-                                        emitEvent(ModelEvent.Completed())
+                                        val usage = json.getAsJsonObject("usageMetadata")
+                                        emitEvent(ModelEvent.Completed(
+                                            inputTokens = usage?.longOrNull("promptTokenCount"),
+                                            outputTokens = usage?.longOrNull("candidatesTokenCount")?.let {
+                                                it + (usage.longOrNull("thoughtsTokenCount") ?: 0L)
+                                            },
+                                            cacheReadTokens = usage?.longOrNull("cachedContentTokenCount"),
+                                            cacheResource = wireRequest.promptCache?.cachedContentName,
+                                        ))
                                     } else {
                                         emitEvent(ModelEvent.Failed("empty_completion", "Gemini returned no text or tool calls"))
                                     }
@@ -499,6 +570,9 @@ class ConfigurableModelBackend(
                     var streamedTextChars = 0
                     var inputTokens: Long? = null
                     var outputTokens: Long? = null
+                    var cacheReadTokens: Long? = null
+                    var cacheWriteTokens: Long? = null
+                    var cacheMissTokens: Long? = null
                     var outputLimitReached = false
                     var eventName = ""
                     var data = StringBuilder()
@@ -507,6 +581,14 @@ class ConfigurableModelBackend(
                     // gathered here and emitted once at the end, because a half-parsed argument
                     // string is not a callable tool call.
                     val pendingCalls = linkedMapOf<Int, MutableToolCallFragment>()
+                    val nativeThinking = sortedMapOf<Int, JsonObject>()
+                    val reasoningText = StringBuilder()
+                    var reasoningChars = 0
+                    fun boundedReasoning(value: String, visible: Boolean = false) {
+                        if (value.length > MAX_STREAM_TEXT_CHARS - reasoningChars) throw StreamLimitException()
+                        reasoningChars += value.length
+                        if (visible && value.isNotEmpty()) emitEvent(ModelEvent.Thinking(value))
+                    }
                     fun emitDelta(text: String) {
                         if (text.length > MAX_STREAM_TEXT_CHARS - streamedTextChars) throw StreamLimitException()
                         streamedTextChars += text.length
@@ -539,6 +621,10 @@ class ConfigurableModelBackend(
                                     json.getAsJsonObject("usage")?.let { usage ->
                                         usage.longOrNull("prompt_tokens")?.let { inputTokens = it }
                                         usage.longOrNull("completion_tokens")?.let { outputTokens = it }
+                                        usage.getAsJsonObject("prompt_tokens_details")?.longOrNull("cached_tokens")?.let { cacheReadTokens = it }
+                                        usage.getAsJsonObject("prompt_tokens_details")?.longOrNull("cache_creation_input_tokens")?.let { cacheWriteTokens = it }
+                                        usage.longOrNull("prompt_cache_hit_tokens")?.let { cacheReadTokens = it }
+                                        usage.longOrNull("prompt_cache_miss_tokens")?.let { cacheMissTokens = it }
                                     }
                                 }
                                 else -> Unit
@@ -550,6 +636,10 @@ class ConfigurableModelBackend(
                                     if (choice?.string("finish_reason") == "length") outputLimitReached = true
                                     choice?.string("finish_reason")?.let { finishReason = it }
                                     val deltaObject = choice?.getAsJsonObject("delta")
+                                    if (isDeepSeek) deltaObject?.string("reasoning_content")?.let {
+                                        boundedReasoning(it, visible = true)
+                                        reasoningText.append(it)
+                                    }
                                     val delta = deltaObject?.get("content")
                                     if (delta?.isJsonPrimitive == true && delta.asJsonPrimitive.isString) {
                                         delta.asString.takeIf(String::isNotEmpty)?.let(::emitDelta)
@@ -571,11 +661,21 @@ class ConfigurableModelBackend(
                                     // index, the same shape as OpenAI but under different names.
                                     "content_block_start" -> {
                                         val block = json.getAsJsonObject("content_block")
+                                        val index = json.get("index")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                                        when (block?.string("type")) {
+                                            "thinking", "redacted_thinking" -> {
+                                                val native = checkNotNull(block).deepCopy()
+                                                boundedReasoning(native.toString())
+                                                nativeThinking[index] = native
+                                            }
+                                            "text" -> block?.string("text")?.takeIf(String::isNotEmpty)?.let(::emitDelta)
+                                        }
                                         if (block?.string("type") == "tool_use") {
-                                            val index = json.get("index")?.takeIf { !it.isJsonNull }?.asInt ?: 0
                                             val target = pendingCalls.getOrPut(index) { MutableToolCallFragment() }
                                             block.string("id")?.takeIf(String::isNotBlank)?.let { target.id = it }
                                             block.string("name")?.takeIf(String::isNotBlank)?.let { target.name = it }
+                                            block.getAsJsonObject("input")?.takeIf { it.size() > 0 }
+                                                ?.let { target.arguments.append(it.toString()) }
                                         }
                                     }
                                     "content_block_delta" -> {
@@ -583,6 +683,15 @@ class ConfigurableModelBackend(
                                         when (delta?.string("type")) {
                                             "text_delta" -> delta.string("text")
                                                 ?.takeIf(String::isNotEmpty)?.let(::emitDelta)
+                                            "thinking_delta", "signature_delta" -> {
+                                                val field = if (delta.string("type") == "thinking_delta") "thinking" else "signature"
+                                                val index = json.get("index")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                                                val native = nativeThinking[index]
+                                                delta.string(field)?.let { value ->
+                                                    boundedReasoning(value, visible = field == "thinking")
+                                                    native?.addProperty(field, native.string(field).orEmpty() + value)
+                                                }
+                                            }
                                             "input_json_delta" -> {
                                                 val index = json.get("index")?.takeIf { !it.isJsonNull }?.asInt ?: 0
                                                 delta.string("partial_json")?.let {
@@ -598,6 +707,8 @@ class ConfigurableModelBackend(
                                         val input = listOf("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
                                             .mapNotNull { usage.longOrNull(it) }
                                         if (input.isNotEmpty()) inputTokens = input.sum()
+                                        usage.longOrNull("cache_creation_input_tokens")?.let { cacheWriteTokens = it }
+                                        usage.longOrNull("cache_read_input_tokens")?.let { cacheReadTokens = it }
                                     }
                                     "message_delta" -> {
                                         finishReason = json.getAsJsonObject("delta")?.string("stop_reason")
@@ -613,6 +724,7 @@ class ConfigurableModelBackend(
                                 ModelProtocol.GEMINI_GENERATE_CONTENT -> {
                                     json.getAsJsonObject("usageMetadata")?.let { usage ->
                                         usage.longOrNull("promptTokenCount")?.let { inputTokens = it }
+                                        usage.longOrNull("cachedContentTokenCount")?.let { cacheReadTokens = it }
                                         usage.longOrNull("candidatesTokenCount")?.let { count ->
                                             outputTokens = count + (usage.longOrNull("thoughtsTokenCount") ?: 0L)
                                         }
@@ -661,6 +773,7 @@ class ConfigurableModelBackend(
                                         response?.getAsJsonObject("usage")?.let { usage ->
                                             inputTokens = usage.longOrNull("input_tokens")
                                             outputTokens = usage.longOrNull("output_tokens")
+                                            usage.getAsJsonObject("input_tokens_details")?.longOrNull("cached_tokens")?.let { cacheReadTokens = it }
                                         }
                                         when {
                                             type == "response.completed" -> completed = true
@@ -704,8 +817,20 @@ class ConfigurableModelBackend(
                                 if (config.protocol == ModelProtocol.GEMINI_GENERATE_CONTENT && !outputLimitReached && !hasVisibleText && pendingCalls.isEmpty()) {
                                     emitEvent(ModelEvent.Failed("empty_completion", "Gemini returned no text or tool calls"))
                                 } else {
-                                    if (!outputLimitReached) emitToolCalls(pendingCalls, request.tools, ::emitEvent)
-                                    emitEvent(ModelEvent.Completed(inputTokens, outputTokens, outputLimitReached, finishReason = finishReason))
+                                    if (!outputLimitReached) {
+                                        val continuation = when {
+                                            config.protocol == ModelProtocol.ANTHROPIC_MESSAGES && nativeThinking.isNotEmpty() ->
+                                                ModelContinuation(request.model, config.protocol.name,
+                                                    JsonArray().apply { nativeThinking.values.forEach(::add) }.toString())
+                                            config.protocol == ModelProtocol.OPENAI_CHAT_COMPLETIONS && reasoningText.isNotEmpty() ->
+                                                ModelContinuation(request.model, config.protocol.name, reasoningText.toString())
+                                            else -> null
+                                        }
+                                        emitToolCalls(pendingCalls, request.tools, ::emitEvent, continuation)
+                                    }
+                                    emitEvent(ModelEvent.Completed(inputTokens, outputTokens, outputLimitReached, finishReason = finishReason,
+                                        cacheReadTokens = cacheReadTokens, cacheWriteTokens = cacheWriteTokens, cacheMissTokens = cacheMissTokens,
+                                        cacheResource = wireRequest.promptCache?.cachedContentName))
                                 }
                                 terminal = true
                             }
@@ -769,6 +894,48 @@ class ConfigurableModelBackend(
             }
             ModelProtocol.GEMINI_GENERATE_CONTENT -> connection.setRequestProperty("x-goog-api-key", key)
         }
+    }
+
+    private fun validateProviderOptions(request: ModelGenerationRequest) {
+        val options = request.providerOptions
+        val valid = when (config.protocol) {
+            ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES ->
+                options is ProviderGenerationOptions.None || options is ProviderGenerationOptions.OpenAi ||
+                    (config.protocol == ModelProtocol.OPENAI_CHAT_COMPLETIONS && isDeepSeek && options is ProviderGenerationOptions.DeepSeek)
+            ModelProtocol.ANTHROPIC_MESSAGES ->
+                options is ProviderGenerationOptions.None || options is ProviderGenerationOptions.Anthropic ||
+                    (options is ProviderGenerationOptions.DeepSeek && isDeepSeek)
+            ModelProtocol.GEMINI_GENERATE_CONTENT -> options is ProviderGenerationOptions.None || options is ProviderGenerationOptions.Gemini
+            ModelProtocol.OPENAI_IMAGES -> options is ProviderGenerationOptions.None
+        }
+        require(valid) { "Unsupported provider options" }
+        when (options) {
+            is ProviderGenerationOptions.OpenAi -> {
+                require(options.verbosity == null || (config.protocol == ModelProtocol.OPENAI_RESPONSES &&
+                    options.verbosity in setOf("low", "medium", "high")))
+                require(options.promptCacheRetention == null || (isPublicOpenAi && !isDeepSeek &&
+                    options.promptCacheRetention in setOf("in_memory", "24h")))
+            }
+            is ProviderGenerationOptions.DeepSeek -> {
+                require(options.outputEffort == null || (options.thinking != false &&
+                    options.outputEffort in setOf("low", "high", "max")))
+            }
+            else -> Unit
+        }
+    }
+
+    private val supportsGeminiResourceCache get() = config.protocol == ModelProtocol.GEMINI_GENERATE_CONTENT &&
+        (endpointHost == "generativelanguage.googleapis.com" || config.allowInsecureLoopbackForTests)
+    private val endpointHost = URI(config.endpoint.replace("{model}", "model")).host.lowercase()
+    private val isDeepSeek = endpointHost == "api.deepseek.com" ||
+        (config.allowInsecureLoopbackForTests && config.providerId.startsWith("deepseek"))
+    private val isPublicOpenAi = endpointHost == "api.openai.com" || config.allowInsecureLoopbackForTests
+
+    private fun usesMaxCompletionTokens(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        val family = id.substringBefore('-')
+        return family in setOf("o1", "o3", "o4") || id == "gpt-5" || id.startsWith("gpt-5-") ||
+            id.startsWith("gpt-5.")
     }
 
     private fun mappedValue(value: ReasoningEffort?, mappings: Map<ReasoningEffort, String>?, label: String): String? {
@@ -948,100 +1115,289 @@ class ConfigurableModelBackend(
         .joinToString("") { "%02x".format(it) }
         .take(16)
 
+    private fun ensureGeminiCache(
+        request: ModelGenerationRequest,
+        credential: String,
+        cache: com.cordiact.core.conversation.PromptCacheContext,
+        running: RunningCall,
+    ): String? {
+        val key = geminiCacheKey(request, credential, cache)
+        val now = System.currentTimeMillis()
+        synchronized(geminiCaches) {
+            geminiCaches.entries.removeIf { it.value.expiresAtMillis <= now }
+            geminiCaches[key]?.let {
+                check(it.name != null || cache.mode != PromptCacheMode.REQUIRE) { "Gemini cached content creation failed" }
+                return it.name
+            }
+        }
+        val stored = runCatching { promptCacheResources?.get(key) }.getOrNull()
+        if (stored != null && stored.expiresAtMillis > now && stored.name.matches(geminiResourceName)) {
+            return stored.name
+        }
+        val base = URI(requestUrl(request.model.modelId))
+        val marker = "/models/"
+        val path = base.rawPath.orEmpty().substringBefore(marker).ifBlank { "/v1beta" }
+        val address = URI(base.scheme, base.rawAuthority, path + "/cachedContents", null, null).toURL()
+        val body = JsonObject().apply {
+            addProperty("model", "models/${request.model.modelId}")
+            val system = request.messages.filter { it.role == MessageRole.SYSTEM }.joinToString("\n") { it.content }
+            if (system.isNotBlank()) add("systemInstruction", JsonObject().apply {
+                add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", system) }) })
+            })
+            if (request.tools.isNotEmpty()) add("tools", JsonArray().apply {
+                add(JsonObject().apply {
+                    add("functionDeclarations", JsonArray().apply {
+                        request.tools.forEach { tool -> add(JsonObject().apply {
+                            addProperty("name", wireName(tool.name))
+                            addProperty("description", tool.description)
+                            add("parametersJsonSchema", JsonParser.parseString(tool.parametersJson))
+                        }) }
+                    })
+                })
+            })
+            when (cache.retention) {
+                com.cordiact.core.conversation.PromptCacheRetention.DEFAULT -> Unit
+                com.cordiact.core.conversation.PromptCacheRetention.FIVE_MINUTES -> addProperty("ttl", "300s")
+                com.cordiact.core.conversation.PromptCacheRetention.ONE_HOUR -> addProperty("ttl", "3600s")
+                com.cordiact.core.conversation.PromptCacheRetention.TWELVE_HOURS -> addProperty("ttl", "43200s")
+                com.cordiact.core.conversation.PromptCacheRetention.TWENTY_FOUR_HOURS -> addProperty("ttl", "86400s")
+            }
+        }
+        val connection = address.openConnection() as HttpURLConnection
+        check(running.attachConnection(connection))
+        val result = try {
+            check(!running.cancelled.get())
+            connection.requestMethod = "POST"
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = config.connectTimeoutMillis
+            connection.readTimeout = config.readTimeoutMillis
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("x-goog-api-key", credential)
+            connection.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+            check(connection.responseCode in 200..299)
+            val response = connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { readBoundedBody(it, 64 * 1024) }
+            val json = JsonParser.parseString(response).asJsonObject
+            val name = requireNotNull(json.string("name")).also {
+                require(it.matches(geminiResourceName))
+            }
+            val expiry = java.time.Instant.parse(requireNotNull(json.string("expireTime"))).toEpochMilli()
+            check(expiry > now)
+            GeminiCache(name, expiry)
+        } catch (_: Exception) {
+            GeminiCache(null, now + 60_000L)
+        } finally {
+            connection.disconnect()
+            running.connection.compareAndSet(connection, null)
+        }
+        if (running.cancelled.get()) return null
+        val retained = synchronized(geminiCaches) {
+            val concurrent = geminiCaches[key]?.takeIf { it.name != null && it.expiresAtMillis > now }
+            concurrent ?: result.also {
+                if (geminiCaches.size >= 64) geminiCaches.remove(geminiCaches.keys.first())
+                geminiCaches[key] = it
+            }
+        }
+        retained.name?.let { name ->
+            runCatching { promptCacheResources?.put(key, PromptCacheResource(name, retained.expiresAtMillis)) }
+        }
+        check(retained.name != null || cache.mode != PromptCacheMode.REQUIRE) { "Gemini cached content creation failed" }
+        return retained.name
+    }
+
+    private val geminiResourceName = Regex("cachedContents/[A-Za-z0-9_-]+")
+
+    private fun geminiCacheKey(
+        request: ModelGenerationRequest,
+        credential: String,
+        cache: com.cordiact.core.conversation.PromptCacheContext,
+    ): String {
+        val scope = listOf(config.endpoint, config.providerId, request.workspaceId.orEmpty(), request.sessionId,
+            request.model.modelId, checkNotNull(cache.prefixDigest), cache.retention.name, credential)
+        val framed = scope.joinToString("") { "${it.length}:$it" }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(framed.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
     internal fun requestBody(
         request: ModelGenerationRequest,
         attachmentPlans: Map<ModelMessage, TransmissionPlan> = emptyMap(),
     ): JsonObject {
+        validateProviderOptions(request)
         val parameters = config.defaults.mergedWith(config.modelDefaults[request.model.modelId] ?: GenerationParameters.NONE).mergedWith(request.parameters)
+        val capabilities = config.effectiveParameterCapabilities(request.model.modelId)
+        val effort = mappedValue(parameters.reasoningEffort, capabilities?.reasoningEffortValues, "reasoning effort")
         if (config.protocol !in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES)) {
-            require(parameters.reasoningEffort == null || parameters.reasoningEffort == ReasoningEffort.AUTO) {
-                "${config.providerId} does not support reasoning effort parameters"
-            }
             require(parameters.responseSpeed == null || parameters.responseSpeed == ResponseSpeed.AUTO) {
                 "${config.providerId} does not support response speed parameters"
             }
         }
         return when (config.protocol) {
-        ModelProtocol.OPENAI_IMAGES -> error("Use generate_image for image models")
-        ModelProtocol.OPENAI_CHAT_COMPLETIONS -> JsonObject().apply {
-            if (URI(config.endpoint).host.equals("api.openai.com", ignoreCase = true)) {
-                add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
-            }
-            addProperty("model", request.model.modelId)
-            addProperty("stream", true)
-            parameters.temperature?.let { addProperty("temperature", it) }
-            parameters.maxOutputTokens?.let { addProperty("max_tokens", it) }
-            parameters.topP?.let { addProperty("top_p", it) }
-            val capabilities = config.parameterCapabilities[request.model.modelId]
-            mappedValue(parameters.reasoningEffort, capabilities?.reasoningEffortValues, "reasoning effort")
-                ?.let { addProperty("reasoning_effort", it) }
-            mappedValue(parameters.responseSpeed, capabilities?.responseSpeedValues, "response speed")
-                ?.let { addProperty("service_tier", it) }
-            if (request.tools.isNotEmpty()) {
-                add("tools", JsonArray().apply {
-                    request.tools.forEach { tool -> add(JsonObject().apply {
-                        addProperty("type", "function")
-                        add("function", JsonObject().apply {
-                            addProperty("name", wireName(tool.name))
-                            addProperty("description", tool.description)
-                            add("parameters", JsonParser.parseString(tool.parametersJson))
-                        })
-                    }) }
-                })
-            }
-            add("messages", JsonArray().apply {
-                request.messages.forEach { message -> add(JsonObject().apply {
-                    addProperty("role", openAiRole(message.role))
-                    when (message.role) {
-                        MessageRole.TOOL -> {
-                            // A tool result carries no prose, only the id it answers.
-                            addProperty("content", message.content)
-                            addProperty("tool_call_id", message.toolCallId)
-                        }
-                        else -> {
-                            val plan = planFor(attachmentPlans, message)
-                            if (plan != null) {
-                                add("content", attachmentBlocks(request, plan))
-                            } else {
-                                addProperty("content", message.content)
-                            }
-                            if (message.toolCalls.isNotEmpty()) {
-                                add("tool_calls", JsonArray().apply {
-                                    message.toolCalls.forEach { call -> add(JsonObject().apply {
-                                        addProperty("id", call.id)
-                                        addProperty("type", "function")
-                                        add("function", JsonObject().apply {
-                                            addProperty("name", wireName(call.name))
-                                            addProperty("arguments", call.argumentsJson)
-                                        })
-                                    }) }
-                                })
-                            }
-                        }
-                    }
+            ModelProtocol.OPENAI_IMAGES -> error("Use generate_image for image models")
+            ModelProtocol.OPENAI_CHAT_COMPLETIONS -> chatCompletionsBody(request, parameters, attachmentPlans, effort, capabilities)
+            ModelProtocol.ANTHROPIC_MESSAGES -> messagesBody(request, parameters, attachmentPlans, effort)
+            ModelProtocol.GEMINI_GENERATE_CONTENT -> geminiBody(request, parameters, attachmentPlans, effort)
+            ModelProtocol.OPENAI_RESPONSES -> responsesBody(request, parameters, attachmentPlans, effort, capabilities)
+        }
+    }
+
+    private fun chatCompletionsBody(
+        request: ModelGenerationRequest,
+        parameters: GenerationParameters,
+        attachmentPlans: Map<ModelMessage, TransmissionPlan>,
+        effort: String?,
+        capabilities: ModelParameterCapabilities?,
+    ): JsonObject = JsonObject().apply {
+        if (URI(config.endpoint).host.equals("api.openai.com", ignoreCase = true)) {
+            add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
+        }
+        addProperty("model", request.model.modelId)
+        addProperty("stream", true)
+        parameters.temperature?.let { addProperty("temperature", it) }
+        val outputField = if (endpointHost == "api.openai.com" && usesMaxCompletionTokens(request.model.modelId)) {
+            "max_completion_tokens"
+        } else "max_tokens"
+        (parameters.maxOutputTokens ?: request.outputBudgetTokens)?.let { addProperty(outputField, it) }
+        parameters.topP?.let { addProperty("top_p", it) }
+        parameters.stopSequences.takeIf { it.isNotEmpty() }?.let { add("stop", JsonArray().apply { it.forEach(::add) }) }
+        val options = request.providerOptions as? ProviderGenerationOptions.OpenAi
+        val deepSeekOptions = request.providerOptions as? ProviderGenerationOptions.DeepSeek
+        val deepSeekThinking = deepSeekOptions?.thinking ?: effort?.let { it != "off" }.takeIf { isDeepSeek }
+        deepSeekThinking?.let { enabled ->
+            add("thinking", JsonObject().apply { addProperty("type", if (enabled) "enabled" else "disabled") })
+        }
+        (deepSeekOptions?.outputEffort ?: effort?.takeIf { isDeepSeek && it != "off" })
+            ?.let { addProperty("reasoning_effort", it) }
+        (options?.toolChoice ?: deepSeekOptions?.toolChoice)?.let { add("tool_choice", JsonParser.parseString(it)) }
+        options?.parallelToolCalls?.let { addProperty("parallel_tool_calls", it) }
+        options?.promptCacheRetention?.let { addProperty("prompt_cache_retention", it) }
+        if (isPublicOpenAi && !isDeepSeek) request.promptCache?.takeUnless { it.mode == PromptCacheMode.DISABLED }
+            ?.key?.let { addProperty("prompt_cache_key", it) }
+        options?.responseFormat?.let { format -> add("response_format", JsonObject().apply {
+            addProperty("type", "json_schema")
+            add("json_schema", JsonObject().apply {
+                addProperty("name", format.name)
+                addProperty("strict", format.strict)
+                add("schema", JsonParser.parseString(format.schemaJson))
+            })
+        }) }
+        if (!isDeepSeek) effort?.let { addProperty("reasoning_effort", it) }
+        mappedValue(parameters.responseSpeed, capabilities?.responseSpeedValues, "response speed")
+            ?.let { addProperty("service_tier", it) }
+        if (request.tools.isNotEmpty()) {
+            add("tools", JsonArray().apply {
+                request.tools.forEach { tool -> add(JsonObject().apply {
+                    addProperty("type", "function")
+                    add("function", JsonObject().apply {
+                        addProperty("name", wireName(tool.name))
+                        addProperty("description", tool.description)
+                        add("parameters", JsonParser.parseString(tool.parametersJson))
+                    })
                 }) }
             })
         }
-        ModelProtocol.ANTHROPIC_MESSAGES -> JsonObject().apply {
-            addProperty("model", request.model.modelId)
-            addProperty("max_tokens", parameters.maxOutputTokens ?: request.outputBudgetTokens ?: DEFAULT_MAX_OUTPUT_TOKENS)
-            addProperty("stream", true)
-            val system = request.messages.filter { it.role == MessageRole.SYSTEM }.joinToString("\n") { it.content }
-            if (system.isNotEmpty()) addProperty("system", system)
-            parameters.temperature?.let { addProperty("temperature", it) }
-            parameters.topP?.let { addProperty("top_p", it) }
-            if (request.tools.isNotEmpty()) {
-                add("tools", JsonArray().apply {
-                    request.tools.forEach { tool -> add(JsonObject().apply {
-                        addProperty("name", wireName(tool.name))
-                        addProperty("description", tool.description)
-                        // Anthropic calls the schema input_schema, not parameters.
-                        add("input_schema", JsonParser.parseString(tool.parametersJson))
-                    }) }
+        add("messages", JsonArray().apply {
+            request.messages.forEach { message -> add(JsonObject().apply {
+                addProperty("role", openAiRole(message.role))
+                when (message.role) {
+                    MessageRole.TOOL -> {
+                        // A tool result carries no prose, only the id it answers.
+                        addProperty("content", message.content)
+                        addProperty("tool_call_id", message.toolCallId)
+                    }
+                    else -> {
+                        val plan = planFor(attachmentPlans, message)
+                        if (plan != null) {
+                            add("content", attachmentBlocks(request, plan))
+                        } else {
+                            addProperty("content", message.content)
+                        }
+                        if (isDeepSeek) message.continuation?.takeIf {
+                            it.model == request.model && it.format == config.protocol.name
+                        }?.let { addProperty("reasoning_content", it.payload) }
+                        if (message.toolCalls.isNotEmpty()) {
+                            add("tool_calls", JsonArray().apply {
+                                message.toolCalls.forEach { call -> add(JsonObject().apply {
+                                    addProperty("id", call.id)
+                                    addProperty("type", "function")
+                                    add("function", JsonObject().apply {
+                                        addProperty("name", wireName(call.name))
+                                        addProperty("arguments", call.argumentsJson)
+                                    })
+                                }) }
+                            })
+                        }
+                    }
+                }
+            }) }
+        })
+    }
+
+    private fun messagesBody(
+        request: ModelGenerationRequest,
+        parameters: GenerationParameters,
+        attachmentPlans: Map<ModelMessage, TransmissionPlan>,
+        effort: String?,
+    ): JsonObject = JsonObject().apply {
+        addProperty("model", request.model.modelId)
+        val maxTokens = parameters.maxOutputTokens ?: request.outputBudgetTokens ?: DEFAULT_MAX_OUTPUT_TOKENS
+        addProperty("max_tokens", maxTokens)
+        addProperty("stream", true)
+        val system = request.messages.filter { it.role == MessageRole.SYSTEM }.joinToString("\n") { it.content }
+        val anthropicOptions = request.providerOptions as? ProviderGenerationOptions.Anthropic
+        val deepSeekOptions = request.providerOptions as? ProviderGenerationOptions.DeepSeek
+        val cacheStablePrefix = !isDeepSeek && (endpointHost == "api.anthropic.com" || config.allowInsecureLoopbackForTests) &&
+            request.promptCache?.mode != PromptCacheMode.DISABLED &&
+            (anthropicOptions?.cacheStablePrefix ?: (request.promptCache != null))
+        if (system.isNotEmpty()) {
+            if (cacheStablePrefix) add("system", JsonArray().apply { add(JsonObject().apply {
+                addProperty("type", "text")
+                addProperty("text", system)
+                add("cache_control", JsonObject().apply {
+                    addProperty("type", "ephemeral")
+                    if (request.promptCache?.retention == com.cordiact.core.conversation.PromptCacheRetention.ONE_HOUR) {
+                        addProperty("ttl", "1h")
+                    }
                 })
+            }) }) else addProperty("system", system)
+        }
+        parameters.temperature?.let { addProperty("temperature", it) }
+        parameters.topP?.let { addProperty("top_p", it) }
+        parameters.stopSequences.takeIf { it.isNotEmpty() }?.let { add("stop_sequences", JsonArray().apply { it.forEach(::add) }) }
+        (anthropicOptions?.toolChoice ?: deepSeekOptions?.toolChoice)?.let { add("tool_choice", JsonParser.parseString(it)) }
+        if (isDeepSeek) {
+            val enabled = deepSeekOptions?.thinking ?: effort?.let { it != "off" }
+            enabled?.let { add("thinking", JsonObject().apply { addProperty("type", if (it) "enabled" else "disabled") }) }
+            (deepSeekOptions?.outputEffort ?: effort?.takeUnless { it == "off" })?.let { value ->
+                add("output_config", JsonObject().apply { addProperty("effort", value) })
             }
-            add("messages", JsonArray().apply {
-                request.messages.filter { it.role != MessageRole.SYSTEM }.forEach { message -> add(JsonObject().apply {
+        } else {
+            val budget = anthropicOptions?.thinkingBudgetTokens ?: effort?.toIntOrNull()
+            if (budget != null) {
+                require(budget in 1024 until maxTokens) { "Claude thinking budget must be at least 1024 and less than max_tokens" }
+                add("thinking", JsonObject().apply {
+                    addProperty("type", "enabled")
+                    addProperty("budget_tokens", budget)
+                })
+            } else if (effort == "off") {
+                add("thinking", JsonObject().apply { addProperty("type", "disabled") })
+            }
+        }
+        if (request.tools.isNotEmpty()) {
+            add("tools", JsonArray().apply {
+                request.tools.forEach { tool -> add(JsonObject().apply {
+                    addProperty("name", wireName(tool.name))
+                    addProperty("description", tool.description)
+                    // Anthropic calls the schema input_schema, not parameters.
+                    add("input_schema", JsonParser.parseString(tool.parametersJson))
+                }) }
+            })
+        }
+        add("messages", JsonArray().apply {
+            request.messages.filter { it.role != MessageRole.SYSTEM }.forEach { message ->
+                val previous = if (size() > 0) get(size() - 1).asJsonObject else null
+                val previousBlocks = previous?.get("content")?.takeIf { it.isJsonArray }?.asJsonArray
+                val turn = JsonObject().apply {
                     // A tool result is a *user* turn in this protocol, and its content is an array
                     // of blocks rather than a string.
                     addProperty("role", if (message.role == MessageRole.ASSISTANT) "assistant" else "user")
@@ -1051,12 +1407,18 @@ class ConfigurableModelBackend(
                                 addProperty("type", "tool_result")
                                 addProperty("tool_use_id", message.toolCallId)
                                 addProperty("content", message.content)
+                                if (message.toolSuccess == false) addProperty("is_error", true)
                             })
                         })
                         else -> if (message.toolCalls.isEmpty() && !hasAttachmentParts(message)) {
                             addProperty("content", message.content)
                         } else {
                             add("content", JsonArray().apply {
+                                message.continuation?.takeIf {
+                                    it.model == request.model && it.format == config.protocol.name
+                                }?.let { replay ->
+                                    JsonParser.parseString(replay.payload).asJsonArray.forEach(::add)
+                                }
                                 val plan = planFor(attachmentPlans, message)
                                 if (plan != null) {
                                     attachmentBlocks(request, plan).forEach(::add)
@@ -1075,141 +1437,184 @@ class ConfigurableModelBackend(
                             })
                         }
                     }
-                }) }
-            })
-        }
-        ModelProtocol.GEMINI_GENERATE_CONTENT -> JsonObject().apply {
-            val system = request.messages.filter { it.role == MessageRole.SYSTEM }
-            if (system.isNotEmpty()) add("systemInstruction", JsonObject().apply {
-                add("parts", JsonArray().apply { system.forEach { add(JsonObject().apply { addProperty("text", it.content) }) } })
-            })
-            if (request.tools.isNotEmpty()) {
-                add("tools", JsonArray().apply {
-                    add(JsonObject().apply {
-                        add("functionDeclarations", JsonArray().apply {
-                            request.tools.forEach { tool -> add(JsonObject().apply {
-                                addProperty("name", wireName(tool.name))
-                                addProperty("description", tool.description)
-                                add("parametersJsonSchema", JsonParser.parseString(tool.parametersJson))
-                            }) }
-                        })
+                }
+                if (message.role == MessageRole.TOOL && previous?.string("role") == "user" &&
+                    previousBlocks?.firstOrNull()?.asJsonObject?.string("type") == "tool_result") {
+                    checkNotNull(previousBlocks).addAll(turn.getAsJsonArray("content"))
+                } else add(turn)
+            }
+        })
+    }
+
+    private fun geminiBody(
+        request: ModelGenerationRequest,
+        parameters: GenerationParameters,
+        attachmentPlans: Map<ModelMessage, TransmissionPlan>,
+        effort: String?,
+    ): JsonObject = JsonObject().apply {
+        val cached = request.promptCache?.cachedContentName
+        val system = request.messages.filter { it.role == MessageRole.SYSTEM }
+        if (cached == null && system.isNotEmpty()) add("systemInstruction", JsonObject().apply {
+            add("parts", JsonArray().apply { system.forEach { add(JsonObject().apply { addProperty("text", it.content) }) } })
+        })
+        if (cached == null && request.tools.isNotEmpty()) {
+            add("tools", JsonArray().apply {
+                add(JsonObject().apply {
+                    add("functionDeclarations", JsonArray().apply {
+                        request.tools.forEach { tool -> add(JsonObject().apply {
+                            addProperty("name", wireName(tool.name))
+                            addProperty("description", tool.description)
+                            add("parametersJsonSchema", JsonParser.parseString(tool.parametersJson))
+                        }) }
                     })
                 })
-            }
-            val historicalCalls = mutableMapOf<String, ModelToolCall>()
-            add("contents", JsonArray().apply {
-                request.messages.filter { it.role != MessageRole.SYSTEM }.forEach { message ->
-                    val turn = JsonObject().apply {
-                        message.toolCalls.forEach { historicalCalls[it.id] = it }
-                        // A function result is a user turn here as well, as a functionResponse part.
-                        addProperty("role", if (message.role == MessageRole.ASSISTANT) "model" else "user")
-                        when (message.role) {
-                            MessageRole.TOOL -> add("parts", JsonArray().apply {
-                                add(JsonObject().apply {
-                                    add("functionResponse", JsonObject().apply {
-                                        val call = historicalCalls[message.toolCallId]
-                                        addProperty("name", wireName(requireNotNull(message.toolName ?: call?.name)))
-                                        call?.geminiCallId?.let { addProperty("id", it) }
-                                        add("response", JsonObject().apply {
-                                            addProperty("content", message.content)
-                                        })
+            })
+        }
+        cached?.let { addProperty("cachedContent", it) }
+        val historicalCalls = mutableMapOf<String, ModelToolCall>()
+        add("contents", JsonArray().apply {
+            request.messages.filter { it.role != MessageRole.SYSTEM }.forEach { message ->
+                val turn = JsonObject().apply {
+                    message.toolCalls.forEach { historicalCalls[it.id] = it }
+                    // A function result is a user turn here as well, as a functionResponse part.
+                    addProperty("role", if (message.role == MessageRole.ASSISTANT) "model" else "user")
+                    when (message.role) {
+                        MessageRole.TOOL -> add("parts", JsonArray().apply {
+                            add(JsonObject().apply {
+                                add("functionResponse", JsonObject().apply {
+                                    val call = historicalCalls[message.toolCallId]
+                                    addProperty("name", wireName(requireNotNull(message.toolName ?: call?.name)))
+                                    call?.geminiCallId?.let { addProperty("id", it) }
+                                    add("response", JsonObject().apply {
+                                        addProperty("content", message.content)
                                     })
                                 })
                             })
-                            else -> add("parts", JsonArray().apply {
-                                val plan = planFor(attachmentPlans, message)
-                                if (plan != null) {
-                                    attachmentBlocks(request, plan).forEach(::add)
-                                } else if (message.content.isNotBlank() || message.toolCalls.isEmpty()) {
-                                    add(JsonObject().apply { addProperty("text", message.content) })
-                                }
-                                message.toolCalls.forEach { call -> add(JsonObject().apply {
-                                    call.geminiThoughtSignature?.let { addProperty("thoughtSignature", it) }
-                                    add("functionCall", JsonObject().apply {
-                                        addProperty("name", wireName(call.name))
-                                        call.geminiCallId?.let { addProperty("id", it) }
-                                        add("args", JsonParser.parseString(call.argumentsJson.ifBlank { "{}" }))
-                                    })
-                                }) }
-                            })
-                        }
-                    }
-                    val previous = if (size() > 0) get(size() - 1).asJsonObject else null
-                    if (previous != null && previous.get("role") == turn.get("role")) {
-                        previous.getAsJsonArray("parts").addAll(turn.getAsJsonArray("parts"))
-                    } else add(turn)
-                }
-            })
-            if (parameters.temperature != null || parameters.maxOutputTokens != null || parameters.topP != null) {
-                add("generationConfig", JsonObject().apply {
-                    parameters.temperature?.let { addProperty("temperature", it) }
-                    parameters.maxOutputTokens?.let { addProperty("maxOutputTokens", it) }
-                    parameters.topP?.let { addProperty("topP", it) }
-                })
-            }
-        }
-        ModelProtocol.OPENAI_RESPONSES -> JsonObject().apply {
-            addProperty("store", false)
-            addProperty("model", request.model.modelId)
-            addProperty("stream", true)
-            val instructionPrefix = request.messages.takeWhile { it.role == MessageRole.SYSTEM }
-            val instructions = instructionPrefix.joinToString("\n") { it.content }
-            if (instructions.isNotBlank()) addProperty("instructions", instructions)
-            parameters.maxOutputTokens?.let { addProperty("max_output_tokens", it) }
-            parameters.temperature?.let { addProperty("temperature", it) }
-            parameters.topP?.let { addProperty("top_p", it) }
-            val capabilities = config.parameterCapabilities[request.model.modelId]
-            mappedValue(parameters.reasoningEffort, capabilities?.reasoningEffortValues, "reasoning effort")
-                ?.let { add("reasoning", JsonObject().apply { addProperty("effort", it) }) }
-            mappedValue(parameters.responseSpeed, capabilities?.responseSpeedValues, "response speed")
-                ?.let { addProperty("service_tier", it) }
-            if (request.tools.isNotEmpty()) {
-                add("tools", JsonArray().apply {
-                    request.tools.forEach { tool -> add(JsonObject().apply {
-                        // Flat here: type, name and parameters sit at the top level rather than
-                        // nested under "function" as in chat completions.
-                        addProperty("type", "function")
-                        addProperty("name", wireName(tool.name))
-                        addProperty("description", tool.description)
-                        add("parameters", JsonParser.parseString(tool.parametersJson))
-                    }) }
-                })
-            }
-            add("input", JsonArray().apply {
-                request.messages.drop(instructionPrefix.size).forEach { message -> when (message.role) {
-                    // A tool result is its own top-level item, not a message with a role.
-                    MessageRole.TOOL -> add(JsonObject().apply {
-                        addProperty("type", "function_call_output")
-                        addProperty("call_id", message.toolCallId)
-                        addProperty("output", message.content)
-                    })
-                    else -> {
-                        add(JsonObject().apply {
-                            addProperty("role", when (message.role) {
-                                MessageRole.SYSTEM -> "system"
-                                MessageRole.USER -> "user"
-                                MessageRole.ASSISTANT -> "assistant"
-                                MessageRole.TOOL -> "user"
-                            })
+                        })
+                        else -> add("parts", JsonArray().apply {
                             val plan = planFor(attachmentPlans, message)
                             if (plan != null) {
-                                add("content", attachmentBlocks(request, plan))
-                            } else {
-                                addProperty("content", message.content)
+                                attachmentBlocks(request, plan).forEach(::add)
+                            } else if (message.content.isNotBlank() || message.toolCalls.isEmpty()) {
+                                add(JsonObject().apply { addProperty("text", message.content) })
                             }
+                            message.toolCalls.forEach { call -> add(JsonObject().apply {
+                                call.geminiThoughtSignature?.let { addProperty("thoughtSignature", it) }
+                                add("functionCall", JsonObject().apply {
+                                    addProperty("name", wireName(call.name))
+                                    call.geminiCallId?.let { addProperty("id", it) }
+                                    add("args", JsonParser.parseString(call.argumentsJson.ifBlank { "{}" }))
+                                })
+                            }) }
                         })
-                        // An assistant tool request is also a top-level item, keyed by call_id.
-                        message.toolCalls.forEach { call -> add(JsonObject().apply {
-                            addProperty("type", "function_call")
-                            addProperty("call_id", call.id)
-                            addProperty("name", wireName(call.name))
-                            addProperty("arguments", call.argumentsJson.ifBlank { "{}" })
-                        }) }
                     }
-                } }
-            })
+                }
+                val previous = if (size() > 0) get(size() - 1).asJsonObject else null
+                if (previous != null && previous.get("role") == turn.get("role")) {
+                    previous.getAsJsonArray("parts").addAll(turn.getAsJsonArray("parts"))
+                } else add(turn)
             }
+        })
+        val options = request.providerOptions as? ProviderGenerationOptions.Gemini
+        val thinkingBudget = options?.thinkingBudgetTokens ?: effort?.toIntOrNull()
+        if (parameters.temperature != null || parameters.maxOutputTokens != null || request.outputBudgetTokens != null ||
+            parameters.topP != null || parameters.topK != null || parameters.stopSequences.isNotEmpty() ||
+            options != null || thinkingBudget != null) {
+            add("generationConfig", JsonObject().apply {
+                parameters.temperature?.let { addProperty("temperature", it) }
+                (parameters.maxOutputTokens ?: request.outputBudgetTokens)?.let { addProperty("maxOutputTokens", it) }
+                parameters.topP?.let { addProperty("topP", it) }
+                parameters.topK?.let { addProperty("topK", it) }
+                parameters.stopSequences.takeIf { it.isNotEmpty() }?.let { add("stopSequences", JsonArray().apply { it.forEach(::add) }) }
+                if (thinkingBudget != null || options?.includeThoughts != null) add("thinkingConfig", JsonObject().apply {
+                    thinkingBudget?.let { addProperty("thinkingBudget", it) }
+                    options?.includeThoughts?.let { addProperty("includeThoughts", it) }
+                })
+                options?.responseMimeType?.let { addProperty("responseMimeType", it) }
+                options?.responseSchemaJson?.let { add("responseSchema", JsonParser.parseString(it)) }
+            })
         }
+    }
+
+    private fun responsesBody(
+        request: ModelGenerationRequest,
+        parameters: GenerationParameters,
+        attachmentPlans: Map<ModelMessage, TransmissionPlan>,
+        effort: String?,
+        capabilities: ModelParameterCapabilities?,
+    ): JsonObject = JsonObject().apply {
+        addProperty("store", false)
+        addProperty("model", request.model.modelId)
+        addProperty("stream", true)
+        val instructionPrefix = request.messages.takeWhile { it.role == MessageRole.SYSTEM }
+        val instructions = instructionPrefix.joinToString("\n") { it.content }
+        if (instructions.isNotBlank()) addProperty("instructions", instructions)
+        (parameters.maxOutputTokens ?: request.outputBudgetTokens)?.let { addProperty("max_output_tokens", it) }
+        parameters.temperature?.let { addProperty("temperature", it) }
+        parameters.topP?.let { addProperty("top_p", it) }
+        val options = request.providerOptions as? ProviderGenerationOptions.OpenAi
+        options?.parallelToolCalls?.let { addProperty("parallel_tool_calls", it) }
+        options?.toolChoice?.let { add("tool_choice", JsonParser.parseString(it)) }
+        options?.promptCacheRetention?.let { addProperty("prompt_cache_retention", it) }
+        if (isPublicOpenAi) request.promptCache?.takeUnless { it.mode == PromptCacheMode.DISABLED }
+            ?.key?.let { addProperty("prompt_cache_key", it) }
+        effort?.let { add("reasoning", JsonObject().apply { addProperty("effort", it) }) }
+        mappedValue(parameters.responseSpeed, capabilities?.responseSpeedValues, "response speed")
+            ?.let { addProperty("service_tier", it) }
+        if (options?.verbosity != null || options?.responseFormat != null) add("text", JsonObject().apply {
+            options?.verbosity?.let { addProperty("verbosity", it) }
+            options?.responseFormat?.let { format -> add("format", JsonObject().apply {
+                addProperty("type", "json_schema")
+                addProperty("name", format.name)
+                addProperty("strict", format.strict)
+                add("schema", JsonParser.parseString(format.schemaJson))
+            }) }
+        })
+        if (request.tools.isNotEmpty()) {
+            add("tools", JsonArray().apply {
+                request.tools.forEach { tool -> add(JsonObject().apply {
+                    // Flat here: type, name and parameters sit at the top level rather than
+                    // nested under "function" as in chat completions.
+                    addProperty("type", "function")
+                    addProperty("name", wireName(tool.name))
+                    addProperty("description", tool.description)
+                    add("parameters", JsonParser.parseString(tool.parametersJson))
+                }) }
+            })
+        }
+        add("input", JsonArray().apply {
+            request.messages.drop(instructionPrefix.size).forEach { message -> when (message.role) {
+                // A tool result is its own top-level item, not a message with a role.
+                MessageRole.TOOL -> add(JsonObject().apply {
+                    addProperty("type", "function_call_output")
+                    addProperty("call_id", message.toolCallId)
+                    addProperty("output", message.content)
+                })
+                else -> {
+                    add(JsonObject().apply {
+                        addProperty("role", when (message.role) {
+                            MessageRole.SYSTEM -> "system"
+                            MessageRole.USER -> "user"
+                            MessageRole.ASSISTANT -> "assistant"
+                            MessageRole.TOOL -> "user"
+                        })
+                        val plan = planFor(attachmentPlans, message)
+                        if (plan != null) {
+                            add("content", attachmentBlocks(request, plan))
+                        } else {
+                            addProperty("content", message.content)
+                        }
+                    })
+                    // An assistant tool request is also a top-level item, keyed by call_id.
+                    message.toolCalls.forEach { call -> add(JsonObject().apply {
+                        addProperty("type", "function_call")
+                        addProperty("call_id", call.id)
+                        addProperty("name", wireName(call.name))
+                        addProperty("arguments", call.argumentsJson.ifBlank { "{}" })
+                    }) }
+                }
+            } }
+        })
     }
 
     private fun openAiRole(role: MessageRole): String = when (role) {

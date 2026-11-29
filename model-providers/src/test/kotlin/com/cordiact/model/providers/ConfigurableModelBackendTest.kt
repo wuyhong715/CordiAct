@@ -7,8 +7,11 @@ import com.cordiact.core.conversation.ModelAdapterPlugin
 import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.conversation.ModelId
+import com.cordiact.core.conversation.PromptCacheContext
+import com.cordiact.core.conversation.ProviderGenerationOptions
 import com.cordiact.core.conversation.ReasoningEffort
 import com.cordiact.core.conversation.ResponseSpeed
+import com.cordiact.core.conversation.StructuredOutput
 import com.google.gson.JsonParser
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
@@ -23,6 +26,234 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 class ConfigurableModelBackendTest {
+    @Test
+    fun officialChatOutputBudgetDoesNotDependOnReasoningMappings() {
+        val endpoint = "https://api.openai.com/v1/chat/completions"
+        val models = listOf("o3", "o4-mini-2025-04-16", "gpt-5.2", "gpt-4o")
+        val config = ModelProviderConfig("openai", "OpenAI", ModelProtocol.OPENAI_CHAT_COMPLETIONS, endpoint, models)
+        ConfigurableModelBackend(config, ApiKeyProvider { "test" }).use { backend ->
+            for (id in models) {
+                val body = backend.requestBody(requestWithoutParameters("openai", id).copy(outputBudgetTokens = 512))
+                val field = if (id == "gpt-4o") "max_tokens" else "max_completion_tokens"
+                assertEquals(512, body[field].asInt)
+                assertFalse(body.has(if (field == "max_tokens") "max_completion_tokens" else "max_tokens"))
+                assertFalse(body.has("reasoning_effort"))
+            }
+        }
+    }
+
+    @Test
+    fun stalledGeminiCacheCreationDoesNotBlockAnotherSession() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val workers = java.util.concurrent.Executors.newCachedThreadPool()
+        server.executor = workers
+        server.createContext("/") { exchange ->
+            val body = exchange.requestBody.use { it.readBytes().decodeToString() }
+            val isCreation = exchange.requestURI.path.endsWith("cachedContents")
+            if (isCreation && body.contains("stall first session")) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            val response = if (isCreation) {
+                """{"name":"cachedContents/test","expireTime":"2099-01-01T00:00:00Z"}"""
+            } else {
+                """data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""" + "\n\n"
+            }
+            exchange.responseHeaders.add("Content-Type", if (isCreation) "application/json" else "text/event-stream")
+            val bytes = response.encodeToByteArray()
+            runCatching {
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            exchange.close()
+        }
+        server.start()
+        val config = ModelProviderConfig.forLoopbackTest("gemini-cache", "Gemini", ModelProtocol.GEMINI_GENERATE_CONTENT,
+            "http://127.0.0.1:${server.address.port}/v1beta/models/{model}:streamGenerateContent", listOf("gemini-test"))
+        try {
+            ConfigurableModelBackend(config, ApiKeyProvider { "test" }).use { backend ->
+                fun requestFor(session: String, system: String) = request("gemini-cache", "gemini-test").copy(
+                    sessionId = session,
+                    promptCache = PromptCacheContext(prefixDigest = session),
+                    messages = listOf(ModelMessage(MessageRole.SYSTEM, system), ModelMessage(MessageRole.USER, "go")),
+                )
+                val cancelledEvents = java.util.concurrent.LinkedBlockingQueue<ModelEvent>()
+                val stalled = backend.generate(requestFor("first", "stall first session")) { cancelledEvents.offer(it) }
+                try {
+                    assertTrue(entered.await(3, TimeUnit.SECONDS))
+                    val other = java.util.concurrent.CompletableFuture<ModelEvent>()
+                    backend.generate(requestFor("second", "independent session")) {
+                        if (it is ModelEvent.Completed || it is ModelEvent.Failed) other.complete(it)
+                    }
+                    assertEquals("cachedContents/test", (other.get(3, TimeUnit.SECONDS) as ModelEvent.Completed).cacheResource)
+                    stalled.cancel()
+                } finally {
+                    release.countDown()
+                    stalled.cancel()
+                }
+                assertTrue(cancelledEvents.isEmpty())
+            }
+        } finally {
+            server.stop(0)
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun geminiRetainsTheCacheResourceAcrossBackendRestarts() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val creations = java.util.concurrent.atomic.AtomicInteger()
+        val generationBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.createContext("/") { exchange ->
+            val body = exchange.requestBody.use { it.readBytes().decodeToString() }
+            val createsCache = exchange.requestURI.path.endsWith("cachedContents")
+            val result = if (createsCache) {
+                creations.incrementAndGet()
+                """{"name":"cachedContents/test","expireTime":"2099-01-01T00:00:00Z"}"""
+            } else {
+                generationBodies += body
+                """data: {"usageMetadata":{"promptTokenCount":2100,"cachedContentTokenCount":2048},"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""" + "\n\n"
+            }
+            exchange.responseHeaders.add("Content-Type", if (createsCache) "application/json" else "text/event-stream")
+            val bytes = result.encodeToByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val config = ModelProviderConfig.forLoopbackTest("gemini-cache", "Gemini", ModelProtocol.GEMINI_GENERATE_CONTENT,
+            "http://127.0.0.1:${server.address.port}/v1beta/models/{model}:streamGenerateContent", listOf("gemini-test"))
+        val resources = mutableMapOf<String, PromptCacheResource>()
+        val store = object : PromptCacheResourceStore {
+            override fun get(digest: String) = resources[digest]
+            override fun put(digest: String, resource: PromptCacheResource) { resources[digest] = resource }
+            override fun deleteResource(digest: String) { resources.remove(digest) }
+        }
+        try {
+            repeat(2) { index ->
+                val request = request("gemini-cache", "gemini-test").copy(
+                    promptCache = PromptCacheContext(prefixDigest = "stable"),
+                    messages = listOf(ModelMessage(MessageRole.SYSTEM, "Stable instruction"),
+                        ModelMessage(MessageRole.USER, "Turn $index")),
+                )
+                ConfigurableModelBackend(config, ApiKeyProvider { "test" }, promptCacheResources = store).use { backend ->
+                    val result = java.util.concurrent.CompletableFuture<ModelEvent>()
+                    backend.generate(request) {
+                        if (it is ModelEvent.Completed || it is ModelEvent.Failed) result.complete(it)
+                    }
+                    val completion = result.get(5, TimeUnit.SECONDS) as ModelEvent.Completed
+                    assertEquals(2048L, completion.cacheReadTokens)
+                    assertEquals("cachedContents/test", completion.cacheResource)
+                }
+            }
+            assertEquals(1, creations.get())
+            assertEquals(2, generationBodies.size)
+            generationBodies.forEach {
+                val body = JsonParser.parseString(it).asJsonObject
+                assertEquals("cachedContents/test", body["cachedContent"].asString)
+                assertFalse(body.has("systemInstruction"))
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun parsesVendorCacheUsageWithoutReclassifyingWritesAsHits() {
+        val fixtures = listOf(
+            Triple(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "chat/completions",
+                """{"choices":[],"usage":{"prompt_tokens":330,"completion_tokens":6,"prompt_cache_hit_tokens":256,"prompt_cache_miss_tokens":74}}"""),
+            Triple(ModelProtocol.OPENAI_RESPONSES, "responses",
+                """{"type":"response.completed","response":{"usage":{"input_tokens":330,"output_tokens":6,"input_tokens_details":{"cached_tokens":256}}}}"""),
+            Triple(ModelProtocol.ANTHROPIC_MESSAGES, "messages",
+                """{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":256,"cache_creation_input_tokens":64,"output_tokens":6}}}"""),
+            Triple(ModelProtocol.GEMINI_GENERATE_CONTENT, "models/{model}:streamGenerateContent",
+                """{"usageMetadata":{"promptTokenCount":330,"candidatesTokenCount":6,"cachedContentTokenCount":256},"candidates":[{"content":{"parts":[{"text":"test"}]},"finishReason":"STOP"}]}"""),
+        )
+        for ((protocol, path, json) in fixtures) {
+            val end = when (protocol) {
+                ModelProtocol.OPENAI_CHAT_COMPLETIONS -> "data: [DONE]\n\n"
+                ModelProtocol.ANTHROPIC_MESSAGES -> "data: {\"type\":\"message_stop\"}\n\n"
+                else -> ""
+            }
+            startServer("data: $json\n\n$end").use { server ->
+                val cfg = config(protocol, "usage", "${server.baseUrl}/$path", modelId = "model", allowInsecureLoopbackForTests = true)
+                ConfigurableModelBackend(cfg, ApiKeyProvider { "test" }).use { backend ->
+                    val result = java.util.concurrent.CompletableFuture<ModelEvent>()
+                    backend.generate(request("usage", "model")) { event ->
+                        if (event is ModelEvent.Completed || event is ModelEvent.Failed) result.complete(event)
+                    }
+                    val completion = result.get(5, TimeUnit.SECONDS) as ModelEvent.Completed
+                    assertEquals(330L, completion.inputTokens)
+                    assertEquals(6L, completion.outputTokens)
+                    assertEquals(256L, completion.cacheReadTokens)
+                    assertEquals(if (protocol == ModelProtocol.ANTHROPIC_MESSAGES) 64L else null, completion.cacheWriteTokens)
+                    assertEquals(if (protocol == ModelProtocol.OPENAI_CHAT_COMPLETIONS) 74L else null, completion.cacheMissTokens)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun mapsStablePromptCacheAndVendorOptionsForAllProtocols() {
+        val cache = PromptCacheContext(key = "session-cache", prefixDigest = "prefix-1")
+        val openAi = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("openai-options", "OpenAI", ModelProtocol.OPENAI_RESPONSES,
+                "http://127.0.0.1:12345/v1/responses", listOf("gpt-test")), ApiKeyProvider { "test" })
+        openAi.use {
+            val body = it.requestBody(request("openai-options", "gpt-test").copy(
+                promptCache = cache,
+                providerOptions = ProviderGenerationOptions.OpenAi(
+                    responseFormat = StructuredOutput(schemaJson = "{\"type\":\"object\"}"),
+                    parallelToolCalls = true,
+                    verbosity = "low",
+                ),
+            ))
+            assertEquals("session-cache", body["prompt_cache_key"].asString)
+            assertEquals("low", body["text"].asJsonObject["verbosity"].asString)
+            assertTrue(body["parallel_tool_calls"].asBoolean)
+            assertEquals("json_schema", body["text"].asJsonObject["format"].asJsonObject["type"].asString)
+        }
+
+        val anthropic = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("anthropic-options", "Claude", ModelProtocol.ANTHROPIC_MESSAGES,
+                "http://127.0.0.1:12345/v1/messages", listOf("claude-test")), ApiKeyProvider { "test" })
+        anthropic.use {
+            val body = it.requestBody(request("anthropic-options", "claude-test").copy(
+                parameters = GenerationParameters(maxOutputTokens = 2048),
+                providerOptions = ProviderGenerationOptions.Anthropic(thinkingBudgetTokens = 1024),
+            ))
+            assertEquals("ephemeral", body["system"].asJsonArray[0].asJsonObject["cache_control"].asJsonObject["type"].asString)
+            assertEquals(1024, body["thinking"].asJsonObject["budget_tokens"].asInt)
+        }
+
+        val deepSeek = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("deepseek-options", "DeepSeek", ModelProtocol.ANTHROPIC_MESSAGES,
+                "http://127.0.0.1:12345/v1/messages", listOf("deepseek-reasoner")), ApiKeyProvider { "test" })
+        deepSeek.use {
+            val body = it.requestBody(request("deepseek-options", "deepseek-reasoner").copy(
+                providerOptions = ProviderGenerationOptions.DeepSeek(thinking = true, outputEffort = "high"),
+            ))
+            assertEquals("enabled", body["thinking"].asJsonObject["type"].asString)
+            assertEquals("high", body["output_config"].asJsonObject["effort"].asString)
+        }
+
+        val gemini = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("gemini-options", "Gemini", ModelProtocol.GEMINI_GENERATE_CONTENT,
+                "http://127.0.0.1:12345/v1beta/models/{model}:streamGenerateContent", listOf("gemini-test")), ApiKeyProvider { "test" })
+        gemini.use {
+            val body = it.requestBody(request("gemini-options", "gemini-test").copy(
+                providerOptions = ProviderGenerationOptions.Gemini(thinkingBudgetTokens = 512, includeThoughts = true,
+                    responseMimeType = "application/json", responseSchemaJson = "{\"type\":\"object\"}"),
+            ))
+            assertEquals(512, body["generationConfig"].asJsonObject["thinkingConfig"].asJsonObject["thinkingBudget"].asInt)
+            assertTrue(body["generationConfig"].asJsonObject["thinkingConfig"].asJsonObject["includeThoughts"].asBoolean)
+            assertEquals("application/json", body["generationConfig"].asJsonObject["responseMimeType"].asString)
+            assertEquals("object", body["generationConfig"].asJsonObject["responseSchema"].asJsonObject["type"].asString)
+        }
+    }
+
     @Test
     fun modelDescriptorPublishesOnlyDeclaredCapabilitiesAndMaxLabelDoesNotChangeWire() {
         val cap = ModelParameterCapabilities.openAi(setOf(ReasoningEffort.NONE, ReasoningEffort.MINIMAL, ReasoningEffort.MAX), supportsFast = true)
@@ -289,7 +520,8 @@ class ConfigurableModelBackendTest {
                 }
                 assertTrue(done.await(5, TimeUnit.SECONDS))
                 assertEquals(8192, JsonParser.parseString(server.requestBody).asJsonObject.get("max_tokens").asInt)
-                assertEquals(ModelEvent.Completed(10, 13, outputLimitReached = true, finishReason = "max_tokens"), events.last())
+                assertEquals(ModelEvent.Completed(10, 13, outputLimitReached = true, finishReason = "max_tokens",
+                    cacheReadTokens = 7), events.last())
                 assertTrue(events.any { it is ModelEvent.Delta && it.text == "partial" })
             }
         } finally {
