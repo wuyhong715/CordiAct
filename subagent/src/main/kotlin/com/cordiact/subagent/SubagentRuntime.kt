@@ -69,6 +69,11 @@ class SubagentRuntime(
         return depth >= 0 && depth < limits.maxDepth
     }
 
+    internal fun ownsActiveSession(context: ToolInvocationContext): Boolean =
+        context.sessionId?.let(sessions::getSession)?.let {
+            it.workspaceId == context.workspaceId && it.archivedAtMillis == null
+        } == true
+
     override fun listChildren(parentSessionId: String): List<ChildSessionInfo> =
         sessions.listChildSessions(parentSessionId).map { child ->
             ChildSessionInfo(

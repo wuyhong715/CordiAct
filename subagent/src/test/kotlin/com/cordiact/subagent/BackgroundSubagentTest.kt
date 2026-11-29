@@ -9,6 +9,7 @@ import com.cordiact.core.conversation.SessionManagerPlugin
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.AgentRunStore
 import com.cordiact.core.subagent.BackgroundLimits
+import com.cordiact.core.subagent.ChildRun
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.subagent.ChildSpec
 import com.cordiact.core.subagent.ChildToolPlanner
@@ -22,6 +23,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
@@ -84,6 +87,9 @@ private class BackgroundHarness(
         defaultWaitMillis = 200,
         runTimeoutMillis = 10_000,
     ),
+    executor: ExecutorService = Executors.newCachedThreadPool { task ->
+        Thread(task, "background-subagent-test").apply { isDaemon = true }
+    },
 ) {
     val store = BackgroundStore()
     val runStore = MemoryRunStore()
@@ -113,6 +119,7 @@ private class BackgroundHarness(
         runtime = runtime,
         runs = runStore,
         limits = limits,
+        executor = executor,
     ).apply { onEnable() }
 
     val root = sessions.createSession(WS, "root")
@@ -194,6 +201,73 @@ class BackgroundSubagentTest {
 
         val elapsed = System.currentTimeMillis() - started
         assertTrue(elapsed < 4_000, "wait took ${elapsed}ms; it should have returned when the child settled")
+    }
+
+    @Test
+    fun `later child can settle first and release the wait`() {
+        val h = BackgroundHarness()
+        val slowGate = CountDownLatch(1)
+        val fastGate = CountDownLatch(1)
+        val started = CountDownLatch(2)
+        h.outcome = { prompt ->
+            started.countDown()
+            (if (prompt == "slow") slowGate else fastGate).await(10, TimeUnit.SECONDS)
+            "answer" to ToolLoopStop.COMPLETED
+        }
+        val slow = h.spawn(prompt = "slow")
+        val fast = h.spawn(prompt = "fast")
+        val waiter = Executors.newSingleThreadExecutor()
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            val wait = waiter.submit<List<ChildRun>> {
+                h.background.waitFor(h.context(), listOf(slow.sessionId, fast.sessionId), 5_000)
+            }
+            fastGate.countDown()
+            val states = wait.get(3, TimeUnit.SECONDS).associateBy { it.sessionId }
+            assertEquals(ChildRunState.RUNNING, states.getValue(slow.sessionId).state)
+            assertEquals(ChildRunState.COMPLETED, states.getValue(fast.sessionId).state)
+        } finally {
+            slowGate.countDown()
+            fastGate.countDown()
+            waiter.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `wait rejects foreign and unknown ids with the same error`() {
+        val h = BackgroundHarness()
+        val run = h.spawn()
+        val other = h.context().copy(sessionId = h.sessions.createSession(WS, "other").id)
+        val foreign = assertFailsWith<IllegalArgumentException> {
+            h.background.waitFor(other, listOf(run.sessionId), 1_000)
+        }
+        val unknown = assertFailsWith<IllegalArgumentException> {
+            h.background.waitFor(other, listOf("unknown"), 1_000)
+        }
+        assertEquals(unknown.message, foreign.message)
+    }
+
+    @Test
+    fun `a closed in-flight child stays closed when its worker exits`() {
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val h = BackgroundHarness(executor = worker)
+            val started = CountDownLatch(1)
+            val gate = CountDownLatch(1)
+            h.outcome = {
+                started.countDown()
+                gate.await(10, TimeUnit.SECONDS)
+                "answer" to ToolLoopStop.COMPLETED
+            }
+            val child = h.spawn()
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            assertEquals(ChildRunState.CLOSED, h.background.close(h.context(), child.sessionId).state)
+            worker.submit {}.get(3, TimeUnit.SECONDS)
+            assertEquals(ChildRunState.CLOSED, h.runStore.runOf(child.sessionId)?.state)
+            assertTrue(h.background.pendingNotices(h.root.id).isEmpty())
+        } finally {
+            worker.shutdownNow()
+        }
     }
 
     @Test

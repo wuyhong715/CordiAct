@@ -235,13 +235,16 @@ private fun executeWait(
     val ids = (arguments.values["child_ids"] as? ToolValue.ArrayValue)
         ?.values
         ?.mapNotNull { (it as? ToolValue.StringValue)?.value }
-        ?.filter { it.isNotBlank() }
         .orEmpty()
     val timeout = (arguments.values["timeout_ms"] as? ToolValue.NumberValue)?.value
         ?.toLong()
         ?: limits.defaultWaitMillis
 
-    val runs = service.waitFor(context, ids, timeout)
+    val runs = try {
+        service.waitFor(context, ids, timeout)
+    } catch (failure: IllegalArgumentException) {
+        return error("invalid_wait_target", failure.message ?: "Invalid child")
+    }
     return ToolResult(
         values = linkedMapOf(
             "children" to ToolValue.ArrayValue(runs.map(::renderRunObject)),
