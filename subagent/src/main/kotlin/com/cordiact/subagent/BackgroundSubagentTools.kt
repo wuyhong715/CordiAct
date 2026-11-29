@@ -10,6 +10,7 @@ import com.cordiact.core.subagent.BACKGROUND_CAPABILITY
 import com.cordiact.core.subagent.BACKGROUND_PLUGIN_ID
 import com.cordiact.core.subagent.BackgroundLimits
 import com.cordiact.core.subagent.BackgroundSubagentService
+import com.cordiact.core.subagent.CHILD_MESSAGE_STATUS_TOOL_ID
 import com.cordiact.core.subagent.CLOSE_CHILD_TOOL_ID
 import com.cordiact.core.subagent.ChildRun
 import com.cordiact.core.subagent.ChildRunState
@@ -83,6 +84,9 @@ private fun backgroundToolDefinitions(
                 "messageId" to ToolValue.StringValue(sequence.toString()),
             ))
         }
+    }),
+    ToolDefinition(messageStatusDescriptor(), ToolExecutor { context, arguments ->
+        executeMessageStatus(service, context, arguments)
     }),
 )
 
@@ -197,6 +201,21 @@ private fun queueMessageDescriptor(limits: BackgroundLimits) = ToolDescriptor(
     concurrencySafe = true,
 )
 
+private fun messageStatusDescriptor() = ToolDescriptor(
+    id = CHILD_MESSAGE_STATUS_TOOL_ID,
+    name = "child_message_status",
+    description = "Check a queued child message receipt: queued, delivering, delivered, outcome_unknown, or cancelled. Older receipts expire.",
+    inputSchema = ToolInputSchema(parameters = listOf(
+        ToolParameter("child_id", ToolValueType.STRING, required = true, description = "Child ID from the queue receipt."),
+        ToolParameter("message_id", ToolValueType.STRING, required = true, description = "Message ID from the queue receipt.", maxLength = 19),
+    )),
+    ownerPluginId = BACKGROUND_PLUGIN_ID,
+    defaultEnabled = true,
+    requiredCapabilities = setOf(BACKGROUND_CAPABILITY),
+    timeoutMs = 15_000,
+    concurrencySafe = true,
+)
+
 private fun messageSchema(limits: BackgroundLimits, description: String) = ToolInputSchema(
     parameters = listOf(
         ToolParameter("child_id", ToolValueType.STRING, required = true, description = "Child ID from spawn_child."),
@@ -288,6 +307,25 @@ private fun executeMessage(
     } catch (failure: IllegalArgumentException) {
         error("unknown_child", failure.message ?: "Unknown child")
     }
+}
+
+private fun executeMessageStatus(
+    service: BackgroundSubagentService,
+    context: ToolInvocationContext,
+    arguments: ToolArguments,
+): ToolResult {
+    val childId = (arguments.values["child_id"] as? ToolValue.StringValue)?.value?.trim().orEmpty()
+    val messageId = (arguments.values["message_id"] as? ToolValue.StringValue)?.value.orEmpty()
+    val sequence = messageId.toLongOrNull()?.takeIf { it > 0 && it.toString() == messageId }
+    if (childId.isEmpty() || sequence == null) return error("invalid_arguments", "Provide the child ID and message ID from the queue receipt")
+    val status = service.messageStatus(context, childId, sequence)
+        ?: return error("message_unavailable", "No retained receipt for that child and message")
+    return ToolResult(values = mapOf(
+        "ok" to ToolValue.BooleanValue(true),
+        "childId" to ToolValue.StringValue(childId),
+        "messageId" to ToolValue.StringValue(messageId),
+        "status" to ToolValue.StringValue(status.name.lowercase()),
+    ))
 }
 
 private fun renderRun(run: ChildRun): Map<String, ToolValue> = linkedMapOf(

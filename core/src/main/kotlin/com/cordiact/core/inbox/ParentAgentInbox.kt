@@ -11,6 +11,9 @@ interface ParentAgentInbox {
         maxPending: Int,
     ): Long
 
+    /** Reads only delivery state for a retained receipt belonging to this sender and child. */
+    fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String, messageId: Long): ParentMessageStatus?
+
     fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim?
 
     /** The provider completed the round, or the outcome could not be confirmed. */
@@ -24,6 +27,14 @@ interface ParentAgentInbox {
 
     /** No provider receipt can arrive for a claim made by a previous process. */
     fun recoverInterruptedClaims()
+}
+
+enum class ParentMessageStatus {
+    QUEUED,
+    DELIVERING,
+    DELIVERED,
+    OUTCOME_UNKNOWN,
+    CANCELLED,
 }
 
 data class ParentMessageClaim(val id: String, val items: List<InboxItem>) {

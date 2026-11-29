@@ -8,6 +8,7 @@ import com.cordiact.core.inbox.InboxItem
 import com.cordiact.core.inbox.InboxItemKind
 import com.cordiact.core.inbox.ParentAgentInbox
 import com.cordiact.core.inbox.ParentMessageClaim
+import com.cordiact.core.inbox.ParentMessageStatus
 import com.cordiact.core.subagent.ChildRunState
 import java.util.UUID
 
@@ -41,6 +42,28 @@ internal class AndroidParentAgentInbox(
                 put("created_at", createdAtMillis)
                 put("state", QUEUED)
             })
+        }
+    }
+
+    override fun messageStatus(
+        workspaceId: String,
+        senderSessionId: String,
+        childSessionId: String,
+        messageId: Long,
+    ): ParentMessageStatus? = database().rawQuery(
+        "SELECT receipt.state $OWNED_CHILD " +
+            "JOIN $TABLE receipt ON receipt.recipient_session_id = child.session_id AND receipt.sender_session_id = parent.session_id " +
+            "WHERE receipt.seq = ? AND child.session_id = ? AND parent.session_id = ? AND child.workspace_id = ?",
+        arrayOf(messageId.toString(), childSessionId, senderSessionId, workspaceId),
+    ).use { cursor ->
+        if (!cursor.moveToFirst()) return@use null
+        when (cursor.getString(0)) {
+            QUEUED -> ParentMessageStatus.QUEUED
+            CLAIMED -> ParentMessageStatus.DELIVERING
+            DELIVERED -> ParentMessageStatus.DELIVERED
+            UNKNOWN -> ParentMessageStatus.OUTCOME_UNKNOWN
+            CANCELLED -> ParentMessageStatus.CANCELLED
+            else -> error("Unsupported child message state")
         }
     }
 
@@ -140,13 +163,13 @@ internal class AndroidParentAgentInbox(
         private const val MAX_RECENT_RECEIPTS = 64
         private const val MAX_HISTORY_BODIES = 8
         private val ITEM_COLUMNS = arrayOf("seq", "recipient_session_id", "sender_session_id", "body", "created_at")
-        private const val OWNER_QUERY = """SELECT parent.session_id
-            FROM conversation_sessions child JOIN conversation_sessions parent
+        private const val OWNED_CHILD = """FROM conversation_sessions child JOIN conversation_sessions parent
               ON parent.session_id = child.parent_session_id AND parent.workspace_id = child.workspace_id
               AND parent.session_archived_at IS NULL AND child.session_archived_at IS NULL
             JOIN workspaces workspace ON workspace.workspace_id = child.workspace_id AND workspace.archived_at IS NULL
             JOIN conversation_agent_runs run
               ON run.session_id = child.session_id AND run.parent_session_id = parent.session_id"""
+        private const val OWNER_QUERY = "SELECT parent.session_id $OWNED_CHILD"
 
         fun create(db: SQLiteDatabase) {
             db.execSQL("""CREATE TABLE IF NOT EXISTS $TABLE (

@@ -4,6 +4,7 @@ import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
 import com.cordiact.core.inbox.ParentAgentInbox
+import com.cordiact.core.inbox.ParentMessageStatus
 import com.cordiact.core.plugin.PackageAgentContributions
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.AgentRunStore
@@ -373,6 +374,13 @@ class BackgroundSubagentRuntime(
                 maxPending = limits.maxQueuedMessagesPerChild,
             )
         }
+    }
+
+    override fun messageStatus(parent: ToolInvocationContext, childId: String, messageId: Long): ParentMessageStatus? {
+        check(enabled) { "Background delegation is not enabled" }
+        val parentSessionId = parent.sessionId ?: return null
+        if (!runtime.ownsActiveSession(parent) || !runtime.ownsActiveChild(parent, childId)) return null
+        return parentMessages.messageStatus(parent.workspaceId, parentSessionId, childId, messageId)
     }
 
     private fun validateMessage(message: String): String = message.trim().also {

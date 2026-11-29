@@ -13,6 +13,7 @@ import com.cordiact.core.inbox.InboxItem
 import com.cordiact.core.inbox.InboxItemKind
 import com.cordiact.core.inbox.ParentAgentInbox
 import com.cordiact.core.inbox.ParentMessageClaim
+import com.cordiact.core.inbox.ParentMessageStatus
 import com.cordiact.core.plugin.PluginInstanceState
 import com.cordiact.core.plugin.PluginKernel
 import com.cordiact.core.plugin.PluginToolContributions
@@ -20,6 +21,7 @@ import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.AgentRunStore
 import com.cordiact.core.subagent.BackgroundLimits
 import com.cordiact.core.subagent.CLOSE_CHILD_TOOL_ID
+import com.cordiact.core.subagent.CHILD_MESSAGE_STATUS_TOOL_ID
 import com.cordiact.core.subagent.ChildRun
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.subagent.ChildSpec
@@ -130,6 +132,17 @@ private class MemoryRunStore : AgentRunStore, ParentAgentInbox {
         return ParentMessageClaim(items.first().seq.toString(), items)
     }
 
+    @Synchronized override fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String,
+        messageId: Long): ParentMessageStatus? {
+        fun InboxItem.matches() = sessionId == childSessionId && sourceId == senderSessionId && seq == messageId
+        return when {
+            pending.any { it.matches() } -> ParentMessageStatus.QUEUED
+            inFlight.values.any { it.item.matches() } -> ParentMessageStatus.DELIVERING
+            delivered.any { it.item.matches() } -> ParentMessageStatus.DELIVERED
+            else -> null
+        }
+    }
+
     @Synchronized override fun settle(claim: ParentMessageClaim, delivered: Boolean) {
         val receipts = claim.items.mapNotNull { inFlight.remove(it.seq.toString()) }
         if (delivered) this.delivered += receipts
@@ -228,7 +241,7 @@ class BackgroundSubagentTest {
         assertEquals(PluginInstanceState.ACTIVE, plugin.runtimeStatus()?.state)
         val first = registry.all().associateBy { it.descriptor.id }
         assertEquals(setOf(SPAWN_CHILD_TOOL_ID, WAIT_CHILDREN_TOOL_ID, CLOSE_CHILD_TOOL_ID,
-            SEND_CHILD_TOOL_ID, QUEUE_CHILD_MESSAGE_TOOL_ID), first.keys)
+            SEND_CHILD_TOOL_ID, QUEUE_CHILD_MESSAGE_TOOL_ID, CHILD_MESSAGE_STATUS_TOOL_ID), first.keys)
         val child = h.spawn()
         h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
 
@@ -562,6 +575,38 @@ class BackgroundSubagentTest {
         h.background.close(h.context(), child.sessionId)
         assertEquals(0, h.runStore.pendingMessages(child.sessionId))
         assertFailsWith<IllegalArgumentException> { h.background.queueMessage(h.context(), child.sessionId, "closed") }
+    }
+
+    @Test
+    fun `message status exposes only the parent own receipt through the registered tool`() {
+        val h = BackgroundHarness()
+        val child = h.spawn()
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+        val registry = InMemoryToolDefinitionRegistry()
+        BackgroundSubagentPlugin(PluginKernel(), PluginToolContributions(registry), h.background).onEnable()
+        val queue = assertNotNull(registry.get(QUEUE_CHILD_MESSAGE_TOOL_ID))
+        val status = assertNotNull(registry.get(CHILD_MESSAGE_STATUS_TOOL_ID))
+        val queued = queue.executor.invoke(h.context(), ToolArguments(mapOf(
+            "child_id" to ToolValue.StringValue(child.sessionId),
+            "message" to ToolValue.StringValue("private guidance"),
+        )))
+        val id = assertNotNull(queued.values["messageId"] as? ToolValue.StringValue)
+        fun lookup(context: ToolInvocationContext = h.context(), messageId: ToolValue = id) =
+            status.executor.invoke(context, ToolArguments(mapOf("child_id" to ToolValue.StringValue(child.sessionId), "message_id" to messageId)))
+
+        val receipt = lookup()
+        assertEquals(ToolValue.StringValue("queued"), receipt.values["status"])
+        assertEquals(setOf("ok", "status", "childId", "messageId"), receipt.values.keys)
+        assertTrue(receipt.metadata.isEmpty())
+        val foreign = h.context().copy(sessionId = h.sessions.createSession(WS, "other").id)
+        assertEquals(lookup(messageId = ToolValue.StringValue("999")).values, lookup(foreign).values)
+        assertEquals(ToolValue.StringValue("invalid_arguments"), lookup(messageId = ToolValue.StringValue("+1")).values["error"])
+
+        val input = h.sessions.messages(child.sessionId).single()
+        val claim = assertNotNull(h.runStore.claim(child.sessionId, input.id, 1))
+        assertEquals(ToolValue.StringValue("delivering"), lookup().values["status"])
+        h.runStore.settle(claim, delivered = true)
+        assertEquals(ToolValue.StringValue("delivered"), lookup().values["status"])
     }
 
     @Test

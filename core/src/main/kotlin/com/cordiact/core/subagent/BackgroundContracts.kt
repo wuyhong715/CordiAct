@@ -1,5 +1,6 @@
 package com.cordiact.core.subagent
 
+import com.cordiact.core.inbox.ParentMessageStatus
 import com.cordiact.core.plugin.PluginSpec
 import com.cordiact.core.plugin.PluginTarget
 import com.cordiact.core.tool.ToolInvocationContext
@@ -13,6 +14,7 @@ const val WAIT_CHILDREN_TOOL_ID = "core.subagent.wait"
 const val CLOSE_CHILD_TOOL_ID = "core.subagent.close"
 const val SEND_CHILD_TOOL_ID = "core.subagent.send"
 const val QUEUE_CHILD_MESSAGE_TOOL_ID = "core.subagent.message"
+const val CHILD_MESSAGE_STATUS_TOOL_ID = "core.subagent.message_status"
 
 fun backgroundSubagentPluginSpec() = PluginSpec(
     id = BACKGROUND_PLUGIN_ID,
@@ -164,6 +166,9 @@ interface BackgroundSubagentService {
 
     /** Queues a message for a child's next model round without starting a turn. Returns its inbox sequence. */
     fun queueMessage(parent: ToolInvocationContext, childId: String, message: String): Long
+
+    /** Status of a retained message addressed by [parent] to its own child. */
+    fun messageStatus(parent: ToolInvocationContext, childId: String, messageId: Long): ParentMessageStatus?
 
     /** Notices the parent has not been told yet, oldest first. */
     fun pendingNotices(parentSessionId: String): List<ChildNotice>

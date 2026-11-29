@@ -3,6 +3,7 @@ package com.cordiact.app.conversation
 import android.content.Context
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.SessionKind
+import com.cordiact.core.inbox.ParentMessageStatus
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
@@ -62,11 +63,15 @@ class AndroidParentAgentInboxTest {
     fun restartKeepsQueuedMessagesAndNeverReplaysAnUnconfirmedClaim() {
         val uncertainId = enqueue("possibly seen")
         val queuedId = enqueue("queued before restart")
+        assertEquals(ParentMessageStatus.QUEUED, status(uncertainId))
         val abandoned = checkNotNull(store.parentAgentInbox.claim("child", inputId, 1))
         assertEquals(uncertainId, abandoned.items.single().seq)
+        assertEquals(ParentMessageStatus.DELIVERING, status(uncertainId))
         reopen()
         store.parentAgentInbox.recoverInterruptedClaims()
         store.abortRunning()
+        assertEquals(ParentMessageStatus.OUTCOME_UNKNOWN, status(uncertainId))
+        assertEquals(ParentMessageStatus.QUEUED, status(queuedId))
         assertNull(store.parentAgentInbox.claim("child", inputId, 1))
         val followUpId = store.append("child", MessageRole.USER, "Follow up", 8L).id
         store.updateState("child", ChildRunState.RUNNING)
@@ -81,6 +86,8 @@ class AndroidParentAgentInboxTest {
         val receipt = store.parentAgentInbox.delivered("child").single()
         assertEquals(followUpId, receipt.turnMessageId)
         assertEquals("queued before restart", receipt.item.body)
+        assertEquals(ParentMessageStatus.OUTCOME_UNKNOWN, status(uncertainId))
+        assertEquals(ParentMessageStatus.DELIVERED, status(queuedId))
         assertEquals(listOf(inputId, followUpId), store.messages("child").map { it.id })
         assertNull(store.parentAgentInbox.claim("child", followUpId, 3))
     }
@@ -96,25 +103,45 @@ class AndroidParentAgentInboxTest {
             store.parentAgentInbox.enqueue("foreign-workspace", "parent", "child", "foreign", 5L, 1)
         }
         val id = enqueue("first", maxPending = 1)
+        assertNull(status(id, sender = "stranger"))
+        assertNull(status(id, child = "stranger"))
+        assertNull(status(id, workspaceId = "foreign-workspace"))
         assertNull(store.parentAgentInbox.claim("child", strangerMessage.id, 1))
         val claim = checkNotNull(store.parentAgentInbox.claim("child", inputId, 1))
         assertThrows(IllegalStateException::class.java) { enqueue("full", maxPending = 1) }
         store.parentAgentInbox.release(claim)
         val retried = checkNotNull(store.parentAgentInbox.claim("child", inputId, 1))
         assertEquals(id, retried.items.single().seq)
-        enqueue("still queued")
+        val untouched = enqueue("still queued")
 
         store.updateState("child", ChildRunState.CLOSED)
         store.parentAgentInbox.release(retried)
         assertThrows(IllegalArgumentException::class.java) { enqueue("closed") }
         assertNull(store.parentAgentInbox.claim("child", inputId, 3))
-        assertEquals(listOf("CANCELLED", "CANCELLED"), store.readableDatabase.rawQuery(
-            "SELECT state FROM conversation_parent_messages ORDER BY seq", null,
-        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } })
+        assertEquals(ParentMessageStatus.CANCELLED, status(id))
+        assertEquals(ParentMessageStatus.CANCELLED, status(untouched))
+    }
+
+    @Test
+    fun deliveredStatusOutlivesItsBodyAndExpiresWithTheReceipt() {
+        val first = enqueue("first")
+        repeat(65) { index ->
+            if (index > 0) enqueue("message $index")
+            val claim = checkNotNull(store.parentAgentInbox.claim("child", inputId, 1))
+            store.parentAgentInbox.settle(claim, delivered = true)
+            if (index == 9) {
+                assertEquals(ParentMessageStatus.DELIVERED, status(first))
+                assertNull(store.parentAgentInbox.delivered("child").find { it.item.seq == first })
+            }
+        }
+        assertNull(status(first))
     }
 
     private fun enqueue(message: String, maxPending: Int = 16): Long =
         store.parentAgentInbox.enqueue(DEFAULT_WORKSPACE_ID, "parent", "child", message, 5L, maxPending)
+
+    private fun status(id: Long, sender: String = "parent", child: String = "child", workspaceId: String = DEFAULT_WORKSPACE_ID) =
+        store.parentAgentInbox.messageStatus(workspaceId, sender, child, id)
 
     private fun reopen() {
         store.close()

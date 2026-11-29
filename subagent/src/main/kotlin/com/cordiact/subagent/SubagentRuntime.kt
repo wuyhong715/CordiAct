@@ -330,6 +330,7 @@ class SubagentRuntime(
             com.cordiact.core.subagent.SPAWN_CHILD_TOOL_ID, com.cordiact.core.subagent.WAIT_CHILDREN_TOOL_ID,
             com.cordiact.core.subagent.CLOSE_CHILD_TOOL_ID, com.cordiact.core.subagent.SEND_CHILD_TOOL_ID,
             com.cordiact.core.subagent.QUEUE_CHILD_MESSAGE_TOOL_ID,
+            com.cordiact.core.subagent.CHILD_MESSAGE_STATUS_TOOL_ID,
             com.cordiact.core.subagent.ORCHESTRATION_TOOL_ID)
     }
 }

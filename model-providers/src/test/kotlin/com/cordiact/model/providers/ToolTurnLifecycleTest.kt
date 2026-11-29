@@ -69,6 +69,8 @@ class ToolTurnLifecycleTest {
         val inbox = object : ParentAgentInbox {
             override fun enqueue(workspaceId: String, senderSessionId: String, childSessionId: String,
                 message: String, createdAtMillis: Long, maxPending: Int): Long = error("unexpected enqueue")
+            override fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String, messageId: Long) =
+                error("unexpected status query")
             override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim? {
                 assertEquals(sessions.stored.last().id, turnMessageId)
                 return null
@@ -102,6 +104,8 @@ class ToolTurnLifecycleTest {
             val inbox = object : ParentAgentInbox {
                 override fun enqueue(workspaceId: String, senderSessionId: String, childSessionId: String,
                     message: String, createdAtMillis: Long, maxPending: Int): Long = error("unexpected enqueue")
+                override fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String, messageId: Long) =
+                    error("unexpected status query")
                 override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim {
                     when (failure) {
                         "preset withdrawn" -> permitted = false
