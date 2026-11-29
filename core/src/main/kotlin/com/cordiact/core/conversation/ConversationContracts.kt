@@ -95,6 +95,13 @@ data class ModelToolCall(
     val geminiThoughtSignature: String? = null,
 )
 
+/** Native continuation scoped to the same provider and model within a tool turn. */
+data class ModelContinuation(
+    val model: ModelId,
+    val format: String,
+    val payload: String,
+)
+
 data class ModelMessage(
     val role: MessageRole,
     val content: String,
@@ -130,6 +137,7 @@ data class ModelMessage(
     @Transient val toolHistoryReceipt: ToolHistoryReceipt? = null,
     /** Suppress the preview of a sensitive result without altering its model transport. */
     @Transient val suppressToolHistorySummary: Boolean = false,
+    @Transient val continuation: ModelContinuation? = null,
 ) {
     init {
         require(role != MessageRole.TOOL || toolCallId != null) {
@@ -245,7 +253,6 @@ sealed interface ProviderGenerationOptions {
         val includeThoughts: Boolean? = null,
         val responseMimeType: String? = null,
         val responseSchemaJson: String? = null,
-        val cachedContent: String? = null,
     ) : ProviderGenerationOptions {
         init { require(thinkingBudgetTokens == null || thinkingBudgetTokens > 0) }
     }
@@ -323,7 +330,10 @@ sealed interface ModelEvent {
      * an event rather than on [Completed] keeps the streaming contract unchanged for callers
      * that only care about text.
      */
-    data class ToolCallsRequested(val calls: List<ModelToolCall>) : ModelEvent
+    data class ToolCallsRequested(
+        val calls: List<ModelToolCall>,
+        val continuation: ModelContinuation? = null,
+    ) : ModelEvent
     data class Completed(
         val inputTokens: Long? = null,
         val outputTokens: Long? = null,

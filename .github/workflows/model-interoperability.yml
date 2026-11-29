@@ -2,6 +2,7 @@ name: Model interoperability
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'core/**'
       - 'model-providers/**'
@@ -28,10 +29,13 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Run model provider protocol fixtures
-        run: ./gradlew -p verification/jvm :model-providers:test --tests 'com.cordiact.model.providers.ConfigurableModelBackendTest' --no-daemon
+        run: ./gradlew -p verification/jvm :model-providers:test --tests 'com.cordiact.model.providers.ConfigurableModelBackendTest' --tests 'com.cordiact.model.providers.ContextCompactionTurnTest' --no-daemon
 
   live-vendors:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_live
+    if: >
+      (github.event_name == 'workflow_dispatch' && inputs.run_live) ||
+      (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+       github.event.label.name == 'live-models' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

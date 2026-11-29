@@ -19,6 +19,7 @@ data class CompactionCandidate(
     val generatedAtMillis: Long,
     val activeRecordIds: Set<String> = emptySet(),
     val windowTokens: Int? = null,
+    val requestIdentity: String? = null,
 )
 
 /**

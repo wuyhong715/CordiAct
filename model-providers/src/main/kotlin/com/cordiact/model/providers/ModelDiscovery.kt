@@ -26,7 +26,7 @@ internal fun documentedParameters(
             host == "api.anthropic.com" && protocol == ModelProtocol.ANTHROPIC_MESSAGES &&
                 model in setOf("claude-sonnet-4-5", "claude-sonnet-4-5-20250929") ->
                 mapOf(ReasoningEffort.NONE to "off", ReasoningEffort.LOW to "1024",
-                    ReasoningEffort.MEDIUM to "4096", ReasoningEffort.HIGH to "8192")
+                    ReasoningEffort.MEDIUM to "4096", ReasoningEffort.HIGH to "6144")
             host == "generativelanguage.googleapis.com" && protocol == ModelProtocol.GEMINI_GENERATE_CONTENT &&
                 model == "gemini-2.5-flash" ->
                 mapOf(ReasoningEffort.NONE to "0", ReasoningEffort.LOW to "1024",

@@ -27,6 +27,42 @@ import org.junit.jupiter.api.Test
 
 class ConfigurableModelBackendTest {
     @Test
+    fun parsesVendorCacheUsageWithoutReclassifyingWritesAsHits() {
+        val fixtures = listOf(
+            Triple(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "chat/completions",
+                """{"choices":[],"usage":{"prompt_tokens":330,"completion_tokens":6,"prompt_cache_hit_tokens":256,"prompt_cache_miss_tokens":74}}"""),
+            Triple(ModelProtocol.OPENAI_RESPONSES, "responses",
+                """{"type":"response.completed","response":{"usage":{"input_tokens":330,"output_tokens":6,"input_tokens_details":{"cached_tokens":256}}}}"""),
+            Triple(ModelProtocol.ANTHROPIC_MESSAGES, "messages",
+                """{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":256,"cache_creation_input_tokens":64,"output_tokens":6}}}"""),
+            Triple(ModelProtocol.GEMINI_GENERATE_CONTENT, "models/{model}:streamGenerateContent",
+                """{"usageMetadata":{"promptTokenCount":330,"candidatesTokenCount":6,"cachedContentTokenCount":256},"candidates":[{"content":{"parts":[{"text":"test"}]},"finishReason":"STOP"}]}"""),
+        )
+        for ((protocol, path, json) in fixtures) {
+            val end = when (protocol) {
+                ModelProtocol.OPENAI_CHAT_COMPLETIONS -> "data: [DONE]\n\n"
+                ModelProtocol.ANTHROPIC_MESSAGES -> "data: {\"type\":\"message_stop\"}\n\n"
+                else -> ""
+            }
+            startServer("data: $json\n\n$end").use { server ->
+                val cfg = config(protocol, "usage", "${server.baseUrl}/$path", modelId = "model", allowInsecureLoopbackForTests = true)
+                ConfigurableModelBackend(cfg, ApiKeyProvider { "test" }).use { backend ->
+                    val result = java.util.concurrent.CompletableFuture<ModelEvent>()
+                    backend.generate(request("usage", "model")) { event ->
+                        if (event is ModelEvent.Completed || event is ModelEvent.Failed) result.complete(event)
+                    }
+                    val completion = result.get(5, TimeUnit.SECONDS) as ModelEvent.Completed
+                    assertEquals(330L, completion.inputTokens)
+                    assertEquals(6L, completion.outputTokens)
+                    assertEquals(256L, completion.cacheReadTokens)
+                    assertEquals(if (protocol == ModelProtocol.ANTHROPIC_MESSAGES) 64L else null, completion.cacheWriteTokens)
+                    assertEquals(if (protocol == ModelProtocol.OPENAI_CHAT_COMPLETIONS) 74L else null, completion.cacheMissTokens)
+                }
+            }
+        }
+    }
+
+    @Test
     fun mapsStablePromptCacheAndVendorOptionsForAllProtocols() {
         val cache = PromptCacheContext(key = "session-cache", prefixDigest = "prefix-1")
         val openAi = ConfigurableModelBackend(

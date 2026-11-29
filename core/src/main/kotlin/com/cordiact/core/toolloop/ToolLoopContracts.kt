@@ -91,6 +91,7 @@ data class ToolLoopRound(
     val text: String,
     val calls: List<ModelToolCall>,
     val events: List<ModelEvent>,
+    val continuation: com.cordiact.core.conversation.ModelContinuation? = null,
 )
 
 class ModelRoundFailure(val failure: com.cordiact.core.conversation.ModelEvent.Failed) : Exception(failure.message)
@@ -203,6 +204,10 @@ class ToolLoopPlugin(
         val evidence = mutableListOf<ToolEvidence>()
         val lifecycleIds = hashSetOf<String>()
 
+        val admittedResultChars = context.toolOutputContextTokens?.let {
+            // Reserve room for the framing, spill notice, and tool arguments for each result.
+            (it / limits.maxToolCalls - 256).coerceIn(1, limits.maxResultChars)
+        } ?: limits.maxResultChars
         while (rounds < limits.maxRounds) {
             rounds++
 
@@ -257,6 +262,7 @@ class ToolLoopPlugin(
                 role = com.cordiact.core.conversation.MessageRole.ASSISTANT,
                 content = round.text,
                 toolCalls = round.calls,
+                continuation = round.continuation,
             )
 
             for (call in round.calls) {
@@ -312,12 +318,12 @@ class ToolLoopPlugin(
                 )
                 result.metadataJson?.let { evidence += ToolEvidence(call.name, it) }
                 val targetSessionId = context.sessionId ?: "ephemeral"
-                val gatedResult = gate?.takeUnless { dispatched.suppressToolHistorySummary }
-                    ?.gate(targetSessionId, result, limits.maxResultChars)
-                    ?: if (result.content.length > limits.maxResultChars) {
+                val resultLimit = if (suppressSummary) limits.maxResultChars else admittedResultChars
+                val gatedResult = gate?.takeUnless { suppressSummary }?.gate(targetSessionId, result, resultLimit)
+                    ?: if (result.content.length > resultLimit) {
                         result.copy(
-                            content = result.content.substring(0, limits.maxResultChars) +
-                                "\n...[truncated ${result.content.length - limits.maxResultChars} chars]"
+                            content = result.content.take(resultLimit).trimEnd { it.isHighSurrogate() } +
+                                "\n...[truncated ${result.content.length - resultLimit} chars]"
                         )
                     } else result
                 messages += gatedResult

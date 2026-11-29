@@ -44,6 +44,7 @@ class DefaultContextCompactor(
         modelId: String? = null,
         additionalPromptTokens: Int = 0,
         outputReserve: Int? = null,
+        requestIdentity: String? = null,
     ): CompactionResult? {
         val compactionStore = store ?: return null
         if (!policy.enabled) return null
@@ -67,7 +68,7 @@ class DefaultContextCompactor(
 
         // Prefer a candidate prepared off the turn's critical path. It is only used when the range
         // it describes is still the range that needs compressing.
-        installCandidate(sessionId, windowTokens, rawMessages)?.let { return it }
+        if (!requireSummary) installCandidate(sessionId, windowTokens, rawMessages, requestIdentity)?.let { return it }
 
         return compactWith(sessionId, rawMessages, budget, reason, force)
     }
@@ -83,11 +84,18 @@ class DefaultContextCompactor(
         sessionId: String,
         windowTokens: Int,
         rawMessages: List<ConversationMessage>,
+        requestIdentity: String? = null,
+        additionalTokens: Int? = null,
     ): CompactionCandidate? {
         if (store == null || !policy.enabled) return null
 
         val budget = policy.createBudget(windowTokens)
         val active = store.listActive(sessionId)
+        if (additionalTokens != null) {
+            val projected = projector.project(sessionId, rawMessages, active)
+            val total = estimator.estimateMessages(projected).toLong() + additionalTokens
+            if (total < budget.compactAtTokens * 0.8) return null
+        }
         val plan = CompactionPlanner.plan(
             messages = rawMessages,
             estimator = estimator,
@@ -104,7 +112,8 @@ class DefaultContextCompactor(
         val revision = active.mapTo(hashSetOf()) { it.id }
         val existing = candidates.get(sessionId)
         if (existing != null && existing.startMessageId == plan.startMessageId && existing.endMessageId == plan.endMessageId &&
-            existing.activeRecordIds == revision && existing.windowTokens == windowTokens) return existing
+            existing.activeRecordIds == revision && existing.windowTokens == windowTokens &&
+            existing.requestIdentity == requestIdentity) return existing
         val result = SummaryCompactor.compact(plan, estimator, summarizer)
         if (result.tokensAfter >= result.tokensBefore) return null
         val candidate = CompactionCandidate(
@@ -118,6 +127,7 @@ class DefaultContextCompactor(
             generatedAtMillis = clockMillis(),
             activeRecordIds = revision,
             windowTokens = windowTokens,
+            requestIdentity = requestIdentity,
         )
         candidates.put(candidate)
         return candidate
@@ -128,11 +138,13 @@ class DefaultContextCompactor(
         sessionId: String,
         windowTokens: Int,
         rawMessages: List<ConversationMessage>,
+        requestIdentity: String? = null,
     ): CompactionResult? {
         val compactionStore = store ?: return null
         val candidate = candidates.get(sessionId) ?: return null
         val active = compactionStore.listActive(sessionId)
         if (candidate.activeRecordIds != active.mapTo(hashSetOf()) { it.id } || candidate.windowTokens != windowTokens ||
+            candidate.requestIdentity != requestIdentity ||
             active.any { it.startMessageId == candidate.startMessageId && it.endMessageId == candidate.endMessageId }) {
             candidates.remove(sessionId)
             return null
@@ -206,7 +218,13 @@ class DefaultContextCompactor(
 
         val plan = planned ?: forcedPlan(rawMessages) ?: return null
         val active = compactionStore.listActive(sessionId)
-        val result = SummaryCompactor.compact(plan, estimator, summarizer)
+        val result = SummaryCompactor.compact(plan, estimator, summarizer).let { summary ->
+            if (requireSummary || summary.tokensAfter + 20 < summary.tokensBefore) summary
+            else {
+                val marker = "较早的对话原文保留在会话记录中。"
+                summary.copy(summary = marker, tokensAfter = estimator.estimate(marker), fallbackLevel = 2)
+            }
+        }
         if (requireSummary) {
             check(result.fallbackLevel == 0 && result.tokensBefore > result.tokensAfter) { "摘要生成失败或未节省上下文，原上下文未改变" }
         }
