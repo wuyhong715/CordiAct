@@ -291,8 +291,8 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         workspaceId: String, model: ModelId, sessionId: String? = null, allowAuthoring: Boolean = false,
     ): List<ModelToolSpec> =
         try {
-            AndroidToolDispatcher.turnSpecs(
-                tools.resolveForTurn(ToolActivationContext(workspaceId, model.providerId, model.modelId, sessionId)),
+            AndroidToolDispatcher.catalogSpecs(
+                tools.resolveCatalog(ToolActivationContext(workspaceId, model.providerId, model.modelId, sessionId)),
             ).filter { spec ->
                 (allowAuthoring || spec.name != com.cordiact.core.plugin.AUTHORED_PLUGIN_TOOL_ID) &&
                     when (spec.name) {
@@ -327,7 +327,8 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             tools = request.tools,
             toolLoop = toolLoops,
             dispatcher = toolDispatcher,
-            toolContext = request.context.copy(projectSelection = project?.selection),
+            toolContext = request.context.copy(projectSelection = project?.selection,
+                modelProviderId = request.model.providerId, modelId = request.model.modelId),
             systemContext = listOfNotNull(request.systemContext, project?.modelContext()).joinToString("\n\n").takeIf(String::isNotBlank),
             sourceMetadataJson = org.json.JSONObject().apply {
                 request.preset?.let { preset ->
@@ -670,6 +671,15 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             sensitivePayloads = credentialRuntime.sensitivePayloads,
             beforeUserTurn = conversationCatalog.packageTurnPolicies::check,
             workspaceGeneration = workspaceDefaults::generationParameters,
+            toolDiscovery = { invocation, query, eligible ->
+                val activation = ToolActivationContext(invocation.workspaceId, invocation.modelProviderId,
+                    invocation.modelId, invocation.sessionId)
+                tools.searchCatalog(activation, query) { definition ->
+                    val id = definition.descriptor.id
+                    id in eligible && definition.registration != null &&
+                        invocation.toolRegistrations[id] === definition.registration
+                }.map { it.descriptor.id }
+            },
         )
         val kernel = conversationCatalog.pluginKernel
         val turnObserver = PluginInstanceId("core.turn-observer")

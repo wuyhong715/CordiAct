@@ -98,6 +98,8 @@ class ConversationTurnService(
     private val sensitivePayloads: com.cordiact.core.security.SensitivePayloadRegistry? = null,
     private val beforeUserTurn: ((workspaceId: String, hasText: Boolean, attachmentCount: Int) -> Unit)? = null,
     private val workspaceGeneration: (String) -> GenerationParameters? = { null },
+    /** Resolves authorized deferred tools after the model asks the synthetic search tool. */
+    private val toolDiscovery: ((ToolInvocationContext, String, Set<String>) -> List<String>)? = null,
 ) {
     /** Owns "should I compact, and how", so this service only decides *when* to ask. */
     private val activeCompactionModel = ThreadLocal<ModelId>()
@@ -389,20 +391,22 @@ class ConversationTurnService(
             onModelCallStarted?.invoke(controller)
             checkCurrent()
             val requestParameters = generationFor(session.workspaceId, model, parameters)
+            val catalog = ToolRoundCatalog(offeredTools, toolDiscovery, restrictToAdvertised = sessionPreset != null)
+            val firstTools = catalog.currentTools()
             val pending = notices?.pending(sessionId).orEmpty()
             checkUserTurn(session.workspaceId, text, parts)
             checkCurrent()
             appendUserMessage(sessionId, text, parts, userMetadataJson)
             onUserMessagePersisted?.invoke()
             val history = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent,
-                requestParameters, offeredTools, referenceContext, projectBound = toolContext.projectSelection != null)
+                requestParameters, firstTools, referenceContext, projectBound = toolContext.projectSelection != null)
             val initial = if (referenceContext == null) history else {
                 val beforeUser = history.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
                 history.toMutableList().apply { add(beforeUser, ModelMessage(MessageRole.USER, referenceContext)) }
             }
             var noticesAcknowledged = false
             val effectiveContext = bindToolRegistrations(toolContext, offeredTools).copy(
-                toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, offeredTools),
+                toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, firstTools),
                 appliedPatchReviewInput = null,
                 foregroundCurrent = toolContext.foregroundCurrent?.let { foreground ->
                     { !terminal.get() && foreground() }
@@ -412,22 +416,19 @@ class ConversationTurnService(
                     if (!terminal.get()) toolContext.onEvent?.invoke(event)
                 },
             )
-            val providerTools = offeredTools.sortedBy { it.name }.map { it.copy(registration = null) }
-            val allowedToolNames = offeredTools.mapTo(hashSetOf()) { it.name }
+            val fitsInput = toolRoundBudget(model, requestParameters)
             val guardedDispatcher = ToolDispatcher { context, call ->
                 checkCurrent()
-                if (sessionPreset != null && call.name !in allowedToolNames) {
-                    ModelMessage(MessageRole.TOOL, "Tool unavailable for this session preset", toolSuccess = false,
-                        toolCallId = call.id, toolName = call.name)
-                } else dispatcher.dispatch(context.copy(appliedPatchReviewInput = collectAppliedReview,
-                    appliedPatchReviewMaxBytes = reviewMaxBytes), call)
+                catalog.dispatch(context.copy(appliedPatchReviewInput = collectAppliedReview,
+                    appliedPatchReviewMaxBytes = reviewMaxBytes), call, dispatcher)
             }
             val outcome = toolLoop.run(effectiveContext, initial, guardedDispatcher, finalizeWithoutTools = { messages ->
                 checkCurrent()
                 sendRound(sessionId, model, messages, emptyList(), requestParameters, run, roundEvents)
             }) { messages ->
                 checkCurrent()
-                sendRound(sessionId, model, messages, providerTools, requestParameters, run, roundEvents).also {
+                val roundTools = catalog.beginRound(messages, fitsInput)
+                sendRound(sessionId, model, messages, roundTools, requestParameters, run, roundEvents).also {
                     if (!noticesAcknowledged) noticesAcknowledged = acknowledgeNotices(sessionId, pending)
                 }
             }
@@ -540,6 +541,8 @@ class ConversationTurnService(
         try {
             check(maySendRound?.invoke() != false) { "Child preset was withdrawn" }
             val requestParameters = generationFor(session.workspaceId, model, parameters)
+            val catalog = ToolRoundCatalog(tools, toolDiscovery)
+            val firstTools = catalog.currentTools()
             val input = sessions.appendMessage(sessionId, MessageRole.USER, text.trim(), sourceMetadataJson)
             // The user message was just persisted, so the history read below already contains it.
             // Appending it again would send every delegated / child turn a duplicated prompt.
@@ -547,29 +550,29 @@ class ConversationTurnService(
                 val guidance = requireNotNull(com.cordiact.core.inbox.ChildReportRenderer.render(entries.map { it.item }))
                 ModelMessage(MessageRole.USER, guidance)
             }
-            val initial = buildProjectedHistory(sessionId, model, systemContext, emptyList(), onEvent, requestParameters, tools,
+            val initial = buildProjectedHistory(sessionId, model, systemContext, emptyList(), onEvent, requestParameters, firstTools,
                 messagesAfter = priorGuidance, projectBound = toolContext.projectSelection != null)
 
-            val inputLimit = modelInputLimit(model, requestParameters)
-            val toolTokens = toolDefinitionTokens(tools)
+            val fitsInput = toolRoundBudget(model, requestParameters)
             val effectiveContext = bindToolRegistrations(
                 toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null, foregroundCurrent = null,
                     appliedPatchReviewInput = null,
                     delegatedInputMessageId = input.id,
-                    toolOutputContextTokens = (inputLimit - tokenEstimator.estimateForModel(initial, model.modelId) - toolTokens).coerceAtLeast(0),
+                    toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, firstTools),
                     fitsModelInput = { messages, includeTools ->
-                        tokenEstimator.estimateForModel(messages, model.modelId).toLong() +
-                            (if (includeTools) toolTokens else 0) <= inputLimit
+                        val planned = if (includeTools) catalog.toolsForBudget(messages, fitsInput) else emptyList()
+                        fitsInput(messages, planned)
                     }), tools,
             ).let {
                 if (it.onEvent == null) it.copy(onEvent = onEvent) else it
             }
-            val providerTools = tools.sortedBy { it.name }.map { it.copy(registration = null) }
+            val guardedDispatcher = ToolDispatcher { context, call -> catalog.dispatch(context, call, dispatcher) }
 
-            val outcome = toolLoop.run(effectiveContext, initial, dispatcher, finalizeWithoutTools = { messages ->
+            val outcome = toolLoop.run(effectiveContext, initial, guardedDispatcher, finalizeWithoutTools = { messages ->
                 sendRound(sessionId, model, messages, emptyList(), requestParameters, run, onEvent, maySendRound)
             }) { messages ->
-                sendRound(sessionId, model, messages, providerTools, requestParameters, run, onEvent, maySendRound)
+                val roundTools = catalog.beginRound(messages, fitsInput)
+                sendRound(sessionId, model, messages, roundTools, requestParameters, run, onEvent, maySendRound)
             }
             val finalText = when (outcome) {
                 is ToolLoopOutcome.Completed -> outcome.text
@@ -1122,6 +1125,16 @@ class ConversationTurnService(
         return budget.contextWindowTokens - budget.safetyMarginTokens - output
     }
 
+    private fun toolRoundBudget(
+        model: ModelId,
+        parameters: GenerationParameters?,
+    ): (List<ModelMessage>, List<ModelToolSpec>) -> Boolean {
+        val limit = modelInputLimit(model, parameters)
+        return { messages, tools ->
+            tokenEstimator.estimateForModel(messages, model.modelId).toLong() + toolDefinitionTokens(tools) <= limit
+        }
+    }
+
     private fun toolDefinitionTokens(tools: List<ModelToolSpec>): Int = tools.sumOf {
         tokenEstimator.estimate(it.parametersJson) + tokenEstimator.estimate(it.name) + tokenEstimator.estimate(it.description) + 16
     }
@@ -1214,7 +1227,7 @@ class ConversationTurnService(
         val prefix = buildString {
             fun field(value: String) { append(value.length).append(':').append(value) }
             messages.takeWhile { it.role == MessageRole.SYSTEM }.forEach { append('s'); field(it.content) }
-            tools.sortedBy { it.name }.forEach { tool ->
+            tools.forEach { tool ->
                 append('t')
                 field(tool.name)
                 field(tool.description)

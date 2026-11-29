@@ -62,3 +62,16 @@ maxToolCalls = 24
 maxResultChars = 4000
 foldToolResultsAfter = 6
 ```
+
+MCP 工具默认按需加载。工作区可通过 `.cordiact/agent.toml` 对其他工具启用同一行为。含延迟工具的回合会向模型提供 `tool_search`。它按名称、描述、参数和关键词匹配，符合上下文预算的工具定义在下一次模型请求中加入。搜索只查看该回合允许的工具，执行继续经过插件状态、工作区可见性和审批检查。加载状态限于本次会话回合。
+
+`deferByDefault` 将目录默认设为延迟加载，`directToolIds` 中的工具优先随首轮发送。`deferredToolIds` 和 `deferredOwnerPluginIds` 分别按工具和所属插件配置延迟加载。`searchResultLimit` 的范围为 1 到 64，默认 8。
+
+```toml
+[toolCatalog]
+deferByDefault = false
+directToolIds = ["core.mcp.example.lookup"]
+deferredToolIds = ["search.web"]
+deferredOwnerPluginIds = ["pkg.example"]
+searchResultLimit = 8
+```

@@ -10,6 +10,7 @@ import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileMutation
 import com.cordiact.core.file.WorkspaceFilePage
 import com.cordiact.core.file.WorkspaceFileService
+import com.cordiact.core.tool.ToolCatalogPolicy
 import com.cordiact.core.toolloop.ToolLoopLimits
 import kotlin.test.*
 
@@ -101,6 +102,34 @@ keep = true""")
         files.external("a", path, "[toolLoop]\nmaxRounds = 0")
         assertEquals(host, defaults.toolLoopLimits("a", host))
         assertEquals(setOf(WorkspaceDefaults.Document.AGENT), defaults.read("a").errors)
+    }
+
+    @Test fun `tool catalog policy is reloaded per workspace and invalid input is visible`() {
+        val doc = WorkspaceDefaults.Document.AGENT
+        val config = """
+            [toolCatalog]
+            deferByDefault = true
+            directToolIds = ["workspace.files.list"]
+            deferredToolIds = ["search.web"]
+            deferredOwnerPluginIds = ["pkg.fixture"]
+            searchResultLimit = 2
+        """.trimIndent()
+        val revision = files.external("a", doc.path, config)
+        val expected = ToolCatalogPolicy(
+            deferByDefault = true,
+            directToolIds = setOf("workspace.files.list"),
+            deferredToolIds = setOf("search.web"),
+            deferredOwnerPluginIds = setOf("pkg.fixture"),
+            searchResultLimit = 2,
+        )
+        assertEquals(expected, defaults.toolCatalogPolicy("a"))
+        assertEquals(ToolCatalogPolicy(), defaults.toolCatalogPolicy("b"))
+        defaults.setPreset("a", revision, "reviewer")
+        assertEquals(expected, defaults.toolCatalogPolicy("a"))
+
+        files.external("a", doc.path, config.replace("searchResultLimit = 2", "searchResultLimit = 65"))
+        assertEquals(ToolCatalogPolicy(), defaults.toolCatalogPolicy("a"))
+        assertEquals(setOf(doc), defaults.read("a").errors)
     }
 
     @Test fun `file overrides cannot change the provider used by a new conversation`() {

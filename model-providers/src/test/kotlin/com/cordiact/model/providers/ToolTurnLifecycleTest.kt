@@ -756,6 +756,88 @@ class ToolTurnLifecycleTest {
         assertTrue(requests.last().messages.all { it.toolHistoryReceipt == null })
     }
 
+    @Test fun `discovery appends fitting tools at a model boundary and rejects stale registrations`() {
+        val model = ModelId("p", "m")
+        for (delegated in listOf(false, true)) {
+            val registry = InMemoryToolDefinitionRegistry()
+            val manager = manager(registry)
+            var executions = 0
+            var replacementExecutions = 0
+            val direct = fixture(registry, "fixture.direct") { _, _ -> error("unexpected direct tool call") }
+            val deferred = fixture(registry, "fixture.deferred") { _, _ -> executions++; ToolResult() }
+                .copy(deferred = true)
+            val large = ModelToolSpec("fixture.large", "Large tool",
+                """{"type":"object","description":"${"large ".repeat(30_000)}"}""", deferred = true)
+            val requests = mutableListOf<ModelGenerationRequest>()
+            val adapter = object : ModelAdapterService {
+                override fun models() = listOf(ModelDescriptor(model, "fixture", contextWindowTokens = 16_384))
+                override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                    requests += request
+                    val calls = when (requests.size) {
+                        1 -> listOf(
+                            ModelToolCall("search", TOOL_SEARCH_TOOL_ID, """{"query":"fixture"}"""),
+                            ModelToolCall("premature", deferred.name, "{}"),
+                        )
+                        2 -> listOf(ModelToolCall("ready", deferred.name, "{}"))
+                        3 -> {
+                            registry.unregister(deferred.name)
+                            fixture(registry, deferred.name) { _, _ -> replacementExecutions++; ToolResult() }
+                            listOf(ModelToolCall("retired", deferred.name, "{}"))
+                        }
+                        else -> emptyList()
+                    }
+                    if (calls.isEmpty()) onEvent(ModelEvent.Delta("done"))
+                    else onEvent(ModelEvent.ToolCallsRequested(calls))
+                    onEvent(ModelEvent.Completed())
+                    return ModelCall {}
+                }
+            }
+            val service = ConversationTurnService(Sessions(), adapter, toolDiscovery = { context, query, eligible ->
+                assertEquals("fixture", query)
+                assertEquals(setOf(deferred.name, large.name), eligible)
+                assertSame(deferred.registration, context.toolRegistrations[deferred.name])
+                listOf(large.name, "fixture.outside", deferred.name)
+            })
+            val dispatcher = ToolDispatcher { context, call ->
+                try {
+                    manager.invoke(context, call.name, ToolArguments())
+                    toolResult(call).copy(toolSuccess = true)
+                } catch (_: ToolManagerException) {
+                    toolResult(call).copy(toolSuccess = false)
+                }
+            }
+            val context = ToolInvocationContext("ws", sessionId = "s")
+            val specs = listOf(large, deferred, direct)
+            if (delegated) {
+                assertIs<ToolLoopOutcome.Completed>(
+                    service.runTurnToCompletion("s", model, "discover", specs, loop(), dispatcher, context),
+                )
+            } else {
+                val events = mutableListOf<ModelEvent>()
+                service.submitWithTools("s", model, "discover", specs, loop(), dispatcher, context, onEvent = events::add)
+                assertIs<ModelEvent.Completed>(events.last())
+            }
+            assertEquals(4, requests.size)
+            assertEquals(listOf(direct.name, TOOL_SEARCH_TOOL_ID), requests[0].tools.map { it.name })
+            val loaded = listOf(direct.name, TOOL_SEARCH_TOOL_ID, deferred.name)
+            assertTrue(requests.drop(1).all { it.tools.map(ModelToolSpec::name) == loaded })
+            assertTrue(requests.flatMap { it.tools }.all { it.registration == null && !it.deferred })
+            val prefixDigests = requests.map { requireNotNull(it.promptCache).prefixDigest }
+            assertNotEquals(prefixDigests[0], prefixDigests[1])
+            assertEquals(1, prefixDigests.drop(1).toSet().size)
+            val results = requests.last().messages.filter { it.role == MessageRole.TOOL }.associateBy { it.toolCallId }
+            assertEquals(TOOL_SEARCH_TOOL_ID, results.getValue("search").toolName)
+            assertEquals(listOf(wireName(large.name), wireName(deferred.name)),
+                JsonParser.parseString(results.getValue("search").content).asJsonObject
+                    .getAsJsonArray("matches").map { it.asString })
+            assertEquals(false, results.getValue("premature").toolSuccess)
+            assertEquals(true, results.getValue("ready").toolSuccess)
+            assertEquals(false, results.getValue("retired").toolSuccess)
+            assertEquals(1, executions)
+            assertEquals(0, replacementExecutions)
+        }
+    }
+
     @Test fun `unbound stale relayed failed and sensitive results do not acquire provenance`() {
         val registry = InMemoryToolDefinitionRegistry()
         var staleExecutions = 0

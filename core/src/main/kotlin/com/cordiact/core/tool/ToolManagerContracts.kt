@@ -134,6 +134,59 @@ data class ToolDescriptor(
      * cannot reach an execution backend.
      */
     val execution: ToolExecutionMetadata? = null,
+    /** Controls whether the schema is sent on the first model request. */
+    val loading: ToolLoadingMode = ToolLoadingMode.DIRECT,
+    /** Additional terms exposed to the host-only tool catalog search. */
+    val searchKeywords: Set<String> = emptySet(),
+)
+
+/** Model-facing tool loading policy. DIRECT preserves the legacy full catalog behavior. */
+enum class ToolLoadingMode { DIRECT, DEFERRED }
+
+/** Reserved model-visible discovery tool. It is synthesized by the conversation host. */
+const val TOOL_SEARCH_TOOL_ID = "tool_search"
+const val MAX_TOOL_SEARCH_QUERY_CHARS = 256
+
+/**
+ * Selects which registered tools are initially advertised to a model.
+ *
+ * The policy is deliberately data-only so a workspace configuration file can construct it
+ * without depending on the registry or provider modules. Explicit [directToolIds] take
+ * precedence over every deferred rule, which makes a small always-available core possible
+ * when [deferByDefault] is enabled.
+ */
+data class ToolCatalogPolicy(
+    val deferByDefault: Boolean = false,
+    val deferredToolIds: Set<String> = emptySet(),
+    val deferredOwnerPluginIds: Set<String> = emptySet(),
+    val directToolIds: Set<String> = emptySet(),
+    val searchResultLimit: Int = 8,
+) {
+    init {
+        require(searchResultLimit in SEARCH_RESULT_RANGE) { "Invalid tool catalog search limit" }
+        require(sequenceOf(deferredToolIds, directToolIds, deferredOwnerPluginIds).flatten().all(ID::matches)) {
+            "Invalid tool catalog ID"
+        }
+    }
+
+    fun loadingFor(descriptor: ToolDescriptor): ToolLoadingMode = when {
+        descriptor.id in directToolIds -> ToolLoadingMode.DIRECT
+        descriptor.loading == ToolLoadingMode.DEFERRED || deferByDefault ||
+            descriptor.id in deferredToolIds || descriptor.ownerPluginId in deferredOwnerPluginIds ->
+            ToolLoadingMode.DEFERRED
+        else -> ToolLoadingMode.DIRECT
+    }
+
+    internal companion object {
+        val SEARCH_RESULT_RANGE = 1..64
+        private val ID = Regex("[a-z0-9][a-z0-9._-]{1,127}")
+    }
+}
+
+/** Host-only snapshot of the definitions available to this turn. */
+data class ToolCatalogSnapshot(
+    val direct: List<ToolDefinition>,
+    val deferred: List<ToolDefinition>,
 )
 
 data class ToolAvailability(
@@ -489,10 +542,11 @@ class InMemoryToolDefinitionRegistry : ToolDefinitionRegistry {
     private fun snapshotDescriptor(descriptor: ToolDescriptor) = descriptor.copy(
         inputSchema = descriptor.inputSchema.copy(parameters = descriptor.inputSchema.parameters.toList()),
         requiredCapabilities = descriptor.requiredCapabilities.toSet(),
+        searchKeywords = descriptor.searchKeywords.toSet(),
     )
 
     private fun validateDescriptor(descriptor: ToolDescriptor) {
-        require(TOOL_ID.matches(descriptor.id)) { "Invalid tool id" }
+        require(TOOL_ID.matches(descriptor.id) && descriptor.id != TOOL_SEARCH_TOOL_ID) { "Invalid tool id" }
         require(descriptor.name.isNotBlank() && descriptor.name.length <= MAX_NAME_LENGTH) { "Invalid tool name" }
         require(descriptor.description.length <= MAX_DESCRIPTION_LENGTH) { "Tool description is too long" }
         require(descriptor.ownerPluginId.matches(PLUGIN_ID)) { "Invalid tool owner plugin id" }
@@ -512,6 +566,9 @@ class InMemoryToolDefinitionRegistry : ToolDefinitionRegistry {
             }
         }
         require(descriptor.requiredCapabilities.none(String::isBlank)) { "Invalid tool capability id" }
+        require(descriptor.searchKeywords.size <= 32 && descriptor.searchKeywords.all { it.isNotBlank() && it.length <= 120 }) {
+            "Tool search keywords are invalid"
+        }
     }
 
     private fun validateParameter(parameter: ToolParameter) {
@@ -582,6 +639,17 @@ interface ToolManagerService {
 
     /** Host-only catalog; use these identities when dispatching calls from the advertised turn. */
     fun resolveForTurn(activation: ToolActivationContext): List<ToolDefinition>
+
+    /** Returns the direct and deferred definitions from one authorization snapshot. */
+    fun resolveCatalog(activation: ToolActivationContext): ToolCatalogSnapshot =
+        ToolCatalogSnapshot(resolveForTurn(activation), emptyList())
+
+    /** Searches the authorized catalog without exposing deferred schemas to the model. */
+    fun searchCatalog(
+        activation: ToolActivationContext,
+        query: String,
+        eligible: (ToolDefinition) -> Boolean = { true },
+    ): List<ToolDefinition> = emptyList()
     fun invoke(context: ToolInvocationContext, toolId: String, arguments: ToolArguments): ToolResult
 }
 
@@ -614,6 +682,8 @@ class ToolManagerPlugin(
     private val toolPreflight: ((String, ToolDescriptor, ToolArguments) -> (() -> Unit))? = null,
     /** Authoritative host lookup. Without it no session-scoped contribution is visible. */
     private val sessionWorkspace: (String) -> String? = { null },
+    /** Workspace-configurable direct/deferred policy. The default keeps every tool direct. */
+    private val catalogPolicy: (String) -> ToolCatalogPolicy = { ToolCatalogPolicy() },
 ) : ManagedPlugin, ToolManagerService {
     override val spec: PluginSpec = toolManagerPluginSpec()
     @Volatile private var enabled = false
@@ -693,6 +763,29 @@ class ToolManagerPlugin(
             availability(workspace, definition).dispatchable &&
                 registry.isVisible(definition, activation)
         }
+    }
+
+    override fun resolveCatalog(activation: ToolActivationContext): ToolCatalogSnapshot {
+        val policy = catalogPolicy(activation.workspaceId)
+        val (direct, deferred) = resolveForTurn(activation).partition {
+            policy.loadingFor(it.descriptor) == ToolLoadingMode.DIRECT
+        }
+        return ToolCatalogSnapshot(direct, deferred)
+    }
+
+    override fun searchCatalog(
+        activation: ToolActivationContext,
+        query: String,
+        eligible: (ToolDefinition) -> Boolean,
+    ): List<ToolDefinition> {
+        val policy = catalogPolicy(activation.workspaceId)
+        return rankToolSearch(
+            resolveForTurn(activation).asSequence().filter {
+                eligible(it) && policy.loadingFor(it.descriptor) == ToolLoadingMode.DEFERRED
+            },
+            query,
+            policy.searchResultLimit,
+        )
     }
 
     override fun invoke(context: ToolInvocationContext, toolId: String, arguments: ToolArguments): ToolResult =

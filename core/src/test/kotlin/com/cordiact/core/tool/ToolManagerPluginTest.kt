@@ -34,6 +34,60 @@ import kotlin.test.assertTrue
 
 class ToolManagerPluginTest {
     @Test
+    fun catalogSeparatesDeferredDefinitionsAndSearchesOnlyAuthorizedEntries() {
+        val registry = InMemoryToolDefinitionRegistry().apply {
+            register(ToolDefinition(
+                descriptor().copy(defaultEnabled = true),
+                ToolExecutor { _, _ -> ToolResult() },
+            ))
+            register(ToolDefinition(
+                descriptor().copy(
+                    id = "web.search",
+                    name = "Search the web",
+                    description = "Find current information on the internet",
+                    defaultEnabled = true,
+                    loading = ToolLoadingMode.DEFERRED,
+                    searchKeywords = setOf("internet", "research"),
+                ),
+                ToolExecutor { _, _ -> ToolResult() },
+            ))
+        }
+        val manager = ToolManagerPlugin(
+            registry,
+            FakePreferences(),
+            FakeWorkspaceManager(),
+            ToolPluginStateLookup { PluginState.ENABLED },
+            catalogPolicy = { ToolCatalogPolicy(searchResultLimit = 4) },
+        ).also { it.onEnable() }
+
+        val catalog = manager.resolveCatalog(ToolActivationContext(WORKSPACE_A))
+        assertEquals(listOf(TOOL_ID), catalog.direct.map { it.descriptor.id })
+        assertEquals(listOf("web.search"), catalog.deferred.map { it.descriptor.id })
+        assertEquals(listOf("web.search"), manager.searchCatalog(ToolActivationContext(WORKSPACE_A), "research")
+            .map { it.descriptor.id })
+        assertTrue(manager.searchCatalog(ToolActivationContext(WORKSPACE_A), "missing").isEmpty())
+    }
+
+    @Test
+    fun workspacePolicyCanDeferByDefaultWhileKeepingExplicitCoreToolsDirect() {
+        val registry = InMemoryToolDefinitionRegistry().apply {
+            register(ToolDefinition(descriptor().copy(defaultEnabled = true), ToolExecutor { _, _ -> ToolResult() }))
+            register(ToolDefinition(descriptor().copy(id = "web.search", defaultEnabled = true), ToolExecutor { _, _ -> ToolResult() }))
+        }
+        val manager = ToolManagerPlugin(
+            registry,
+            FakePreferences(),
+            FakeWorkspaceManager(),
+            ToolPluginStateLookup { PluginState.ENABLED },
+            catalogPolicy = { ToolCatalogPolicy(deferByDefault = true, directToolIds = setOf(TOOL_ID)) },
+        ).also { it.onEnable() }
+
+        val catalog = manager.resolveCatalog(ToolActivationContext(WORKSPACE_A))
+        assertEquals(listOf(TOOL_ID), catalog.direct.map { it.descriptor.id })
+        assertEquals(listOf("web.search"), catalog.deferred.map { it.descriptor.id })
+    }
+
+    @Test
     fun packageResultCardDigestComesFromTheExecutedToolRegistration() {
         val source = """{
             "schemaVersion":11,"id":"views-pack","version":"1.0.0","title":"Views","description":"Session views",

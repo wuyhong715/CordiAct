@@ -77,6 +77,11 @@ data class ModelToolSpec(
     val parametersJson: String,
     /** Local metadata only; deliberately absent from provider payloads and persisted messages. */
     @Transient val registration: com.cordiact.core.tool.ToolRegistration? = null,
+    /**
+     * Catalog-only loading hint. Providers must not serialize this marker. A deferred tool's
+     * schema becomes model-visible only after the conversation runtime activates it.
+     */
+    @Transient val deferred: Boolean = false,
 )
 
 /**

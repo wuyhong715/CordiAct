@@ -8,6 +8,7 @@ import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.toolloop.ToolLoopLimits
+import com.cordiact.core.tool.ToolCatalogPolicy
 import org.tomlj.Toml
 import org.tomlj.TomlTable
 import java.nio.ByteBuffer
@@ -61,6 +62,11 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
     fun toolLoopLimits(workspaceId: String, defaults: ToolLoopLimits): ToolLoopLimits =
         runCatching { toolLoop(readDocument(workspaceId, Document.AGENT).table, defaults) }.getOrDefault(defaults)
 
+    /** Resolves the model-facing direct/deferred tool policy from the workspace agent file. */
+    fun toolCatalogPolicy(workspaceId: String): ToolCatalogPolicy =
+        runCatching { toolCatalog(readDocument(workspaceId, Document.AGENT).table) }
+            .getOrDefault(ToolCatalogPolicy())
+
     fun setPreset(workspaceId: String, revision: String?, id: String?) =
         update(workspaceId, Document.AGENT, revision) { it.withValue("presetId", id) }
 
@@ -113,6 +119,7 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
 
     private fun preset(table: TomlTable): String? {
         toolLoop(table, ToolLoopLimits())
+        toolCatalog(table)
         return table.optionalText("presetId")
     }
 
@@ -124,6 +131,23 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
             maxResultChars = settings.boundedInt("maxResultChars", 1..MODEL_RESULT_CHAR_LIMIT)
                 ?.coerceAtMost(defaults.maxResultChars) ?: defaults.maxResultChars,
             foldToolResultsAfter = settings.boundedInt("foldToolResultsAfter", 0..64) ?: defaults.foldToolResultsAfter,
+        )
+    }
+
+    private fun toolCatalog(table: TomlTable): ToolCatalogPolicy {
+        val defaults = ToolCatalogPolicy()
+        val settings = table.getTable("toolCatalog") ?: return defaults
+        fun ids(key: String): Set<String> = settings.getArray(key)?.let { array ->
+            require(array.size() <= 512)
+            (0 until array.size()).mapTo(mutableSetOf()) { index -> array.getString(index) }
+        }.orEmpty()
+        return ToolCatalogPolicy(
+            deferByDefault = settings.getBoolean("deferByDefault") ?: defaults.deferByDefault,
+            deferredToolIds = ids("deferredToolIds"),
+            deferredOwnerPluginIds = ids("deferredOwnerPluginIds"),
+            directToolIds = ids("directToolIds"),
+            searchResultLimit = settings.boundedInt("searchResultLimit", ToolCatalogPolicy.SEARCH_RESULT_RANGE)
+                ?: defaults.searchResultLimit,
         )
     }
     private fun models(table: TomlTable): Models = Models(

@@ -446,6 +446,7 @@ class BundledConversationPlugins private constructor(
             executionPolicy = com.cordiact.core.tool.ToolExecutionAuthorizationPolicy(approvalGateway),
             autoReview = autoReview,
             toolPreflight = packageToolPolicies::preflight,
+            catalogPolicy = com.cordiact.core.settings.WorkspaceDefaults(fileManager)::toolCatalogPolicy,
             sessionWorkspace = { id -> conversationStore.get(id)?.takeIf { it.archivedAtMillis == null }?.workspaceId },
             accessPolicy = com.cordiact.core.security.EnvelopeToolAccessPolicy(
                 com.cordiact.app.security.BuiltInToolEffectClassifier(),

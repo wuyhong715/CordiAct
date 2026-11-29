@@ -877,7 +877,11 @@ class ConfigurableModelBackendTest {
 
     @Test
     fun parallelGeminiCallsRoundTripWithSignaturesIdsAndSchema() {
-        val spec = com.cordiact.core.conversation.ModelToolSpec("workspace.files.list", "List", """{"type":"object","additionalProperties":false}""")
+        // Loading metadata is host-only. Even a discovered/deferred declaration must not leak
+        // the catalog policy into any provider's wire schema.
+        val spec = com.cordiact.core.conversation.ModelToolSpec(
+            "workspace.files.list", "List", """{"type":"object","additionalProperties":false}""", deferred = true,
+        )
         val alias = wireName(spec.name)
         val response = """{"candidates":[{"content":{"parts":[{"thoughtSignature":"sig","functionCall":{"name":"$alias","id":"a"}},{"functionCall":{"name":"$alias","id":"b"}}]}}]}"""
         startServer(response, "application/json").use { server ->
@@ -894,6 +898,7 @@ class ConfigurableModelBackendTest {
                 val body = backend.requestBody(req.copy(messages = req.messages + ModelMessage(MessageRole.ASSISTANT, "", calls) + results))
                 val declaration = body.getAsJsonArray("tools")[0].asJsonObject.getAsJsonArray("functionDeclarations")[0].asJsonObject
                 assertFalse(declaration.getAsJsonObject("parametersJsonSchema")["additionalProperties"].asBoolean)
+                assertFalse(body.toString().contains("deferred"))
                 val turns = body.getAsJsonArray("contents")
                 val parts = turns[turns.size()-2].asJsonObject.getAsJsonArray("parts")
                 assertEquals("sig", parts[0].asJsonObject["thoughtSignature"].asString)

@@ -6,6 +6,7 @@ import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.conversation.ModelToolSpec
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDescriptor
+import com.cordiact.core.tool.ToolCatalogSnapshot
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolManagerException
 import com.cordiact.core.tool.ToolManagerService
@@ -172,8 +173,9 @@ class AndroidToolDispatcher(
          */
         fun specs(descriptors: List<ToolDescriptor>): List<ModelToolSpec> = descriptors.map(::spec)
 
-        fun turnSpecs(definitions: List<com.cordiact.core.tool.ToolDefinition>): List<ModelToolSpec> =
-            definitions.map { spec(it.descriptor).copy(registration = it.registration) }
+        fun catalogSpecs(catalog: ToolCatalogSnapshot): List<ModelToolSpec> =
+            catalog.direct.map { spec(it.descriptor).copy(registration = it.registration) } +
+                catalog.deferred.map { spec(it.descriptor).copy(registration = it.registration, deferred = true) }
 
         private fun spec(descriptor: ToolDescriptor): ModelToolSpec = ModelToolSpec(
             name = descriptor.id,
