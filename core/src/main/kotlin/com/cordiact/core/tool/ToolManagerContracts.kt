@@ -1,5 +1,6 @@
 package com.cordiact.core.tool
 
+import com.cordiact.core.conversation.ModelMessage
 import com.cordiact.core.conversation.ToolHistoryFormat
 import com.cordiact.core.conversation.ToolHistoryProvenance
 import com.cordiact.core.conversation.ToolHistorySource
@@ -202,6 +203,8 @@ data class ToolInvocationContext(
     @Transient val delegatedToolAdmission: ((String) -> Boolean)? = null,
     /** Persisted input ID used by the delegated loop to bind parent guidance receipts. */
     @Transient val delegatedInputMessageId: String? = null,
+    /** Host budget check for a delegated request including candidate parent guidance. */
+    @Transient val fitsModelInput: ((messages: List<ModelMessage>, includeTools: Boolean) -> Boolean)? = null,
     /** Remaining model input allocated to new tool output in this turn. */
     @Transient val toolOutputContextTokens: Int? = null,
 ) {

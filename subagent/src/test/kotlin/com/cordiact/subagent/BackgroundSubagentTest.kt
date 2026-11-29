@@ -124,8 +124,10 @@ private class MemoryRunStore : AgentRunStore, ParentAgentInbox {
         }
     }
 
-    @Synchronized override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim? {
-        val items = pending.filter { it.sessionId == childSessionId }.take(limit)
+    @Synchronized override fun claim(childSessionId: String, turnMessageId: String, limit: Int,
+        admits: (List<InboxItem>) -> Boolean): ParentMessageClaim? {
+        val candidates = pending.filter { it.sessionId == childSessionId }.take(limit)
+        val items = candidates.take(candidates.indices.takeWhile { admits(candidates.subList(0, it + 1)) }.size)
         if (items.isEmpty()) return null
         pending.removeAll(items.toSet())
         items.forEach { inFlight[it.seq.toString()] = DeliveredParentMessage(turnMessageId, it) }

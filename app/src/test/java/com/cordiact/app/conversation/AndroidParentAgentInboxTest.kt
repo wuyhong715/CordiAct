@@ -137,6 +137,27 @@ class AndroidParentAgentInboxTest {
         assertNull(status(first))
     }
 
+    @Test
+    fun claimLeavesDeferredGuidanceQueuedInFifoOrder() {
+        val first = enqueue("first")
+        val second = enqueue("second body is too costly")
+        val third = enqueue("third")
+        val inbox = store.parentAgentInbox
+        assertNull(inbox.claim("child", inputId, 3) { false })
+        assertEquals(ParentMessageStatus.QUEUED, status(first))
+
+        val admitted = checkNotNull(inbox.claim("child", inputId, 3) { items -> items.sumOf { it.body.orEmpty().length } <= 10 })
+        assertEquals(listOf(first), admitted.items.map { it.seq })
+        assertEquals(ParentMessageStatus.QUEUED, status(second))
+        assertEquals(ParentMessageStatus.QUEUED, status(third))
+        inbox.settle(admitted, delivered = true)
+
+        assertNull(inbox.claim("child", inputId, 3) { items -> items.sumOf { it.body.orEmpty().length } <= 10 })
+        val later = checkNotNull(inbox.claim("child", inputId, 3))
+        assertEquals(listOf(second, third), later.items.map { it.seq })
+        assertEquals("second body is too costly", later.items.first().body)
+    }
+
     private fun enqueue(message: String, maxPending: Int = 16): Long =
         store.parentAgentInbox.enqueue(DEFAULT_WORKSPACE_ID, "parent", "child", message, 5L, maxPending)
 

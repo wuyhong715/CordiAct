@@ -65,7 +65,7 @@ class DeepSeekBackendTest {
             assertEquals("Hi", sessions.messages(session.id).first().content)
             assertEquals("Hello world", sessions.messages(session.id).last().content)
             assertEquals(listOf("Hello", " world"), events.filterIsInstance<ModelEvent.Delta>().map { it.text })
-            assertEquals(ModelEvent.Completed(4, 2), events.last())
+            assertEquals(ModelEvent.Completed(4, 2, savedReplyId = sessions.messages(session.id).last().id), events.last())
             assertEquals("deepseek-flash", adapter.models().single().id.modelId)
         } finally {
             backend.close()

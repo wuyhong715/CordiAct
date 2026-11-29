@@ -33,6 +33,7 @@ import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.conversation.ModelToolSpec
 import com.cordiact.core.conversation.PersistedReplyFailure
 import com.cordiact.core.conversation.PromptCacheContext
+import com.cordiact.core.conversation.PromptCacheMode
 import com.cordiact.core.conversation.ToolHistoryProvenance
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
@@ -487,10 +488,16 @@ class ConversationTurnService(
             val initial = buildProjectedHistory(sessionId, model, systemContext, emptyList(), onEvent, requestParameters, tools,
                 messagesAfter = priorGuidance)
 
+            val inputLimit = modelInputLimit(model, requestParameters)
+            val toolTokens = toolDefinitionTokens(tools)
             val effectiveContext = bindToolRegistrations(
                 toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null,
                     delegatedInputMessageId = input.id,
-                    toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, tools)), tools,
+                    toolOutputContextTokens = (inputLimit - tokenEstimator.estimateForModel(initial, model.modelId) - toolTokens).coerceAtLeast(0),
+                    fitsModelInput = { messages, includeTools ->
+                        tokenEstimator.estimateForModel(messages, model.modelId).toLong() +
+                            (if (includeTools) toolTokens else 0) <= inputLimit
+                    }), tools,
             ).let {
                 if (it.onEvent == null) it.copy(onEvent = onEvent) else it
             }
@@ -834,7 +841,8 @@ class ConversationTurnService(
                         outputBudgetTokens = contextPolicy.createBudget(windowFor(model)).maxOutputTokens,
                         parameters = requestParameters,
                         workspaceId = session.workspaceId,
-                        promptCache = promptCacheContext(sessionId, historyToSend, emptyList()),
+                        promptCache = if (codeReview == null) promptCacheContext(sessionId, historyToSend, emptyList())
+                            else PromptCacheContext(mode = PromptCacheMode.DISABLED),
                     ),
                 ) { event ->
                     synchronized(callbackLock) {
@@ -971,14 +979,18 @@ class ConversationTurnService(
         parameters: GenerationParameters?,
         initial: List<ModelMessage>,
         tools: List<ModelToolSpec>,
-    ): Int {
+    ): Int = (modelInputLimit(model, parameters) - tokenEstimator.estimateForModel(initial, model.modelId) -
+        toolDefinitionTokens(tools)).coerceAtLeast(0)
+
+    private fun modelInputLimit(model: ModelId, parameters: GenerationParameters?): Int {
         val budget = contextPolicy.createBudget(windowFor(model))
         val output = parameters?.maxOutputTokens ?: models.models().firstOrNull { it.id == model }?.defaultOutputTokens
             ?: budget.maxOutputTokens
-        val definitions = tools.sumOf { tokenEstimator.estimate(it.parametersJson) +
-            tokenEstimator.estimate(it.name) + tokenEstimator.estimate(it.description) + 16 }
-        return (budget.contextWindowTokens - budget.safetyMarginTokens - output -
-            tokenEstimator.estimateForModel(initial, model.modelId) - definitions).coerceAtLeast(0)
+        return budget.contextWindowTokens - budget.safetyMarginTokens - output
+    }
+
+    private fun toolDefinitionTokens(tools: List<ModelToolSpec>): Int = tools.sumOf {
+        tokenEstimator.estimate(it.parametersJson) + tokenEstimator.estimate(it.name) + tokenEstimator.estimate(it.description) + 16
     }
 
     private fun windowFor(model: ModelId): Int {

@@ -5,6 +5,7 @@ import com.cordiact.core.action.DefaultApprovalGateway
 import com.cordiact.core.attachment.AttachmentId
 import com.cordiact.core.attachment.Interpretation
 import com.cordiact.core.attachment.MessagePart
+import com.cordiact.core.context.ContextPolicy
 import com.cordiact.core.conversation.*
 import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.file.WorkspaceFileContent
@@ -71,7 +72,8 @@ class ToolTurnLifecycleTest {
                 message: String, createdAtMillis: Long, maxPending: Int): Long = error("unexpected enqueue")
             override fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String, messageId: Long) =
                 error("unexpected status query")
-            override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim? {
+            override fun claim(childSessionId: String, turnMessageId: String, limit: Int,
+                admits: (List<InboxItem>) -> Boolean): ParentMessageClaim? {
                 assertEquals(sessions.stored.last().id, turnMessageId)
                 return null
             }
@@ -94,27 +96,32 @@ class ToolTurnLifecycleTest {
         assertEquals(listOf("first task", "first result", "follow up", "follow-up result"), sessions.stored.map { it.content })
     }
 
-    @Test fun `parent guidance is released only before adapter dispatch`() {
-        for (failure in listOf("preset withdrawn", "turn cancelled", "worker interrupted", "adapter failure")) {
+    @Test fun `parent guidance is admitted against the window and released only before adapter dispatch`() {
+        for (failure in listOf("preset withdrawn", "turn cancelled", "worker interrupted", "adapter failure", "guidance too large")) {
             val sessions = Sessions()
             var permitted = true
             var dispatches = 0
             val receipts = mutableListOf<String>()
+            val body = if (failure == "guidance too large") "指".repeat(8_000) else "check accuracy"
             lateinit var service: ConversationTurnService
             val inbox = object : ParentAgentInbox {
                 override fun enqueue(workspaceId: String, senderSessionId: String, childSessionId: String,
                     message: String, createdAtMillis: Long, maxPending: Int): Long = error("unexpected enqueue")
                 override fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String, messageId: Long) =
                     error("unexpected status query")
-                override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim {
+                override fun claim(childSessionId: String, turnMessageId: String, limit: Int,
+                    admits: (List<InboxItem>) -> Boolean): ParentMessageClaim? {
+                    val items = listOf(InboxItem(1L, InboxItemKind.PARENT_MESSAGE, childSessionId, "parent", "Guidance", body))
+                    if (!admits(items)) {
+                        receipts += "deferred"
+                        return null
+                    }
                     when (failure) {
                         "preset withdrawn" -> permitted = false
                         "turn cancelled" -> assertTrue(service.cancelTurn(childSessionId))
                         "worker interrupted" -> Thread.currentThread().interrupt()
                     }
-                    return ParentMessageClaim("claim", listOf(
-                        InboxItem(1L, InboxItemKind.PARENT_MESSAGE, childSessionId, "parent", "Guidance", "check accuracy"),
-                    ))
+                    return ParentMessageClaim("claim", items)
                 }
                 override fun settle(claim: ParentMessageClaim, delivered: Boolean) {
                     receipts += if (delivered) "delivered" else "unknown"
@@ -124,27 +131,39 @@ class ToolTurnLifecycleTest {
                 override fun recoverInterruptedClaims() = error("unexpected recovery")
             }
             val adapter = object : ModelAdapterService {
-                override fun models() = emptyList<ModelDescriptor>()
+                override fun models() = listOf(ModelDescriptor(ModelId("p", "m"), "fixture"))
                 override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
                     dispatches++
+                    if (failure == "guidance too large") {
+                        assertFalse(request.messages.any { "<parent_message" in it.content })
+                        onEvent(ModelEvent.Delta("base request still fits"))
+                        onEvent(ModelEvent.Completed())
+                        return ModelCall {}
+                    }
                     assertTrue(request.messages.any { "check accuracy" in it.content })
                     throw ModelRoundNotDispatched("The adapter cannot prove the host did not call it")
                 }
             }
-            service = ConversationTurnService(sessions, adapter, parentMessages = inbox)
+            service = ConversationTurnService(sessions, adapter, parentMessages = inbox,
+                contextPolicy = ContextPolicy(contextWindowOverride = 1_024))
             val loop = ToolLoopPlugin(parentMessages = inbox).apply { onEnable() }
             try {
-                assertIs<ToolLoopOutcome.Stopped>(service.runTurnToCompletion(
+                val outcome = service.runTurnToCompletion(
                     "s", ModelId("p", "m"), "task", emptyList(), loop,
                     ToolDispatcher { _, _ -> error("unexpected tool") }, ToolInvocationContext("ws", sessionId = "s"),
                     maySendRound = { permitted },
-                ))
+                )
+                if (failure == "guidance too large") assertIs<ToolLoopOutcome.Completed>(outcome)
+                else assertIs<ToolLoopOutcome.Stopped>(outcome)
             } finally {
                 if (failure == "worker interrupted") Thread.interrupted()
             }
             if (failure == "adapter failure") {
                 assertEquals(1, dispatches, failure)
                 assertEquals(listOf("unknown"), receipts, failure)
+            } else if (failure == "guidance too large") {
+                assertEquals(1, dispatches, failure)
+                assertEquals(listOf("deferred"), receipts, failure)
             } else {
                 assertEquals(0, dispatches, failure)
                 assertEquals(listOf("released"), receipts, failure)
@@ -179,6 +198,7 @@ class ToolTurnLifecycleTest {
         service.submitCodeReview("s", model, "/review change.patch", source.read("ws", "change.patch"), parameters) { events += it }
         val request = requests.single()
         assertEquals(parameters, request.parameters)
+        assertEquals(PromptCacheMode.DISABLED, request.promptCache?.mode)
         assertTrue(request.tools.isEmpty())
         assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), request.messages.map { it.role })
         assertTrue(request.messages.none { "previous private message" in it.content })

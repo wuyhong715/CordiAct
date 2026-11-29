@@ -14,7 +14,13 @@ interface ParentAgentInbox {
     /** Reads only delivery state for a retained receipt belonging to this sender and child. */
     fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String, messageId: Long): ParentMessageStatus?
 
-    fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim?
+    /** Claims only the longest admitted FIFO prefix. [admits] must be a pure check on a candidate prefix. */
+    fun claim(
+        childSessionId: String,
+        turnMessageId: String,
+        limit: Int,
+        admits: (List<InboxItem>) -> Boolean = { true },
+    ): ParentMessageClaim?
 
     /** The provider completed the round, or the outcome could not be confirmed. */
     fun settle(claim: ParentMessageClaim, delivered: Boolean)

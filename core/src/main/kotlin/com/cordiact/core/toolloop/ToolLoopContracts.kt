@@ -221,35 +221,42 @@ class ToolLoopPlugin(
             (it / effectiveCallLimit.coerceAtLeast(1) - 128).coerceIn(1, turnLimits.maxResultChars)
         } ?: turnLimits.maxResultChars
 
-        fun runRound(request: (List<ModelMessage>) -> ToolLoopRound): ToolLoopRound {
+        fun runRound(request: (List<ModelMessage>) -> ToolLoopRound, includeTools: Boolean): ToolLoopRound {
             val childId = context.sessionId
             val inputId = context.delegatedInputMessageId
-            val guidance = if (childId != null && inputId != null) parentMessages?.claim(childId, inputId, maxReportsPerRound) else null
             var delivered = emptyList<com.cordiact.core.inbox.InboxItem>()
+            var guidance: com.cordiact.core.inbox.ParentMessageClaim? = null
+            fun render(items: List<com.cordiact.core.inbox.InboxItem>): ModelMessage? =
+                com.cordiact.core.inbox.ChildReportRenderer.render(items)?.let {
+                    ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
+                }
             val prepared = try {
                 delivered = childId?.let { inbox?.drain(it, maxReportsPerRound) }.orEmpty()
-                listOf(delivered, guidance?.items.orEmpty()).forEach { items ->
-                    com.cordiact.core.inbox.ChildReportRenderer.render(items)?.let {
-                        messages += ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
+                render(delivered)?.let(messages::add)
+                if (childId != null && inputId != null) {
+                    val fitsModelInput = context.fitsModelInput
+                    guidance = parentMessages?.claim(childId, inputId, maxReportsPerRound) { items ->
+                        fitsModelInput == null || fitsModelInput(messages + requireNotNull(render(items)), includeTools)
                     }
+                    guidance?.let { render(it.items)?.let(messages::add) }
                 }
                 messages.toList()
             } catch (failure: Exception) {
                 if (delivered.isNotEmpty()) inbox?.requeue(delivered)
-                if (guidance != null) parentMessages?.release(guidance)
+                guidance?.let { parentMessages?.release(it) }
                 throw failure
             }
             val response = try {
                 request(prepared)
             } catch (failure: Exception) {
                 if (delivered.isNotEmpty()) inbox?.requeue(delivered)
-                if (guidance != null) {
-                    if (failure is ModelRoundNotDispatched) parentMessages?.release(guidance)
-                    else parentMessages?.settle(guidance, delivered = false)
+                guidance?.let {
+                    if (failure is ModelRoundNotDispatched) parentMessages?.release(it)
+                    else parentMessages?.settle(it, delivered = false)
                 }
                 throw failure
             }
-            if (guidance != null) parentMessages?.settle(guidance, delivered = true)
+            guidance?.let { parentMessages?.settle(it, delivered = true) }
             if (delivered.isNotEmpty()) {
                 runCatching { onReportsDelivered?.invoke(delivered) }
             }
@@ -270,7 +277,7 @@ class ToolLoopPlugin(
             }
 
             val round = try {
-                runRound(send)
+                runRound(send, includeTools = true)
             } catch (e: Exception) {
                 // A transport or provider failure ends the turn; retrying inside the loop would
                 // duplicate whatever the model already streamed.
@@ -366,7 +373,7 @@ class ToolLoopPlugin(
             if (finalizeWithoutTools != null) {
                 rounds++
                 val finalRound = try {
-                    runRound(finalizeWithoutTools)
+                    runRound(finalizeWithoutTools, includeTools = false)
                 } catch (cancelled: java.util.concurrent.CancellationException) {
                     throw cancelled
                 } catch (interrupted: InterruptedException) {

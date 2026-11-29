@@ -67,7 +67,12 @@ internal class AndroidParentAgentInbox(
         }
     }
 
-    override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim? {
+    override fun claim(
+        childSessionId: String,
+        turnMessageId: String,
+        limit: Int,
+        admits: (List<InboxItem>) -> Boolean,
+    ): ParentMessageClaim? {
         require(limit > 0)
         return transaction { db ->
             val sender = db.rawQuery(
@@ -77,10 +82,13 @@ internal class AndroidParentAgentInbox(
             ).use { if (it.moveToFirst()) it.getString(0) else null } ?: return@transaction null
             check(!db.rawQuery("SELECT 1 FROM $TABLE WHERE recipient_session_id = ? AND state = ? LIMIT 1",
                 arrayOf(childSessionId, CLAIMED)).use { it.moveToFirst() }) { "A model round already claimed this child's messages" }
-            val items = db.query(TABLE, ITEM_COLUMNS,
+            val candidates = db.query(TABLE, ITEM_COLUMNS,
                 "recipient_session_id = ? AND sender_session_id = ? AND state = ?",
                 arrayOf(childSessionId, sender, QUEUED), null, null, "seq ASC", limit.toString(),
             ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toItem()) } }
+            var count = 0
+            while (count < candidates.size && admits(candidates.subList(0, count + 1))) count++
+            val items = candidates.take(count)
             if (items.isEmpty()) return@transaction null
 
             val id = UUID.randomUUID().toString()
