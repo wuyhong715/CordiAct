@@ -57,7 +57,7 @@ internal class AndroidProjectDirectorySource(
             while (cursor.moveToNext()) {
                 checkInterrupted()
                 val id = cursor.requiredText(idColumn)
-                val name = cursor.requiredText(nameColumn)
+                val name = cursor.requiredText(nameColumn, allowWhitespace = true)
                 val mimeType = cursor.requiredText(typeColumn)
                 if (cursor.getType(flagsColumn) != Cursor.FIELD_TYPE_INTEGER) {
                     throw IOException("文件提供方返回了无效的目录条目")
@@ -78,9 +78,10 @@ internal class AndroidProjectDirectorySource(
         return resolver.openInputStream(file) ?: throw IOException("无法打开所选目录中的文件")
     }
 
-    private fun Cursor.requiredText(column: Int): String {
+    private fun Cursor.requiredText(column: Int, allowWhitespace: Boolean = false): String {
         val value = if (getType(column) == Cursor.FIELD_TYPE_STRING) getString(column) else null
-        return value?.takeUnless { it.isBlank() } ?: throw IOException("文件提供方返回了无效的目录条目")
+        return value?.takeUnless { it.isEmpty() || !allowWhitespace && it.isBlank() }
+            ?: throw IOException("文件提供方返回了无效的目录条目")
     }
 
     private fun checkInterrupted() {

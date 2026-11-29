@@ -41,12 +41,17 @@ class ImportedProjectReviewTest {
             override val rootName = "fixture"
 
             override fun forEachChild(directoryId: String, visit: (ProjectDirectoryEntry) -> Unit) {
-                check(directoryId == rootId)
-                visit(ProjectDirectoryEntry("file", "Version.kt", directory = false))
-                visit(ProjectDirectoryEntry("hidden", ".git", directory = true))
+                when (directoryId) {
+                    rootId -> {
+                        visit(ProjectDirectoryEntry("src", "src", directory = true))
+                        visit(ProjectDirectoryEntry("hidden", ".git", directory = true))
+                    }
+                    "src" -> visit(ProjectDirectoryEntry("file", "Version.kt", directory = false))
+                    else -> error("Unexpected source subtree")
+                }
             }
 
-            override fun openFile(id: String) = original.byteInputStream().also { check(id == "file") }
+            override fun openFile(id: String) = original.inputStream().also { check(id == "file") }
         }
 
         try {
@@ -61,14 +66,14 @@ class ImportedProjectReviewTest {
                     val directory = File(catalog.workspaceManager.resolveRoot(workspace.id), imported.relativeRoot)
                     assertTrue(File(directory, ".git").isDirectory)
                     assertTrue(File(directory, ".cordiact-import-baseline").isFile)
-                    assertEquals(listOf("Version.kt"), catalog.fileManager.list(workspace.id, imported.relativeRoot).entries.map { it.name })
+                    assertEquals(listOf("src"), catalog.fileManager.list(workspace.id, imported.relativeRoot).entries.map { it.name })
                     for (hidden in listOf(".git/HEAD", ".cordiact-import-baseline")) {
                         val denied = assertThrows(WorkspaceFileException::class.java) {
                             catalog.fileManager.read(workspace.id, "${imported.relativeRoot}/$hidden")
                         }
                         assertEquals(WorkspaceFileException.Code.HIDDEN_PATH_NOT_ALLOWED, denied.code)
                     }
-                    val path = "${imported.relativeRoot}/Version.kt"
+                    val path = "${imported.relativeRoot}/src/Version.kt"
                     val initial = catalog.fileManager.read(workspace.id, path)
                     assertArrayEquals(original, initial.bytes)
                     catalog.fileManager.write(workspace.id, path, "val version = 2\n".encodeToByteArray(), initial.revision)
@@ -106,6 +111,7 @@ class ImportedProjectReviewTest {
                     assertEquals(workspaceId, review.workspaceId)
                     assertEquals(registered.id, review.projectId)
                     val patch = org.json.JSONObject(review.messages().last().content).getString("patch")
+                    assertTrue(patch.contains("b/src/Version.kt"))
                     assertTrue(patch.contains("-val version = 1"))
                     assertTrue(patch.contains("+val version = 2"))
                     assertFalse(patch.contains(".cordiact-import-baseline"))

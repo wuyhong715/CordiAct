@@ -104,11 +104,7 @@ data class PullRequestReviewEvidence internal constructor(
     val headCommit: String,
     override val fileCount: Int,
     override val patchSha256: String,
-) : CodeReviewSnapshot {
-    companion object {
-        fun restore(metadataJson: String): PullRequestReviewEvidence? = CodeReviewSnapshot.restore(metadataJson) as? PullRequestReviewEvidence
-    }
-}
+) : CodeReviewSnapshot
 
 data class ImportedProjectReviewEvidence internal constructor(
     val path: String,

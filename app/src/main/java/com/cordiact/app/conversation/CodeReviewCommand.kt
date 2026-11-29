@@ -55,9 +55,13 @@ internal fun codeReviewCommand(
             require(envelope.submittedText == envelope.originalText) { "代码审查需要直接指定目标" }
             if (flag == "--changes") {
                 require(input == "--changes") { "请直接使用 /review --changes 审查当前项目改动" }
-                val call = sessionProjects.withCurrentScope(workspaceId, envelope.context.sessionId) { project ->
-                    val bound = checkNotNull(project) { "请先在「会话项目」中绑定已导入的项目。" }
-                    val review = reviewProjectChanges(bound, limit)
+                val sessionId = envelope.context.sessionId
+                val selection = checkNotNull(sessionProjects.currentSelection(workspaceId, sessionId)) {
+                    "请先在「会话项目」中绑定已导入的项目。"
+                }
+                val bound = sessionProjects.withSelectedScope(workspaceId, sessionId, selection) { checkNotNull(it) }
+                val review = reviewProjectChanges(bound, limit)
+                val call = sessionProjects.withSelectedScope(workspaceId, sessionId, selection) {
                     submitter.submit(envelope.copy(codeReview = review), model, null, onEvent)
                 }
                 return@InteractionCommandExecutor CommandExecutionResult(completed = false, modelCall = call)

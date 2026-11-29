@@ -132,7 +132,7 @@ class SessionProjectBindings(
 
     @Synchronized
     fun captureTurn(workspaceId: String, sessionId: String): SessionProjectTurn? {
-        val selection = store.selection(projectOwner(workspaceId, sessionId).id) ?: return null
+        val selection = currentSelection(workspaceId, sessionId) ?: return null
         return captureTurn(workspaceId, sessionId, selection)
     }
 
@@ -149,13 +149,20 @@ class SessionProjectBindings(
 
     /** Isolated operations use the selected project without importing its instructions. */
     @Synchronized
-    fun <T> withCurrentScope(workspaceId: String, sessionId: String, block: (WorkspaceProjectBinding?) -> T): T {
-        val selection = store.selection(projectOwner(workspaceId, sessionId).id)
-        return withExpected(workspaceId, sessionId, selection) { project ->
+    fun <T> withCurrentScope(workspaceId: String, sessionId: String, block: (WorkspaceProjectBinding?) -> T): T =
+        withSelectedScope(workspaceId, sessionId, currentSelection(workspaceId, sessionId), block)
+
+    @Synchronized
+    fun currentSelection(workspaceId: String, sessionId: String): SessionProjectSelection? =
+        store.selection(projectOwner(workspaceId, sessionId).id)
+
+    fun <T> withSelectedScope(
+        workspaceId: String, sessionId: String, selection: SessionProjectSelection?, block: (WorkspaceProjectBinding?) -> T,
+    ): T =
+        withExpected(workspaceId, sessionId, selection) { project ->
             if (selection != null) requireCurrentDirectory(requireNotNull(project), selection.cwd)
             block(project)
         }
-    }
 
     @Synchronized
     fun <T> withExpected(

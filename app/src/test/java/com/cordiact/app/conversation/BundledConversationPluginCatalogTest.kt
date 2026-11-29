@@ -49,6 +49,7 @@ import com.cordiact.core.conversation.ModelAdapterService
 import com.cordiact.core.conversation.ModelDescriptor
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.development.DevelopmentException
+import com.cordiact.core.development.CodeReviewSnapshot
 import com.cordiact.core.development.PullRequestReviewEvidence
 import com.cordiact.core.development.PullRequestReviewSource
 import com.cordiact.core.development.ProjectInstructionRevision
@@ -446,7 +447,7 @@ class BundledConversationPluginCatalogTest {
         for (turn in stored.filter { it.content.startsWith('/') }) {
             val raw = requireNotNull(turn.metadataJson)
             val receipt = JSONObject(raw).getJSONObject("code_review")
-            val restored = requireNotNull(PullRequestReviewEvidence.restore(raw))
+            val restored = requireNotNull(CodeReviewSnapshot.restore(raw) as? PullRequestReviewEvidence)
             assertFalse(receipt.has("patch"))
             assertFalse(receipt.has("project_id"))
             assertEquals(repository, restored.repository)

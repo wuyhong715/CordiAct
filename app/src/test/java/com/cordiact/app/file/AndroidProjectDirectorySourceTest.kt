@@ -35,13 +35,13 @@ class AndroidProjectDirectorySourceTest {
         val listUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, ROOT)
         val fileUri = DocumentsContract.buildDocumentUriUsingTree(tree, fileId)
         val listing = MatrixCursor(PROJECTION).apply {
-            addRow(arrayOf(fileId, "src.kt", "text/plain", 0))
-            addRow(arrayOf("folder-id", "tests", Document.MIME_TYPE_DIR, 0))
+            addRow(arrayOf<Any>(fileId, "src.kt", "text/plain", 0))
+            addRow(arrayOf<Any>("folder-id", "tests", Document.MIME_TYPE_DIR, 0))
         }
         provider { uri ->
             when (uri) {
                 rootUri -> MatrixCursor(PROJECTION).apply {
-                    addRow(arrayOf(ROOT, "Sample project", Document.MIME_TYPE_DIR, 0))
+                    addRow(arrayOf<Any>(ROOT, "Sample project", Document.MIME_TYPE_DIR, 0))
                 }
                 listUri -> listing
                 else -> error("Unexpected query $uri")
@@ -70,9 +70,9 @@ class AndroidProjectDirectorySourceTest {
         val invalid = listOf(
             partial,
             MatrixCursor(PROJECTION).apply {
-                addRow(arrayOf("id", "virtual", "text/plain", Document.FLAG_VIRTUAL_DOCUMENT))
+                addRow(arrayOf<Any>("id", "virtual", "text/plain", Document.FLAG_VIRTUAL_DOCUMENT))
             },
-            MatrixCursor(PROJECTION).apply { addRow(arrayOf("id", null, "text/plain", 0)) },
+            MatrixCursor(PROJECTION).apply { addRow(arrayOf<Any?>("id", null, "text/plain", 0)) },
         )
         for (cursor in invalid) {
             provider { cursor }
@@ -90,7 +90,7 @@ class AndroidProjectDirectorySourceTest {
         val document = DocumentsContract.buildDocumentUriUsingTree(tree, ROOT)
         assertThrows(IllegalArgumentException::class.java) { AndroidProjectDirectorySource(resolver, document) }
 
-        val listing = MatrixCursor(PROJECTION).apply { addRow(arrayOf("id", "test", "text/plain", 0)) }
+        val listing = MatrixCursor(PROJECTION).apply { addRow(arrayOf<Any>("id", "test", "text/plain", 0)) }
         provider { listing }
         val source = AndroidProjectDirectorySource(resolver, tree)
         try {

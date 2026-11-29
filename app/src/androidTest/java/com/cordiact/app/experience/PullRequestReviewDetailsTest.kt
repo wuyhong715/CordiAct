@@ -13,7 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.cordiact.app.experience.model.StoredMessage
 import com.cordiact.app.experience.model.restoreTranscript
 import com.cordiact.core.development.CodeReviewSource
-import com.cordiact.core.development.PullRequestReviewEvidence
+import com.cordiact.core.development.CodeReviewSnapshot
 import com.cordiact.core.development.codeReviewPullRequestInput
 import java.security.MessageDigest
 import org.junit.Rule
@@ -40,7 +40,7 @@ class PullRequestReviewDetailsTest {
         val digest = MessageDigest.getInstance("SHA-256").digest(patch).toHexString()
         val metadata = codeReviewPullRequestInput("workspace", repository, number, base, head, patch,
             CodeReviewSource.DEFAULT_PATCH_BYTES, expectedFileCount = 1, expectedAdditions = 1, expectedDeletions = 1).metadata()
-        val receipt = requireNotNull(PullRequestReviewEvidence.restore(metadata))
+        val receipt = requireNotNull(CodeReviewSnapshot.restore(metadata))
         val turn = restoreTranscript(listOf(
             StoredMessage("request", "USER", "/review --pr $repository#$number", 1, reviewSnapshot = receipt),
             StoredMessage("reply", "ASSISTANT", "No actionable findings.", 2),
