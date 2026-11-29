@@ -97,4 +97,4 @@ node host-development/cli.mjs --config /path/to/host.json observe-grant example 
 
 通过受信渠道将授权 JSON 传给 Android 用户。在目标会话进入「会话项目 → 宿主任务」，粘贴命令的完整输出并连接。连接绑定宿主证书、项目、任务和基线。刷新会重新读取宿主回执，适用于断线重连。可在界面主动读取授权范围内的差异，或者发送 `/review --host` 将文本差异交给当轮选定的模型审查。审查快照记录项目、任务、基准提交与差异 SHA-256。任务审批和验证继续在宿主 CLI 完成。
 
-用 `observe-revoke GRANT_ID` 撤销授权。Android 的「解除绑定」移除当前会话保存的凭据。更换证书后重新签发授权。客户端和宿主均使用 TLS 1.3，拒绝无效证书或与授权不符的响应。
+用 `observe-revoke GRANT_ID` 撤销授权。Android 的「解除绑定」移除当前会话保存的凭据。更换证书后重新签发授权。客户端和宿主均使用 TLS 1.3，拒绝无效证书或与授权不符的响应。此功能需要 Android 10 或更高版本。

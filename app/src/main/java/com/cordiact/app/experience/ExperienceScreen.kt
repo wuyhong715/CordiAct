@@ -276,6 +276,7 @@ private fun ExperienceContent(
     sessionProjectOwner?.takeIf { it.sessionId == tabSession && it.workspaceId == tabWorkspace && !state.archived }?.let { owner ->
         key(owner) {
             val projects = settingsApp.conversationCatalog.sessionProjects
+            val tasks = settingsApp.hostTasks
             var showHostTask by remember { mutableStateOf(false) }
             val editable = !ownerPending && !state.running && state.currentApprovals.isEmpty()
             LaunchedEffect(ownerPending) {
@@ -292,8 +293,7 @@ private fun ExperienceContent(
                 check(latest.sessionId == owner.sessionId && latest.workspace?.id == owner.workspaceId &&
                     !latest.loading && !latest.archived && !latest.running && latest.currentApprovals.isEmpty())
             }
-            if (showHostTask && !ownerPending) {
-                val tasks = settingsApp.hostTasks
+            if (showHostTask && !ownerPending && tasks != null) {
                 HostTaskDialog(
                     read = {
                         requireTaskOwner()
@@ -336,7 +336,7 @@ private fun ExperienceContent(
                 readPatchResults = settingsApp.conversationCatalog.projectPatches?.let { patches ->
                     { patches.recent(owner.workspaceId, owner.sessionId) }
                 },
-                openHostTask = if (ownerPending) null else ({ showHostTask = true }),
+                openHostTask = if (ownerPending || tasks == null) null else ({ showHostTask = true }),
             )
         }
     }

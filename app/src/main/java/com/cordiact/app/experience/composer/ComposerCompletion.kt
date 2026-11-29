@@ -49,7 +49,7 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
                                         "审查已导入项目的改动"),
                                     InputCompletionCandidate("${candidate.label} --pr", "${candidate.insertText}--pr ",
                                         "公开 GitHub PR 地址或 OWNER/REPO#N"),
-                                ) + if (runCatching { app.hostTasks.get(workspaceId, sessionId)?.allowDiff == true }.getOrDefault(false)) {
+                                ) + if (runCatching { app.hostTasks?.get(workspaceId, sessionId)?.allowDiff == true }.getOrDefault(false)) {
                                     sequenceOf(InputCompletionCandidate("${candidate.label} --host", "${candidate.insertText}--host",
                                         "审查已连接宿主任务的差异"))
                                 } else emptySequence()

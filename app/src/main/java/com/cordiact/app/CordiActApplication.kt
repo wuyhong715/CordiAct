@@ -1,6 +1,7 @@
 package com.cordiact.app
 
 import android.app.Application
+import android.os.Build
 import android.util.Log
 import android.os.Process
 import com.cordiact.app.automation.AutomationRuntime
@@ -181,8 +182,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     val modelProviders: ModelProviderRegistryService get() = conversationCatalog.modelProviderRegistryPlugin
     val sessions: SessionManagerService get() = sessionManagerPlugin
     internal val hostTasks by lazy {
-        com.cordiact.app.conversation.AndroidHostTaskObservations(this,
-            session = { sessions.getSession(it) }, workspaceActive = { workspaceManager.findSessionWorkspace(it) != null })
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) null else
+            com.cordiact.app.conversation.AndroidHostTaskObservations(this,
+                session = { sessions.getSession(it) }, workspaceActive = { workspaceManager.findSessionWorkspace(it) != null })
     }
     val tools: ToolManagerService get() = conversationCatalog.toolManagerService
 
@@ -617,15 +619,17 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             mayWriteProject = credentialRuntime::permitsWorkspaceWrite,
             extraPlugins = listOf(credentialRuntime.credentialPlugin, credentialRuntime.auditPlugin),
             autoReview = credentialRuntime::reviewTool,
-            reviewHostTask = { workspaceId, sessionId, limit, submit ->
-                val binding = checkNotNull(hostTasks.get(workspaceId, sessionId)) { "请先为此会话连接宿主任务。" }
-                val input = com.cordiact.core.development.codeReviewHostTaskInput(workspaceId, hostTasks.diff(binding), limit)
-                hostTasks.withCurrent(binding) { submit(input) }
+            reviewHostTask = hostTasks?.let { tasks ->
+                { workspaceId, sessionId, limit, submit ->
+                    val binding = checkNotNull(tasks.get(workspaceId, sessionId)) { "请先为此会话连接宿主任务。" }
+                    val input = com.cordiact.core.development.codeReviewHostTaskInput(workspaceId, tasks.diff(binding), limit)
+                    tasks.withCurrent(binding) { submit(input) }
+                }
             },
             invalidateSessionResources = { session ->
                 authoredPluginForeground.invalidateSession(session.workspaceId, session.id)
                 authoredPlugins.invalidateSession(session.workspaceId, session.id)
-                hostTasks.disconnect(session.workspaceId, session.id)
+                hostTasks?.disconnect(session.workspaceId, session.id)
             },
         )
         val toolPreferences = com.cordiact.core.settings.WorkspaceToolPreferences(conversationCatalog.fileManager)

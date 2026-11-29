@@ -56,7 +56,7 @@ internal fun codeReviewCommand(
             require(envelope.submittedText == envelope.originalText) { "代码审查需要直接指定目标" }
             if (flag == "--host") {
                 require(input == "--host") { "请直接使用 /review --host 审查宿主任务差异" }
-                val review = checkNotNull(reviewHostTask) { "当前客户端无法访问宿主任务。" }
+                val review = checkNotNull(reviewHostTask) { "此客户端无法访问宿主任务。Android 客户端需要 Android 10 或更高版本。" }
                 val call = review(workspaceId, envelope.context.sessionId, limit) {
                     submitter.submit(envelope.copy(codeReview = it), model, null, onEvent)
                 }
