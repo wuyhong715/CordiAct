@@ -18,6 +18,7 @@ data class SecuritySettingsSnapshot(
     val reviewer: ModelId?, val reviewerInvalid: Boolean, val revision: Long,
     val root: Boolean, val advanced: Boolean, val privilegeRevision: Long,
     val pendingMigrationAudit: Int = 0,
+    val reviewerFallback: ReviewerFallbackPolicy = ReviewerFallbackPolicy.STOP,
 )
 
 /** Trusted UI management boundary: references and booleans only, never credential material. */
@@ -46,15 +47,20 @@ class SecuritySettingsFacade(private val app: CordiActApplication) {
         SecuritySettingsSnapshot(workspaces, id, profiles.configuredPreset(id), profile.preset,
             profiles.reviewerReference(id), profiles.reviewerNeedsReselection(id) ||
                 (profiles.configuredPreset(id) == PermissionPreset.AUTO_APPROVAL && profile.reviewer == null),
-            profile.profileRevision, privilege.root, privilege.advanced, privilege.revision, profiles.pendingMigrationAuditCount())
+            profile.profileRevision, privilege.root, privilege.advanced, privilege.revision, profiles.pendingMigrationAuditCount(),
+            profiles.reviewerFallback(id))
     }
 
-    suspend fun setPermission(workspaceId: String, expected: Long, preset: PermissionPreset, reviewer: ModelId?) = withContext(Dispatchers.IO) {
+    suspend fun setPermission(
+        workspaceId: String, expected: Long, preset: PermissionPreset, reviewer: ModelId?,
+        reviewerFallback: ReviewerFallbackPolicy? = null,
+    ) = withContext(Dispatchers.IO) {
         synchronized(WRITE_LOCK) {
             require(app.workspaceManager.get(workspaceId) != null) { "WORKSPACE_UNAVAILABLE" }
             val resolved = if (preset == PermissionPreset.AUTO_APPROVAL) {
                 requireNotNull(reviewer) { "REVIEWER_REQUIRED" }
                 requireNotNull(profiles.resolveReviewer(reviewer.providerId, reviewer.modelId)) { "REVIEWER_UNAVAILABLE" }
+                    .copy(fallbackPolicy = reviewerFallback ?: profiles.reviewerFallback(workspaceId))
             } else null
             var audited = false
             val revision = writer(workspaceId) { audited = it }.write("security.permission", expected, object : SettingsMutation {

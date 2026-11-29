@@ -129,6 +129,8 @@ data class ReviewSnapshot(
     val reviewerTimeoutMillis: Long = 30_000L,
     val recentRelevantDecisionsAndToolFacts: List<String> = emptyList(),
     val deterministicPolicyFindings: List<String> = emptyList(),
+    val reviewerMaxInputTokens: Int = 4_000,
+    val reviewerMaxOutputTokens: Int = 512,
 )
 
 enum class ReviewerRisk {
@@ -208,9 +210,14 @@ class SecurityApprovalCoordinator(
             reviewerCredentialRevision = reviewer.credentialRevision,
             reviewerTimeoutMillis = reviewer.timeoutMillis,
             deterministicPolicyFindings = listOf("credential_operation_requires_approval"),
+            reviewerMaxInputTokens = reviewer.maxInputTokens,
+            reviewerMaxOutputTokens = reviewer.maxOutputTokens,
         )
         val output = try {
             client.review(snapshot)
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return SecurityApprovalResult(SecurityApprovalDecision.DENY, "REVIEW_INTERRUPTED")
         } catch (_: Throwable) {
             return if (reviewer.fallbackPolicy == ReviewerFallbackPolicy.ASK_USER) {
                 SecurityApprovalResult(SecurityApprovalDecision.NEEDS_HUMAN, "REVIEW_UNAVAILABLE")
@@ -221,6 +228,9 @@ class SecurityApprovalCoordinator(
         val validationError = validateReviewerOutput(output, approvalId, intent.digest())
         if (validationError != null) {
             return SecurityApprovalResult(SecurityApprovalDecision.DENY, validationError)
+        }
+        if (output.decision == SecurityApprovalDecision.ALLOW && output.risk != ReviewerRisk.LOW) {
+            return SecurityApprovalResult(SecurityApprovalDecision.NEEDS_HUMAN, "REVIEW_RISK_REQUIRES_HUMAN")
         }
         return SecurityApprovalResult(
             decision = output.decision,

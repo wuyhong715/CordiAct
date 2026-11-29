@@ -148,8 +148,13 @@ class SecurityProfileStore(context: Context) {
     private fun reviewerFor(workspaceId: String): ReviewerConfig? {
         val provider = prefs.getString(key(workspaceId, "reviewer_provider"), null) ?: return null
         val model = prefs.getString(key(workspaceId, "reviewer_model"), null) ?: return null
-        return resolveReviewer(provider, model)
+        return resolveReviewer(provider, model)?.copy(fallbackPolicy = reviewerFallback(workspaceId))
     }
+
+    fun reviewerFallback(workspaceId: String): ReviewerFallbackPolicy =
+        prefs.getString(key(workspaceId, "reviewer_fallback"), null)
+            ?.let { runCatching { ReviewerFallbackPolicy.valueOf(it) }.getOrNull() }
+            ?: ReviewerFallbackPolicy.STOP
 
     fun configuredPreset(workspaceId: String): PermissionPreset =
         prefs.getString(key(workspaceId, "preset"), null)?.let { runCatching { PermissionPreset.valueOf(it) }.getOrNull() }

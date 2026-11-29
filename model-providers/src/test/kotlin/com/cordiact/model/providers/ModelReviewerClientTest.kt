@@ -13,6 +13,8 @@ import com.cordiact.core.security.SecurityApprovalDecision
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ModelReviewerClientTest {
     private fun snapshot() = ReviewSnapshot(
@@ -76,5 +78,48 @@ class ModelReviewerClientTest {
         assertFailsWith<IllegalArgumentException> {
             ModelReviewerClient { adapterWith("```json\n{}\n```") }.review(snapshot())
         }
+    }
+
+    @Test
+    fun `uses configured budgets without sending reviewer routing metadata`() {
+        var requests = 0
+        val adapter = object : ModelAdapterService {
+            override fun models(): List<ModelDescriptor> = emptyList()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): com.cordiact.core.conversation.ModelCall {
+                requests++
+                assertEquals(120, request.parameters?.maxOutputTokens)
+                assertTrue(request.tools.isEmpty())
+                assertTrue(request.messages.last().content.contains("cred-1"))
+                assertFalse(request.messages.any { it.content.contains("review.example.com") })
+                onEvent(ModelEvent.Delta(ALLOW_JSON))
+                onEvent(ModelEvent.Completed())
+                return com.cordiact.core.conversation.ModelCall { }
+            }
+        }
+        val client = ModelReviewerClient { adapter }
+        client.review(snapshot().copy(reviewerMaxOutputTokens = 120))
+        assertFailsWith<IllegalStateException> { client.review(snapshot().copy(reviewerMaxInputTokens = 1)) }
+        assertEquals(1, requests)
+    }
+
+    @Test
+    fun `oversize output cannot approve using an otherwise valid prefix`() {
+        var cancelled = false
+        val adapter = object : ModelAdapterService {
+            override fun models(): List<ModelDescriptor> = emptyList()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): com.cordiact.core.conversation.ModelCall {
+                onEvent(ModelEvent.Delta(ALLOW_JSON))
+                onEvent(ModelEvent.Delta("x".repeat(8_193)))
+                onEvent(ModelEvent.Completed())
+                return com.cordiact.core.conversation.ModelCall { cancelled = true }
+            }
+        }
+        val failure = assertFailsWith<IllegalStateException> { ModelReviewerClient { adapter }.review(snapshot()) }
+        assertEquals("REVIEW_RESPONSE_TOO_LARGE", failure.message)
+        assertTrue(cancelled)
+    }
+
+    private companion object {
+        const val ALLOW_JSON = """{"requestId":"review-1","intentDigest":"digest-1","decision":"ALLOW","risk":"LOW","reasonCode":"OK","reasonSummary":"within scope"}"""
     }
 }

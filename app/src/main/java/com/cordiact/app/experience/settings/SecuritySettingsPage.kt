@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.security.PermissionPreset
+import com.cordiact.core.security.ReviewerFallbackPolicy
 import kotlinx.coroutines.launch
 
 @Composable
@@ -19,6 +20,7 @@ internal fun SecuritySettingsPage(vm: SettingsViewModel, privilege: Boolean, onS
     var state by remember { mutableStateOf<SecuritySettingsSnapshot?>(null) }
     var preset by remember { mutableStateOf(PermissionPreset.WORKSPACE_ONLY) }
     var reviewer by remember { mutableStateOf<ModelId?>(null) }
+    var reviewerFallback by remember { mutableStateOf(ReviewerFallbackPolicy.STOP) }
     var root by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -28,6 +30,7 @@ internal fun SecuritySettingsPage(vm: SettingsViewModel, privilege: Boolean, onS
     val scope = rememberCoroutineScope()
     fun applySnapshot(value: SecuritySettingsSnapshot) {
         state = value; preset = value.configuredPreset; reviewer = value.reviewer
+        reviewerFallback = value.reviewerFallback
         root = value.root; advanced = value.advanced
     }
     fun reload(workspace: String? = state?.workspaceId) {
@@ -42,7 +45,8 @@ internal fun SecuritySettingsPage(vm: SettingsViewModel, privilege: Boolean, onS
     }
     LaunchedEffect(Unit) { reload() }
     val dirty = state?.let { if (privilege) root != it.root || advanced != it.advanced
-        else preset != it.configuredPreset || (preset == PermissionPreset.AUTO_APPROVAL && reviewer != it.reviewer) } ?: false
+        else preset != it.configuredPreset || (preset == PermissionPreset.AUTO_APPROVAL &&
+            (reviewer != it.reviewer || reviewerFallback != it.reviewerFallback)) } ?: false
     SideEffect { onState(dirty, busy) }
     DisposableEffect(Unit) { onDispose { onState(false, false) } }
     fun save() {
@@ -52,7 +56,7 @@ internal fun SecuritySettingsPage(vm: SettingsViewModel, privilege: Boolean, onS
         scope.launch {
             try {
                 val receipt = if (privilege) facade.setPrivilege(current.privilegeRevision, root, advanced)
-                    else facade.setPermission(current.workspaceId, current.revision, preset, reviewer)
+                    else facade.setPermission(current.workspaceId, current.revision, preset, reviewer, reviewerFallback)
                 applySnapshot(facade.snapshot(current.workspaceId))
                 notice = if (receipt.auditRecorded) "已生效 · 旧执行上下文将失效，需重新提交"
                     else "设置已生效，但审计记录失败；请检查审计存储"
@@ -99,6 +103,10 @@ internal fun SecuritySettingsPage(vm: SettingsViewModel, privilege: Boolean, onS
                         TextButton(enabled = !busy, onClick = { reviewer = model.id }) { Text((if (reviewer == model.id) "✓ " else "") + model.id.modelId + " · " + model.id.providerId) }
                     }
                     Text("逐会话仍会检查：审核人与实际对话模型相同则退回逐次审批。")
+                    SecurityToggle("审核无法放行时请求人工确认", reviewerFallback == ReviewerFallbackPolicy.ASK_USER, !busy) {
+                        reviewerFallback = if (it) ReviewerFallbackPolicy.ASK_USER else ReviewerFallbackPolicy.STOP
+                    }
+                    Text("仅明确的低风险放行可自动执行。审核明确拒绝时停止执行。")
                 }
                 Text("凭据读写始终逐次审批（自动审批档可交独立审核模型）；默认不跨工作区。")
                 Text("当前修订 r${current.revision} · 实际生效：${permissionTitle(current.effectivePreset)}")
