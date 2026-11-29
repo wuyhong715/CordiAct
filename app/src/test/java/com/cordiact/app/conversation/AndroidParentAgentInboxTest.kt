@@ -51,7 +51,7 @@ class AndroidParentAgentInboxTest {
         store.writableDatabase.version = 11
         reopen()
 
-        assertEquals(14, store.writableDatabase.version)
+        assertEquals(15, store.writableDatabase.version)
         assertEquals("parent", store.get("child")?.parentSessionId)
         assertEquals(ChildRunState.RUNNING, store.runOf("child")?.state)
         assertEquals(inputId, store.messages("child").single().id)

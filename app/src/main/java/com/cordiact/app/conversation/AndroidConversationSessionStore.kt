@@ -64,7 +64,8 @@ class AndroidConversationSessionStore(
     override fun onCreate(db: SQLiteDatabase) {
         createWorkspaceSchema(db)
         createSessionSchema(db, TABLE_SESSIONS, withDelegation = true)
-        createMessageSchema(db, TABLE_MESSAGES, TABLE_SESSIONS)
+        createMessageSchema(db, TABLE_MESSAGES, TABLE_SESSIONS, withOrder = true)
+        createMessageOrderIndex(db)
         createToolPreferenceSchema(db)
         createPluginSettingsSchema(db)
         createAgentRunSchema(db)
@@ -94,7 +95,46 @@ class AndroidConversationSessionStore(
         if (oldVersion < 12 && newVersion >= 12) AndroidParentAgentInbox.create(db)
         if (oldVersion < 13 && newVersion >= 13) AndroidSessionProjectStore.create(db)
         if (oldVersion < 14 && newVersion >= 14) AndroidProjectPatchOperationStore.create(db)
+        if (oldVersion < 15 && newVersion >= 15) migrateV14ToV15(db)
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
+    }
+
+    private fun migrateV14ToV15(db: SQLiteDatabase) {
+        if (!db.hasColumn(TABLE_MESSAGES, COL_MESSAGE_ORDER)) {
+            db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN $COL_MESSAGE_ORDER INTEGER NOT NULL DEFAULT 0")
+            // Message IDs are random. The legacy rowid retains insertion order and stays local to this migration.
+            db.execSQL("UPDATE $TABLE_MESSAGES SET $COL_MESSAGE_ORDER = rowid")
+            suspendReorderedCompactions(db)
+        }
+        db.execSQL("DROP INDEX IF EXISTS conversation_messages_session")
+        createMessageOrderIndex(db)
+    }
+
+    /** A summary's two endpoint IDs may now bracket a different sequence of messages. */
+    private fun suspendReorderedCompactions(db: SQLiteDatabase) {
+        val reordered = db.rawQuery(
+            "SELECT $COL_MESSAGE_SESSION_ID, $COL_MESSAGE_ORDER FROM $TABLE_MESSAGES " +
+                "WHERE $COL_MESSAGE_SESSION_ID IN (SELECT $COL_COMPACTION_SESSION_ID FROM $TABLE_CONTEXT_COMPACTIONS " +
+                "WHERE $COL_COMPACTION_ACTIVE = 1) ORDER BY $COL_MESSAGE_SESSION_ID, $COL_CREATED_AT, $COL_MESSAGE_ID",
+            null,
+        ).use { cursor ->
+            buildSet {
+                var priorSession: String? = null
+                var priorOrder = 0L
+                while (cursor.moveToNext()) {
+                    val session = cursor.getString(0)
+                    val order = cursor.getLong(1)
+                    if (session == priorSession && order < priorOrder) add(session)
+                    priorSession = session
+                    priorOrder = order
+                }
+            }
+        }
+        val inactive = ContentValues().apply { put(COL_COMPACTION_ACTIVE, 0) }
+        for (session in reordered) {
+            db.update(TABLE_CONTEXT_COMPACTIONS, inactive, "$COL_COMPACTION_SESSION_ID = ? AND $COL_COMPACTION_ACTIVE = 1",
+                arrayOf(session))
+        }
     }
 
     /**
@@ -236,7 +276,8 @@ class AndroidConversationSessionStore(
                 $COL_TITLE,$COL_CREATED_AT,$COL_UPDATED_AT FROM $TABLE_SESSIONS""".trimIndent(), arrayOf(DEFAULT_WORKSPACE_ID))
             createMessageSchema(db, TABLE_MESSAGES_NEW, TABLE_SESSIONS_NEW)
             db.execSQL("""INSERT INTO $TABLE_MESSAGES_NEW ($COL_MESSAGE_ID,$COL_MESSAGE_SESSION_ID,$COL_ROLE,$COL_CONTENT,$COL_CREATED_AT)
-                SELECT $COL_MESSAGE_ID,$COL_MESSAGE_SESSION_ID,$COL_ROLE,$COL_CONTENT,$COL_CREATED_AT FROM $TABLE_MESSAGES""".trimIndent())
+                SELECT $COL_MESSAGE_ID,$COL_MESSAGE_SESSION_ID,$COL_ROLE,$COL_CONTENT,$COL_CREATED_AT FROM $TABLE_MESSAGES
+                ORDER BY rowid""".trimIndent())
             db.execSQL("DROP TABLE $TABLE_MESSAGES")
             db.execSQL("DROP TABLE $TABLE_SESSIONS")
             db.execSQL("ALTER TABLE $TABLE_SESSIONS_NEW RENAME TO $TABLE_SESSIONS")
@@ -292,16 +333,21 @@ class AndroidConversationSessionStore(
         }
     }
 
-    private fun createMessageSchema(db: SQLiteDatabase, table: String, sessionsTable: String) {
+    private fun createMessageSchema(db: SQLiteDatabase, table: String, sessionsTable: String, withOrder: Boolean = false) {
+        val order = if (withOrder) ",\n$COL_MESSAGE_ORDER INTEGER NOT NULL DEFAULT 0" else ""
         db.execSQL("""CREATE TABLE $table (
             $COL_MESSAGE_ID TEXT PRIMARY KEY NOT NULL,
             $COL_MESSAGE_SESSION_ID TEXT NOT NULL REFERENCES $sessionsTable($COL_SESSION_ID) ON DELETE CASCADE,
             $COL_ROLE TEXT NOT NULL,
             $COL_CONTENT TEXT NOT NULL,
             $COL_CREATED_AT INTEGER NOT NULL,
-            $COL_MESSAGE_METADATA TEXT
+            $COL_MESSAGE_METADATA TEXT$order
         )""".trimIndent())
     }
+
+    private fun createMessageOrderIndex(db: SQLiteDatabase) = db.execSQL(
+        "CREATE UNIQUE INDEX IF NOT EXISTS conversation_messages_order ON $TABLE_MESSAGES($COL_MESSAGE_SESSION_ID,$COL_MESSAGE_ORDER)",
+    )
 
     private fun createPluginSettingsSchema(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS $TABLE_PLUGIN_SETTINGS (
@@ -639,16 +685,16 @@ class AndroidConversationSessionStore(
             require(source.kind == SessionKind.USER && source.archivedAtMillis == null) { "只能为未归档的用户会话创建分支" }
             val boundaryFilter = "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE = ?"
             val boundaryArgs = arrayOf(sourceSessionId, MessageRole.ASSISTANT.name)
-            val (endId, endTime) = db.query(
-                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_CREATED_AT, COL_MESSAGE_METADATA),
+            val endOrder = db.query(
+                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ORDER, COL_MESSAGE_METADATA),
                 if (throughMessageId == null) boundaryFilter else "$boundaryFilter AND $COL_MESSAGE_ID = ?",
                 if (throughMessageId == null) boundaryArgs else boundaryArgs + throughMessageId,
-                null, null, "$COL_CREATED_AT DESC,$COL_MESSAGE_ID DESC",
+                null, null, "$COL_MESSAGE_ORDER DESC",
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val metadata = cursor.getString(2)?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    val metadata = cursor.getString(1)?.let { runCatching { JSONObject(it) }.getOrNull() }
                     val failure = PersistedReplyFailure.parse(metadata?.optString(PersistedReplyFailure.METADATA_FIELD))
-                    if (failure == null) return@use cursor.getString(0) to cursor.getLong(1).toString()
+                    if (failure == null) return@use cursor.getLong(0).toString()
                 }
                 throw IllegalArgumentException("会话分支需要一条已完成并保存的助手回复")
             }
@@ -660,20 +706,17 @@ class AndroidConversationSessionStore(
             }
             db.query(
                 TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_ROLE, COL_MESSAGE_METADATA),
-                "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE IN (?, ?, ?) " +
-                    "AND ($COL_CREATED_AT < ? OR ($COL_CREATED_AT = ? AND $COL_MESSAGE_ID <= ?))",
-                arrayOf(sourceSessionId, MessageRole.SYSTEM.name, MessageRole.USER.name, MessageRole.ASSISTANT.name,
-                    endTime, endTime, endId), null, null, "$COL_CREATED_AT ASC,$COL_MESSAGE_ID ASC",
+                "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE IN (?, ?, ?) AND $COL_MESSAGE_ORDER <= ?",
+                arrayOf(sourceSessionId, MessageRole.SYSTEM.name, MessageRole.USER.name, MessageRole.ASSISTANT.name, endOrder),
+                null, null, "$COL_MESSAGE_ORDER ASC",
             ).use { cursor ->
-                // Historical timestamps remain intact. Sorted IDs preserve source ordering for timestamp ties.
-                val ids = List(cursor.count) { UUID.randomUUID().toString() }.sorted()
                 while (cursor.moveToNext()) {
                     val sourceMessageId = cursor.getString(0)
-                    val targetMessageId = ids[cursor.position]
+                    val targetMessageId = UUID.randomUUID().toString()
                     val metadata = forkMessageMetadata(cursor.getString(1), cursor.getString(2))
                     db.execSQL(
-                        "INSERT INTO $TABLE_MESSAGES (${MESSAGE_COLUMNS.joinToString()}) " +
-                            "SELECT ?, ?, $COL_ROLE, $COL_CONTENT, $COL_CREATED_AT, ? " +
+                        "INSERT INTO $TABLE_MESSAGES (${MESSAGE_COLUMNS.joinToString()},$COL_MESSAGE_ORDER) " +
+                            "SELECT ?, ?, $COL_ROLE, $COL_CONTENT, $COL_CREATED_AT, ?, $COL_MESSAGE_ORDER " +
                             "FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_ID = ?",
                         arrayOf(targetMessageId, id, metadata, sourceMessageId),
                     )
@@ -722,6 +765,27 @@ class AndroidConversationSessionStore(
         if (!exists) db.update(TABLE_SESSIONS, ContentValues().apply { put(COL_TITLE, suggestedTitle(content)) }, "$COL_SESSION_ID = ?", arrayOf(id))
     }
 
+    /** The session-order index serves the maximum lookup inside the message write transaction. */
+    private fun insertMessage(
+        db: SQLiteDatabase, id: String, sessionId: String, role: MessageRole, content: String,
+        nowMillis: Long, metadataJson: String?,
+    ) {
+        val mostRecent = db.rawQuery(
+            "SELECT $COL_MESSAGE_ORDER FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_SESSION_ID = ? ORDER BY $COL_MESSAGE_ORDER DESC LIMIT 1",
+            arrayOf(sessionId),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
+        check(mostRecent < Long.MAX_VALUE) { "Conversation message order exhausted" }
+        db.insertOrThrow(TABLE_MESSAGES, null, ContentValues().apply {
+            put(COL_MESSAGE_ID, id)
+            put(COL_MESSAGE_SESSION_ID, sessionId)
+            put(COL_ROLE, role.name)
+            put(COL_CONTENT, content)
+            put(COL_CREATED_AT, nowMillis)
+            put(COL_MESSAGE_ORDER, mostRecent + 1)
+            if (metadataJson != null) put(COL_MESSAGE_METADATA, metadataJson)
+        })
+    }
+
     override fun append(
         sessionId: String,
         role: MessageRole,
@@ -737,12 +801,7 @@ class AndroidConversationSessionStore(
             updateFirstUserTitle(db, sessionId, role, content)
             val updated = ContentValues().apply { put(COL_UPDATED_AT, nowMillis) }
             check(db.update(TABLE_SESSIONS, updated, "$COL_SESSION_ID = ?", arrayOf(sessionId)) == 1) { "Conversation session does not exist" }
-            val values = ContentValues().apply {
-                put(COL_MESSAGE_ID, id); put(COL_MESSAGE_SESSION_ID, sessionId); put(COL_ROLE, role.name)
-                put(COL_CONTENT, content); put(COL_CREATED_AT, nowMillis)
-                if (metadataJson != null) put(COL_MESSAGE_METADATA, metadataJson)
-            }
-            db.insertOrThrow(TABLE_MESSAGES, null, values)
+            insertMessage(db, id, sessionId, role, content, nowMillis, metadataJson)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         return ConversationMessage(id, sessionId, role, content, nowMillis, metadataJson)
@@ -826,12 +885,7 @@ class AndroidConversationSessionStore(
                 }
             }
 
-            val values = ContentValues().apply {
-                put(COL_MESSAGE_ID, id); put(COL_MESSAGE_SESSION_ID, sessionId); put(COL_ROLE, role.name)
-                put(COL_CONTENT, content); put(COL_CREATED_AT, nowMillis)
-                if (metadataJson != null) put(COL_MESSAGE_METADATA, metadataJson)
-            }
-            db.insertOrThrow(TABLE_MESSAGES, null, values)
+            insertMessage(db, id, sessionId, role, content, nowMillis, metadataJson)
             parts.forEachIndexed { ordinal, part ->
                 val partValues = ContentValues().apply {
                     put(AttachmentDatabaseSchema.COL_MESSAGE_ID, id)
@@ -864,7 +918,7 @@ class AndroidConversationSessionStore(
         val parts = partsByMessage(sessionId)
         return readableDatabase.query(
             TABLE_MESSAGES, MESSAGE_COLUMNS, "$COL_MESSAGE_SESSION_ID = ?", arrayOf(sessionId), null, null,
-            "$COL_CREATED_AT ASC,$COL_MESSAGE_ID ASC",
+            "$COL_MESSAGE_ORDER ASC",
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
@@ -1345,7 +1399,7 @@ class AndroidConversationSessionStore(
 
     private companion object {
         const val DATABASE_NAME = "cordiact-conversations.db"
-        const val DATABASE_VERSION = 14
+        const val DATABASE_VERSION = 15
         const val TABLE_WORKSPACES = "workspaces"
         const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
         const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"
@@ -1420,6 +1474,7 @@ class AndroidConversationSessionStore(
         const val COL_CREATED_AT = "created_at"
         const val COL_UPDATED_AT = "updated_at"
         const val COL_MESSAGE_ID = "message_id"
+        const val COL_MESSAGE_ORDER = "message_order"
         const val COL_MESSAGE_SESSION_ID = "session_id"
         const val COL_ROLE = "role"
         const val COL_CONTENT = "content"

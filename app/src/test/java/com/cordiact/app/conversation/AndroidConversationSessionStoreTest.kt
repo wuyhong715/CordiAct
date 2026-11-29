@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.cordiact.core.attachment.AttachmentId
 import com.cordiact.core.attachment.Interpretation
 import com.cordiact.core.attachment.MessagePart
+import com.cordiact.core.context.CompactionRecord
 import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
 import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.MessageRole
@@ -68,6 +69,73 @@ class AndroidConversationSessionStoreTest {
 
         assertEquals(session.id, store.get(session.id)?.id)
         assertEquals(listOf(first, second), store.messages(session.id))
+    }
+
+    @Test
+    fun sameMillisecondTurnsKeepTheirOrderAndForkThroughTheExactReply() {
+        val workspace = DEFAULT_WORKSPACE_ID
+        val source = store.create("same-millisecond-source", workspace, "Source", 20)
+        val first = store.append(source.id, MessageRole.USER, "First request", 25)
+        val firstReply = store.append(source.id, MessageRole.ASSISTANT, "First reply", 25)
+        val second = store.appendWithParts(source.id, MessageRole.USER, "Second request",
+            listOf(MessagePart.Text("Second request")), 25)
+        val secondReply = store.append(source.id, MessageRole.ASSISTANT, "Second reply", 25)
+        val last = store.append(source.id, MessageRole.USER, "A pending request after the clock changed", 24)
+        store.close()
+        store = AndroidConversationSessionStore(context, TEST_DATABASE)
+
+        assertEquals(listOf(first, firstReply, second, secondReply, last), store.messages(source.id))
+        val selected = store.fork(source.id, workspace, "same-millisecond-first", 30, firstReply.id)
+        val latest = store.fork(source.id, workspace, "same-millisecond-latest", 31)
+        assertEquals(listOf(first.content, firstReply.content), store.messages(selected.id).map { it.content })
+        assertEquals(listOf(first.content, firstReply.content, second.content, secondReply.content),
+            store.messages(latest.id).map { it.content })
+        val appended = store.append(latest.id, MessageRole.USER, "Continue after fork", 25)
+        assertEquals(appended, store.messages(latest.id).last())
+        assertTrue(store.messages(latest.id).all { it.createdAtMillis == 25L })
+    }
+
+    @Test
+    fun versionFourteenBackfillsMessageOrderFromRowIdsWithoutChangingAttachmentsOrTimestamps() {
+        val workspace = DEFAULT_WORKSPACE_ID
+        val session = store.create("legacy-order", workspace, "Source", 10)
+        val first = store.append(session.id, MessageRole.USER, "First request", 21)
+        val firstReply = store.append(session.id, MessageRole.ASSISTANT, "First reply", 20)
+        store.writableDatabase.execSQL(
+            "INSERT INTO conversation_attachments(attachment_id, workspace_id, blob_key, mime_type, display_name, " +
+                "byte_size, sha256, state, created_at) VALUES ('legacy-attachment', ?, 'blob', 'image/png', 'image.png', 1, 'digest', 'READY', 11)",
+            arrayOf(workspace),
+        )
+        val second = store.appendWithParts(session.id, MessageRole.USER, "Second request",
+            listOf(MessagePart.Text("kept part"), MessagePart.Attachment(AttachmentId("legacy-attachment"), Interpretation.VISION)), 20)
+        val secondReply = store.append(session.id, MessageRole.ASSISTANT, "Second reply", 20)
+        val affected = CompactionRecord("reordered", session.id, firstReply.id, secondReply.id,
+            "Legacy summary", 50, 25, 0, 22, null, true)
+        store.insert(affected)
+        val stableSession = store.create("legacy-stable", workspace, "Stable", 10)
+        val stableFirst = store.append(stableSession.id, MessageRole.USER, "Stable request", 20)
+        val stableReply = store.append(stableSession.id, MessageRole.ASSISTANT, "Stable reply", 21)
+        val stable = affected.copy(id = "unchanged", sessionId = stableSession.id,
+            startMessageId = stableFirst.id, endMessageId = stableReply.id)
+        store.insert(stable)
+        val db = store.writableDatabase
+        db.execSQL("DROP INDEX conversation_messages_order")
+        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN message_order")
+        db.execSQL("CREATE INDEX conversation_messages_session ON conversation_messages(session_id, created_at, message_id)")
+        db.version = 14
+        store.close()
+        store = AndroidConversationSessionStore(context, TEST_DATABASE)
+
+        assertEquals(15, store.writableDatabase.version)
+        assertEquals(listOf(first, firstReply, second, secondReply), store.messages(session.id))
+        assertFalse(store.readableDatabase.rawQuery("PRAGMA foreign_key_check", null).use { it.moveToFirst() })
+        assertTrue(store.listActive(session.id).isEmpty())
+        assertEquals(affected.copy(active = false), store.getCompaction(affected.id))
+        assertEquals(listOf(stable), store.listActive(stableSession.id))
+        val appended = store.append(session.id, MessageRole.USER, "Continue after upgrade", 20)
+        assertEquals(appended, store.messages(session.id).last())
+        val fork = store.fork(session.id, workspace, "legacy-order-fork", 30, firstReply.id)
+        assertEquals(listOf(first.content, firstReply.content), store.messages(fork.id).map { it.content })
     }
 
     @Test
