@@ -188,7 +188,8 @@ class BundledConversationPluginCatalogTest {
         val command = interaction.prepare("/review $path", context)
         assertTrue(command.valid)
         assertTrue(interaction.dispatch(command, model) {}.modelTerminalEvent)
-        assertFalse(interaction.prepare("/review $path", InteractionContext(session.id, other.id)).valid)
+        val wrongWorkspace = interaction.prepare("/review $path", InteractionContext(session.id, other.id))
+        assertThrows(IllegalStateException::class.java) { interaction.dispatch(wrongWorkspace, model) {} }
         assertThrows(IllegalArgumentException::class.java) {
             interaction.dispatch(interaction.prepare("/review ../outside.patch", context), model) {}
         }
