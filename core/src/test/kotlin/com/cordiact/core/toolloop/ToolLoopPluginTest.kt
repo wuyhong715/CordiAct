@@ -33,6 +33,31 @@ class ToolLoopPluginTest {
     }
 
     @Test
+    fun smallWindowKeepsReadableToolResultsAndSupportsLowerExplicitLimits() {
+        for (previewChars in listOf(32, 8192)) {
+            val context = CONTEXT.copy(toolOutputContextTokens = 5400)
+            val executions = mutableListOf<String>()
+            val dispatch = ToolDispatcher { _, tool ->
+                executions += tool.id
+                ModelMessage(MessageRole.TOOL, "Useful output. ".repeat(300), toolCallId = tool.id)
+            }
+            val outcome = loop(ToolLoopLimits(maxResultChars = previewChars)).run(
+                context, listOf(ModelMessage(MessageRole.USER, "go")), dispatch,
+                finalizeWithoutTools = { messages ->
+                    val results = messages.filter { it.role == MessageRole.TOOL }
+                    assertEquals(3, results.size)
+                    val preview = results.first().content.substringBefore("\n")
+                    assertTrue(preview.length >= minOf(previewChars, 1024))
+                    assertTrue(preview.length <= previewChars)
+                    round("done")
+                },
+            ) { round("", call("one"), call("two"), call("three")) }
+            assertEquals(listOf("one", "two"), executions)
+            assertTrue(outcome is ToolLoopOutcome.Completed)
+        }
+    }
+
+    @Test
     fun collectsToolMetadataAsEvidence() {
         val dispatcher = ToolDispatcher { _, call ->
             ModelMessage(

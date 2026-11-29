@@ -933,8 +933,9 @@ class ConfigurableModelBackend(
 
     private fun usesMaxCompletionTokens(modelId: String): Boolean {
         val id = modelId.lowercase()
-        return id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4") ||
-            id.startsWith("gpt-5")
+        val family = id.substringBefore('-')
+        return family in setOf("o1", "o3", "o4") || id == "gpt-5" || id.startsWith("gpt-5-") ||
+            id.startsWith("gpt-5.")
     }
 
     private fun mappedValue(value: ReasoningEffort?, mappings: Map<ReasoningEffort, String>?, label: String): String? {
@@ -1189,15 +1190,19 @@ class ConfigurableModelBackend(
             connection.disconnect()
             running.connection.compareAndSet(connection, null)
         }
-        synchronized(geminiCaches) {
-            if (geminiCaches.size >= 64) geminiCaches.remove(geminiCaches.keys.first())
-            geminiCaches[key] = result
+        if (running.cancelled.get()) return null
+        val retained = synchronized(geminiCaches) {
+            val concurrent = geminiCaches[key]?.takeIf { it.name != null && it.expiresAtMillis > now }
+            concurrent ?: result.also {
+                if (geminiCaches.size >= 64) geminiCaches.remove(geminiCaches.keys.first())
+                geminiCaches[key] = it
+            }
         }
-        result.name?.let { name ->
-            runCatching { promptCacheResources?.put(key, PromptCacheResource(name, result.expiresAtMillis)) }
+        retained.name?.let { name ->
+            runCatching { promptCacheResources?.put(key, PromptCacheResource(name, retained.expiresAtMillis)) }
         }
-        check(result.name != null || cache.mode != PromptCacheMode.REQUIRE) { "Gemini cached content creation failed" }
-        result.name
+        check(retained.name != null || cache.mode != PromptCacheMode.REQUIRE) { "Gemini cached content creation failed" }
+        return retained.name
     }
 
     private val geminiResourceName = Regex("cachedContents/[A-Za-z0-9_-]+")

@@ -262,8 +262,8 @@ class DefaultContextCompactor(
             head = head,
             body = body,
             tail = tail,
-            bodyTokens = body.sumOf { estimator.estimateMessages(listOf(com.cordiact.core.conversation.ModelMessage(it.role, it.content, parts = it.parts))) },
-            tailTokens = tail.sumOf { estimator.estimateMessages(listOf(com.cordiact.core.conversation.ModelMessage(it.role, it.content, parts = it.parts))) },
+            bodyTokens = body.sumOf { estimator.estimateStoredMessage(it) },
+            tailTokens = tail.sumOf { estimator.estimateStoredMessage(it) },
             reason = CompactionReason.OVERFLOW,
         )
     }
@@ -307,7 +307,7 @@ class DefaultContextCompactor(
         if (previousEnd < 0) return Int.MAX_VALUE
         val nextEnd = history.indexOfFirst { it.id == endMessageId }
         if (nextEnd <= previousEnd) return 0
-        return history.subList(previousEnd + 1, nextEnd + 1).sumOf { estimator.estimate(it.content) + 4 }
+        return history.subList(previousEnd + 1, nextEnd + 1).sumOf { estimator.estimateStoredMessage(it) }
     }
 
     private fun newRecordId(): String = "cmp-${java.util.UUID.randomUUID().toString().take(8)}"

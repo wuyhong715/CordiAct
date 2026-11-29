@@ -27,6 +27,81 @@ import org.junit.jupiter.api.Test
 
 class ConfigurableModelBackendTest {
     @Test
+    fun officialChatOutputBudgetDoesNotDependOnReasoningMappings() {
+        val endpoint = "https://api.openai.com/v1/chat/completions"
+        val models = listOf("o3", "o4-mini-2025-04-16", "gpt-5.2", "gpt-4o")
+        val config = ModelProviderConfig("openai", "OpenAI", ModelProtocol.OPENAI_CHAT_COMPLETIONS, endpoint, models)
+        ConfigurableModelBackend(config, ApiKeyProvider { "test" }).use { backend ->
+            for (id in models) {
+                val body = backend.requestBody(requestWithoutParameters("openai", id).copy(outputBudgetTokens = 512))
+                val field = if (id == "gpt-4o") "max_tokens" else "max_completion_tokens"
+                assertEquals(512, body[field].asInt)
+                assertFalse(body.has(if (field == "max_tokens") "max_completion_tokens" else "max_tokens"))
+                assertFalse(body.has("reasoning_effort"))
+            }
+        }
+    }
+
+    @Test
+    fun stalledGeminiCacheCreationDoesNotBlockAnotherSession() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val workers = java.util.concurrent.Executors.newCachedThreadPool()
+        server.executor = workers
+        server.createContext("/") { exchange ->
+            val body = exchange.requestBody.use { it.readBytes().decodeToString() }
+            val isCreation = exchange.requestURI.path.endsWith("cachedContents")
+            if (isCreation && body.contains("stall first session")) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            val response = if (isCreation) {
+                """{"name":"cachedContents/test","expireTime":"2099-01-01T00:00:00Z"}"""
+            } else {
+                """data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""" + "\n\n"
+            }
+            exchange.responseHeaders.add("Content-Type", if (isCreation) "application/json" else "text/event-stream")
+            val bytes = response.encodeToByteArray()
+            runCatching {
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            exchange.close()
+        }
+        server.start()
+        val config = ModelProviderConfig.forLoopbackTest("gemini-cache", "Gemini", ModelProtocol.GEMINI_GENERATE_CONTENT,
+            "http://127.0.0.1:${server.address.port}/v1beta/models/{model}:streamGenerateContent", listOf("gemini-test"))
+        try {
+            ConfigurableModelBackend(config, ApiKeyProvider { "test" }).use { backend ->
+                fun requestFor(session: String, system: String) = request("gemini-cache", "gemini-test").copy(
+                    sessionId = session,
+                    promptCache = PromptCacheContext(prefixDigest = session),
+                    messages = listOf(ModelMessage(MessageRole.SYSTEM, system), ModelMessage(MessageRole.USER, "go")),
+                )
+                val cancelledEvents = java.util.concurrent.LinkedBlockingQueue<ModelEvent>()
+                val stalled = backend.generate(requestFor("first", "stall first session")) { cancelledEvents.offer(it) }
+                try {
+                    assertTrue(entered.await(3, TimeUnit.SECONDS))
+                    val other = java.util.concurrent.CompletableFuture<ModelEvent>()
+                    backend.generate(requestFor("second", "independent session")) {
+                        if (it is ModelEvent.Completed || it is ModelEvent.Failed) other.complete(it)
+                    }
+                    assertEquals("cachedContents/test", (other.get(3, TimeUnit.SECONDS) as ModelEvent.Completed).cacheResource)
+                    stalled.cancel()
+                } finally {
+                    release.countDown()
+                    stalled.cancel()
+                }
+                assertTrue(cancelledEvents.isEmpty())
+            }
+        } finally {
+            server.stop(0)
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
     fun geminiRetainsTheCacheResourceAcrossBackendRestarts() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val creations = java.util.concurrent.atomic.AtomicInteger()

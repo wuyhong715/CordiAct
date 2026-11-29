@@ -41,7 +41,7 @@ object CompactionPlanner {
         for (i in messages.indices.reversed()) {
             if (i < headEndIndex) break
             val msg = messages[i]
-            accumulatedTailTokens += estimateMessage(msg, estimator)
+            accumulatedTailTokens += estimator.estimateStoredMessage(msg)
             if (msg.role == MessageRole.USER) {
                 userTurnsSeen++
             }
@@ -61,8 +61,8 @@ object CompactionPlanner {
 
         if (body.isEmpty()) return null
 
-        val bodyTokens = body.sumOf { estimateMessage(it, estimator) }
-        val tailTokens = tail.sumOf { estimateMessage(it, estimator) }
+        val bodyTokens = body.sumOf { estimator.estimateStoredMessage(it) }
+        val tailTokens = tail.sumOf { estimator.estimateStoredMessage(it) }
 
         return CompactionPlan(
             startMessageId = body.first().id,
@@ -79,9 +79,6 @@ object CompactionPlanner {
     /**
      * Adjusts cut point backwards if necessary so tool call and result pairs stay together.
      */
-    private fun estimateMessage(message: ConversationMessage, estimator: TokenEstimator): Int =
-        estimator.estimateMessages(listOf(ModelMessage(message.role, message.content, parts = message.parts)))
-
     internal fun safeCutIndex(messages: List<ConversationMessage>, desiredIndex: Int): Int {
         var idx = desiredIndex.coerceIn(0, messages.size)
 
@@ -93,3 +90,11 @@ object CompactionPlanner {
         return idx
     }
 }
+
+internal fun TokenEstimator.estimateStoredMessage(message: ConversationMessage): Int =
+    estimateMessages(listOf(ModelMessage(
+        role = message.role,
+        content = message.content,
+        toolCallId = message.id.takeIf { message.role == MessageRole.TOOL },
+        parts = message.parts,
+    )))

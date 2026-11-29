@@ -204,12 +204,16 @@ class ToolLoopPlugin(
         val evidence = mutableListOf<ToolEvidence>()
         val lifecycleIds = hashSetOf<String>()
 
-        val effectiveCallLimit = context.toolOutputContextTokens?.let { budget ->
-            val admitted = (budget / 2048).coerceIn(1, limits.maxToolCalls)
-            admitted
-        } ?: limits.maxToolCalls
-        val admittedResultChars = context.toolOutputContextTokens?.let {
-            (it / effectiveCallLimit - 128).coerceIn(1024, limits.maxResultChars)
+        // Admit fewer calls in small windows so each admitted result can carry useful content.
+        // The remainder covers framing and spill notices. Cap the preview before its first send.
+        val resultBudget = context.toolOutputContextTokens
+        val effectiveCallLimit = when {
+            resultBudget == null -> limits.maxToolCalls
+            resultBudget < 256 -> 0
+            else -> (resultBudget / 2048).coerceIn(1, limits.maxToolCalls)
+        }
+        val admittedResultChars = resultBudget?.let {
+            (it / effectiveCallLimit.coerceAtLeast(1) - 128).coerceIn(1, limits.maxResultChars)
         } ?: limits.maxResultChars
         while (rounds < limits.maxRounds) {
             rounds++
