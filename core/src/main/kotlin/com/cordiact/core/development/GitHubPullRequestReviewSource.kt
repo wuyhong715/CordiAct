@@ -58,7 +58,7 @@ class GitHubPullRequestReviewSource internal constructor(private val calls: Call
         val patch = read(compare, DIFF, maxBytes, "diff")
         check(readPullRequest(target, metadataUrl) == before) { "The GitHub pull request changed during capture. Review it again." }
         return codeReviewPullRequestInput(workspaceId, before.base.repository, target.number, before.base.commit,
-            before.head.commit, patch, maxBytes, before.changedFiles)
+            before.head.commit, patch, maxBytes, before.changedFiles, before.additions, before.deletions)
     }
 
     private fun repositoryUrl(target: GitHubPullRequestTarget): HttpUrl.Builder = HttpUrl.Builder()
@@ -69,7 +69,9 @@ class GitHubPullRequestReviewSource internal constructor(private val calls: Call
         val owner: String get() = repository.substringBefore('/')
     }
 
-    private data class PullRequestRevision(val base: Revision, val head: Revision, val changedFiles: Int)
+    private data class PullRequestRevision(
+        val base: Revision, val head: Revision, val changedFiles: Int, val additions: Int, val deletions: Int,
+    )
 
     private fun readPullRequest(target: GitHubPullRequestTarget, url: HttpUrl): PullRequestRevision {
         val bytes = read(url, JSON, MAX_METADATA_BYTES, "metadata")
@@ -86,7 +88,9 @@ class GitHubPullRequestReviewSource internal constructor(private val calls: Call
         }
         val changedFiles = document.integer("changed_files") ?: error("GitHub omitted the pull request's changed-file count")
         check(changedFiles in 1..MAX_CHANGED_FILES) { "GitHub pull request needs 1 to $MAX_CHANGED_FILES changed files for review" }
-        return PullRequestRevision(base, head, changedFiles)
+        val additions = document.changeCount("additions")
+        val deletions = document.changeCount("deletions")
+        return PullRequestRevision(base, head, changedFiles, additions, deletions)
     }
 
     private fun JsonObject.revision(name: String): Revision {
@@ -109,6 +113,8 @@ class GitHubPullRequestReviewSource internal constructor(private val calls: Call
     private fun JsonObject.string(name: String): String? = get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
     private fun JsonObject.integer(name: String): Int? =
         get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toIntOrNull()
+    private fun JsonObject.changeCount(name: String): Int =
+        integer(name)?.takeIf { it >= 0 } ?: error("GitHub returned an invalid pull request $name count")
 
     private fun read(url: HttpUrl, accept: String, limit: Int, kind: String): ByteArray {
         fun checkInterrupted() {

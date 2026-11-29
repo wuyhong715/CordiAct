@@ -37,6 +37,7 @@ class GitHubPullRequestReviewSourceTest {
             "https://github.com/octo-org/project.repo/issues/42",
             "octo-org/../project.repo#42",
             "octo-org/project.repo#0",
+            "octo-org/project.repo#042",
             "octo-org/project.repo#2147483648",
             "octo-org/project.repo#42 octo-org/project.repo#43",
         )
@@ -62,9 +63,13 @@ class GitHubPullRequestReviewSourceTest {
         assertFalse(receipt.has("patch"))
         val digest = MessageDigest.getInstance("SHA-256").digest(PATCH.encodeToByteArray()).toHexString()
         assertEquals(digest, review.revision)
-        for (commit in listOf(BASE, HEAD)) {
-            assertEquals(true, evidence.toString().contains(commit), commit)
-            assertEquals(true, receipt.toString().contains(commit), commit)
+        for (attribution in listOf(receipt, evidence)) {
+            assertEquals("github_pull_request", attribution.get("source").asString)
+            assertEquals(REPOSITORY, attribution.get("repository").asString)
+            assertEquals(NUMBER, attribution.get("pull_request").asInt)
+            assertEquals(BASE, attribution.get("base_commit").asString)
+            assertEquals(HEAD, attribution.get("head_commit").asString)
+            assertEquals(digest, attribution.get("revision").asString)
         }
     }
 
@@ -121,13 +126,26 @@ class GitHubPullRequestReviewSourceTest {
             fixture.server.enqueue(metadata())
             fixture.server.enqueue(diff())
             fixture.server.enqueue(metadata())
-            assertFails { fixture.read(maxBytes = PATCH.encodeToByteArray().size - 1) }
+            assertFailsWith<IllegalArgumentException> { fixture.read(maxBytes = PATCH.encodeToByteArray().size - 1) }
         }
         withFixture { fixture ->
             fixture.server.enqueue(metadata(changedFiles = 2))
             fixture.server.enqueue(diff())
             fixture.server.enqueue(metadata(changedFiles = 2))
-            assertFails { fixture.read() }
+            assertFailsWith<IllegalArgumentException> { fixture.read() }
+        }
+    }
+
+    @Test
+    fun `refuses a syntactically complete file patch missing changed lines`() {
+        val expectedTotals = listOf(metadata(additions = 2), metadata(deletions = 2))
+        for (expected in expectedTotals) withFixture { fixture ->
+            fixture.server.enqueue(expected)
+            fixture.server.enqueue(diff())
+            fixture.server.enqueue(expected)
+
+            assertFailsWith<IllegalArgumentException> { fixture.read() }
+            assertEquals(3, fixture.server.requestCount)
         }
     }
 
@@ -191,12 +209,14 @@ class GitHubPullRequestReviewSourceTest {
             head: String = HEAD,
             number: Int = NUMBER,
             changedFiles: Int = 1,
+            additions: Int = 1,
+            deletions: Int = 1,
             baseRepository: String = REPOSITORY,
             headRepository: String = REPOSITORY,
             basePrivate: Boolean = false,
             headPrivate: Boolean = false,
         ): MockResponse = MockResponse.Builder().setHeader("Content-Type", "application/json; charset=utf-8").body("""
-            {"number":$number,"changed_files":$changedFiles,
+            {"number":$number,"changed_files":$changedFiles,"additions":$additions,"deletions":$deletions,
              "base":{"sha":"$base","repo":{"full_name":"$baseRepository","private":$basePrivate}},
              "head":{"sha":"$head","repo":{"full_name":"$headRepository","private":$headPrivate}}}
         """.trimIndent()).build()

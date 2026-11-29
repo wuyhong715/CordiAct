@@ -42,7 +42,7 @@
 
 会话已绑定项目时，`/review changes.patch` 和 `/review --project changes.patch` 都从绑定的项目根读取补丁。项目登记失效或工作目录已删除时，请重新绑定或解除绑定后再审查。隔离审查只发送选定补丁。
 
-在普通会话输入 `/review --pr OWNER/REPO#N` 或 `/review --pr https://github.com/OWNER/REPO/pull/N`，可审查公开 GitHub PR。客户端匿名读取 PR 元数据，按基准和变更提交的完整 SHA 下载差异，复核 PR 仍指向同一对提交，并检查差异文件数。文本差异继续受 `[review].maxPatchBytes` 和模型上下文限制。PR 更新时请重新发送命令，差异超出预算时可把需要审查的部分另存为工作区补丁。
+在普通会话输入 `/review --pr OWNER/REPO#N` 或 `/review --pr https://github.com/OWNER/REPO/pull/N`，可审查公开 GitHub PR。客户端匿名读取 PR 元数据，按基准和变更提交的完整 SHA 下载差异，复核 PR 仍指向同一对提交，并核对变更文件和增删行数。文本差异继续受 `[review].maxPatchBytes` 和模型上下文限制。PR 更新时请重新发送命令，差异超出预算时可把需要审查的部分另存为工作区补丁。
 
 PR 差异会发送给本次选中的模型。会话里的「审查快照」显示仓库、PR 编号、两个提交和实际差异的 SHA-256。结果保存在 CordiAct 会话中。目前入口覆盖公开 PR 的文本差异。
 

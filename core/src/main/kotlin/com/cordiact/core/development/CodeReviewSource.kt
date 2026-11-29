@@ -97,19 +97,28 @@ fun codeReviewPullRequestInput(
     patch: ByteArray,
     maxBytes: Int,
     expectedFileCount: Int,
+    expectedAdditions: Int,
+    expectedDeletions: Int,
 ): CodeReviewInput {
     val target = GitHubPullRequestTarget.parse("$repository#$number")
     require(GIT_COMMIT_ID.matches(baseCommit) && GIT_COMMIT_ID.matches(headCommit)) { "审查需要完整的 Git 提交 ID" }
     require(expectedFileCount > 0) { "此 PR 没有可审查的文件变更" }
     require(patch.lastOrNull() == '\n'.code.toByte()) { "GitHub 返回的差异不完整，无法审查" }
-    val text = validatedReviewPatch(patch, maxBytes, expectedFileCount)
+    val text = validatedReviewPatch(patch, maxBytes) { parsed ->
+        val hunks = parsed.files.flatMap { it.hunks }
+        require(parsed.files.size == expectedFileCount &&
+            hunks.sumOf { it.oldImage.linesAdded } == expectedAdditions &&
+            hunks.sumOf { it.oldImage.linesDeleted } == expectedDeletions) {
+            "GitHub 返回的差异与 PR 的文件或行数不符，无法审查完整变更"
+        }
+    }
     val canonicalRepository = "${target.owner}/${target.repository}"
     val digest = MessageDigest.getInstance("SHA-256").digest(patch).toHexString()
     return CodeReviewInput(workspaceId, "https://github.com/$canonicalRepository/pull/${target.number}",
         digest, text, null, PullRequestReviewEvidence(canonicalRepository, target.number, baseCommit, headCommit, expectedFileCount, digest))
 }
 
-private fun validatedReviewPatch(bytes: ByteArray, maxBytes: Int, expectedFileCount: Int? = null): String {
+private fun validatedReviewPatch(bytes: ByteArray, maxBytes: Int, verify: (Patch) -> Unit = {}): String {
     require(maxBytes in 1..CodeReviewSource.MAX_PATCH_BYTES)
     require(bytes.size <= maxBytes) { "Patch exceeds the review limit of $maxBytes bytes. Split it and review each part." }
     val text = try {
@@ -119,10 +128,10 @@ private fun validatedReviewPatch(bytes: ByteArray, maxBytes: Int, expectedFileCo
     }
     require('\u0000' !in text) { "Patch must be UTF-8 text" }
     val parsed = Patch().apply { parse(bytes, 0, bytes.size) }
-    require(expectedFileCount == null || parsed.files.size == expectedFileCount) { "GitHub 返回的差异文件数与 PR 不符" }
     require(parsed.errors.isEmpty() && parsed.files.isNotEmpty() &&
         parsed.files.all { it.patchType == FileHeader.PatchType.UNIFIED } &&
         parsed.files.any { it.hunks.isNotEmpty() }) { "Choose a valid Git text patch with at least one changed hunk" }
+    verify(parsed)
     return text
 }
 

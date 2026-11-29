@@ -371,7 +371,7 @@ class BundledConversationPluginCatalogTest {
             fetchedTargets += "$requestedRepository#${target.number}"
             assertEquals(8192, maxBytes)
             codeReviewPullRequestInput(workspaceId, requestedRepository, target.number, base, head, patch.encodeToByteArray(),
-                maxBytes, expectedFileCount = 1)
+                maxBytes, expectedFileCount = 1, expectedAdditions = 1, expectedDeletions = 1)
         }
         val fills = InMemoryFillValueStore(mapOf("42" to "99", "target" to "--pr $url"))
         val catalog = BundledConversationPlugins.create(conversationStore, context.noBackupFilesDir, fillValues = fills,
@@ -428,12 +428,14 @@ class BundledConversationPluginCatalogTest {
         assertEquals(listOf("$repository#42", "$repository#42"), fetchedTargets)
         assertEquals(2, requests.size)
         for (request in requests) {
+            assertEquals(model, request.model)
             assertTrue(request.tools.isEmpty())
             assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), request.messages.map { it.role })
             assertTrue(request.messages.none { previous in it.content || instruction in it.content })
             val body = JSONObject(request.messages.last().content)
             assertEquals(patch, body.getString("patch"))
             assertEquals(url, body.getString("path"))
+            assertEquals("github_pull_request", body.getString("source"))
             assertEquals(repository, body.getString("repository"))
             assertEquals(base, body.getString("base_commit"))
             assertEquals(head, body.getString("head_commit"))
