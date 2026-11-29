@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -27,6 +28,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.cordiact.core.development.DevelopmentException
+import com.cordiact.core.development.ProjectPatchOperation
+import com.cordiact.core.development.ProjectPatchState
 import com.cordiact.core.development.ProjectInstructionRevision
 import com.cordiact.core.development.RepositoryInstruction
 import com.cordiact.core.development.SessionProjectSelection
@@ -51,6 +54,7 @@ internal fun SessionProjectDialog(
     bind: (SessionProjectSelection?, String, String, Boolean, List<ProjectInstructionRevision>?) -> Unit,
     detach: (SessionProjectSelection) -> Unit,
     onDismiss: () -> Unit,
+    readPatchResults: (() -> List<ProjectPatchOperation>)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<SessionProjectStatus?>(null) }
@@ -59,6 +63,7 @@ internal fun SessionProjectDialog(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<InstructionPreview?>(null) }
+    var patchResults by remember { mutableStateOf<List<ProjectPatchOperation>?>(null) }
 
     suspend fun readStatus() {
         val snapshot = withContext(Dispatchers.IO) { read() }
@@ -108,6 +113,11 @@ internal fun SessionProjectDialog(
     LaunchedEffect(Unit) {
         try { readStatus() } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { error = "无法读取会话项目。" }
+    }
+
+    patchResults?.let {
+        ProjectPatchResultsDialog(it) { patchResults = null }
+        return
     }
 
     val candidate = preview
@@ -193,6 +203,16 @@ internal fun SessionProjectDialog(
                     if (selection != null) TextButton(
                         enabled = controlsEnabled, onClick = { update { detach(selection) } },
                     ) { Text("解除绑定") }
+                    if (readPatchResults != null) TextButton(enabled = !busy, onClick = {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            try { patchResults = withContext(Dispatchers.IO) { readPatchResults() } }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { error = "无法读取补丁记录。" }
+                            finally { busy = false }
+                        }
+                    }) { Text("补丁记录") }
                 } else if (error == null) Text("正在读取会话项目…")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -210,4 +230,45 @@ internal fun SessionProjectDialog(
         },
         dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭") } },
     )
+}
+
+@Composable
+private fun ProjectPatchResultsDialog(results: List<ProjectPatchOperation>, onBack: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onBack,
+        title = { Text("补丁记录") },
+        text = {
+            Column(Modifier.heightIn(max = 410.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (results.isEmpty()) Text("此会话还没有补丁操作。")
+                results.forEach { receipt ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${receipt.path}:${receipt.line}", style = MaterialTheme.typography.titleSmall)
+                        Text(receipt.state.displayName(), style = MaterialTheme.typography.bodyMedium)
+                        SelectionContainer {
+                            Text(buildString {
+                                append("操作 ").appendLine(receipt.id)
+                                append("原修订 ").append(receipt.expectedRevision)
+                                receipt.resultRevision?.let { append("\n实际修订 ").append(it) }
+                                if (receipt.state == ProjectPatchState.UNKNOWN) append("\n预期摘要 ").append(receipt.resultDigest)
+                            }, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onBack) { Text("返回") } },
+    )
+}
+
+private fun ProjectPatchState.displayName(): String = when (this) {
+    ProjectPatchState.PREPARED -> "已预览"
+    ProjectPatchState.WAITING_APPROVAL -> "待批准"
+    ProjectPatchState.APPLYING -> "正在写入"
+    ProjectPatchState.APPLIED -> "已写入"
+    ProjectPatchState.REJECTED -> "已拒绝"
+    ProjectPatchState.STALE -> "已失效"
+    ProjectPatchState.CANCELLED -> "已取消"
+    ProjectPatchState.FAILED -> "失败"
+    ProjectPatchState.UNKNOWN -> "写入结果未确认"
 }

@@ -366,6 +366,9 @@ class ConversationTurnService(
             var noticesAcknowledged = false
             val effectiveContext = bindToolRegistrations(toolContext, offeredTools).copy(
                 toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, offeredTools),
+                foregroundCurrent = toolContext.foregroundCurrent?.let { foreground ->
+                    { !terminal.get() && foreground() }
+                },
                 onEvent = { event ->
                     roundEvents(event)
                     if (!terminal.get()) toolContext.onEvent?.invoke(event)
@@ -504,7 +507,7 @@ class ConversationTurnService(
             val inputLimit = modelInputLimit(model, requestParameters)
             val toolTokens = toolDefinitionTokens(tools)
             val effectiveContext = bindToolRegistrations(
-                toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null,
+                toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null, foregroundCurrent = null,
                     delegatedInputMessageId = input.id,
                     toolOutputContextTokens = (inputLimit - tokenEstimator.estimateForModel(initial, model.modelId) - toolTokens).coerceAtLeast(0),
                     fitsModelInput = { messages, includeTools ->

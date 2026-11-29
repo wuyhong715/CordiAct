@@ -31,6 +31,15 @@ import com.cordiact.core.tool.ToolValue
 import com.cordiact.app.file.DEVELOPMENT_SEARCH_TOOL_ID
 import com.cordiact.app.file.DEVELOPMENT_READ_TOOL_ID
 import com.cordiact.app.file.DEVELOPMENT_INSTRUCTIONS_TOOL_ID
+import com.cordiact.app.file.PREPARE_PROJECT_PATCH_TOOL_ID
+import com.cordiact.app.file.APPLY_PROJECT_PATCH_TOOL_ID
+import com.cordiact.app.file.PROJECT_PATCH_STATUS_TOOL_ID
+import com.cordiact.app.file.WORKSPACE_WRITE_TOOL_ID
+import com.cordiact.core.action.ApprovalDecision
+import com.cordiact.core.action.ApprovalGateway
+import com.cordiact.core.action.ApprovalOwner
+import com.cordiact.core.action.ApprovalRequest
+import com.cordiact.core.action.DefaultApprovalGateway
 import com.cordiact.app.tool.AndroidToolDispatcher
 import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.conversation.ModelCall
@@ -193,6 +202,59 @@ class BundledConversationPluginCatalogTest {
         catalog.workspaceProjects.replace(workspace, project, null)
         val revoked = call(DEVELOPMENT_SEARCH_TOOL_ID, "query" to "needle").getValue("error") as ToolValue.ObjectValue
         assertEquals(ToolValue.StringValue("STALE"), revoked.values["code"])
+    }
+
+    @Test
+    fun projectPatchToolsRequireOneExactApprovalAndPersistTheWriteReceipt() {
+        val requests = mutableListOf<ApprovalRequest>()
+        val approval = object : ApprovalGateway by DefaultApprovalGateway() {
+            override fun requestApproval(request: ApprovalRequest, timeoutMillis: Long): ApprovalDecision {
+                requests += request
+                return ApprovalDecision(approved = true)
+            }
+        }
+        val catalog = BundledConversationPlugins.create(conversationStore, context.noBackupFilesDir)
+        val plugins = catalog.create(approvalGateway = approval, mayWriteProject = { true },
+            stateLookup = { manager.get(it)?.state })
+        plugins.forEach { manager.registerBundledSystem(it); manager.enable(it.spec.id) }
+        val workspace = catalog.workspaceManager.create("Patch project").id
+        val session = plugins.filterIsInstance<SessionManagerService>().single().createSession(workspace, "Patch").id
+        val path = "project/file.kt"
+        val revision = checkNotNull(catalog.fileManager.write(workspace, path, "val version = 1\n".encodeToByteArray()).revision)
+        val project = checkNotNull(catalog.workspaceProjects.replace(workspace, null, "project"))
+        val selection = catalog.sessionProjects.bind(workspace, session, null, project.id, ".", trustInstructions = false)
+        val security = SecurityContext(workspace, session, "run", "turn", "call", listOf(Principal("main")),
+            EffectiveSecurityProfile.fullAccess(workspace))
+        val activation = ToolActivationContext(workspace, sessionId = session)
+        val toolDefinitions = catalog.toolManagerService.resolveForTurn(activation)
+            .associate { it.descriptor.id to checkNotNull(it.registration) }
+        val context = ToolInvocationContext(workspace, sessionId = session, securityContext = security,
+            projectSelection = selection, foregroundCurrent = { true }, toolRegistrations = toolDefinitions)
+        fun invoke(tool: String, vararg args: Pair<String, String>) = catalog.toolManagerService.invoke(context, tool,
+            ToolArguments(args.toMap().mapValues { ToolValue.StringValue(it.value) })).values
+
+        assertFalse(WORKSPACE_WRITE_TOOL_ID in toolDefinitions)
+        assertThrows(ToolManagerException::class.java) {
+            invoke(WORKSPACE_WRITE_TOOL_ID, "path" to path, "text" to "bypass", "expectedRevision" to revision)
+        }
+        val prepared = invoke(PREPARE_PROJECT_PATCH_TOOL_ID, "path" to "file.kt", "revision" to revision,
+            "oldText" to "version = 1", "newText" to "version = 2")
+        assertEquals(ToolValue.StringValue("PREPARED"), prepared["state"])
+        val id = (prepared.getValue("operationId") as ToolValue.StringValue).value
+        assertEquals("val version = 1\n", catalog.fileManager.read(workspace, path).bytes.decodeToString())
+        val applied = invoke(APPLY_PROJECT_PATCH_TOOL_ID, "operationId" to id)
+        assertEquals(ToolValue.StringValue("APPLIED"), applied["state"])
+        assertEquals("val version = 2\n", catalog.fileManager.read(workspace, path).bytes.decodeToString())
+        assertEquals(applied, invoke(APPLY_PROJECT_PATCH_TOOL_ID, "operationId" to id))
+        assertEquals(applied, invoke(PROJECT_PATCH_STATUS_TOOL_ID, "operationId" to id))
+        assertEquals(ApprovalOwner(workspace, session), requests.single().owner)
+        assertEquals("\"version = 1\"", requests.single().details["替换前"])
+        assertEquals("\"version = 2\"", requests.single().details["替换后"])
+        catalog.sessionProjects.detach(workspace, session, selection)
+        val receipt = checkNotNull(catalog.projectPatches).recent(workspace, session).single()
+        assertEquals(id, receipt.id)
+        assertEquals(null, receipt.oldText)
+        assertEquals(catalog.fileManager.read(workspace, path).revision, receipt.resultRevision)
     }
 
     @Test

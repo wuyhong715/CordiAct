@@ -299,6 +299,9 @@ private fun ExperienceContent(
                     projects.detach(owner.workspaceId, owner.sessionId, expected)
                 },
                 onDismiss = { sessionProjectOwner = null },
+                readPatchResults = settingsApp.conversationCatalog.projectPatches?.let { patches ->
+                    { patches.recent(owner.workspaceId, owner.sessionId) }
+                },
             )
         }
     }

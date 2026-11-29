@@ -93,7 +93,12 @@ class CredentialVaultRuntime private constructor(
     }
 
     /** A decision for an older permission preset must not authorize plugin publication. */
-    internal fun permitsAuthoredPluginChanges(context: SecurityContext): Boolean {
+    internal fun permitsAuthoredPluginChanges(context: SecurityContext): Boolean = hasCurrentWriteProfile(context)
+
+    internal fun permitsWorkspaceWrite(context: SecurityContext): Boolean =
+        hasCurrentWriteProfile(context) && privilegeSettings.read().revision == context.securitySettingsRevision
+
+    private fun hasCurrentWriteProfile(context: SecurityContext): Boolean {
         val live = effectiveProfile(context.workspaceId, context.modelProviderId, context.modelId)
         return live == context.profile && live.accessEnvelope != com.cordiact.core.security.AccessEnvelope.READ_ONLY
     }

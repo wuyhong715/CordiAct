@@ -1,7 +1,10 @@
 package com.cordiact.app.file
 
 import com.cordiact.core.file.WorkspaceFileException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeBytes
 import org.junit.Assert.assertArrayEquals
@@ -147,5 +150,134 @@ class AndroidWorkspaceFileBackendTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun atomicReplacementOnlyUpdatesAnExistingFileAtTheExactRevision() {
+        val root = createTempDirectory("cordiact-atomic").toFile()
+        try {
+            val created = backend.write(root, "src/file.txt", "before".toByteArray(), null)
+            val original = checkNotNull(created.revision)
+            val replaced = backend.replaceExistingAtomically(root, "src/file.txt", "after".toByteArray(), original)
+            assertEquals("after", root.resolve("src/file.txt").readText())
+            assertEquals(replaced.revision, backend.read(root, "src/file.txt", 0, 100).revision)
+            val stale = assertThrows(WorkspaceFileException::class.java) {
+                backend.replaceExistingAtomically(root, "src/file.txt", "stale".toByteArray(), original)
+            }
+            assertEquals(WorkspaceFileException.Code.REVISION_CONFLICT, stale.code)
+            val missing = assertThrows(WorkspaceFileException::class.java) {
+                backend.replaceExistingAtomically(root, "src/missing.txt", byteArrayOf(1), "missing")
+            }
+            assertEquals(WorkspaceFileException.Code.FILE_NOT_FOUND, missing.code)
+            assertFalse(root.resolve("src/missing.txt").exists())
+            assertThrows(WorkspaceFileException::class.java) {
+                backend.replaceExistingAtomically(root, "missing/sub/file.txt", byteArrayOf(1), original)
+            }
+            assertFalse(root.resolve("missing").exists())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun atomicReplacementRejectsTargetAndAncestorSymlinks() {
+        val root = createTempDirectory("cordiact-atomic-link").toFile()
+        val outside = createTempDirectory("cordiact-atomic-outside").toFile()
+        try {
+            val source = root.resolve("source.txt")
+            source.writeText("source")
+            val revision = backend.read(root, "source.txt", 0, 100).revision
+            val link = root.toPath().resolve("link.txt")
+            try {
+                Files.createSymbolicLink(link, outside.toPath().resolve("outside.txt"))
+                Files.createSymbolicLink(root.toPath().resolve("linked-dir"), outside.toPath())
+            } catch (_: UnsupportedOperationException) {
+                return
+            } catch (_: java.nio.file.FileSystemException) {
+                return
+            }
+            val failure = assertThrows(WorkspaceFileException::class.java) {
+                backend.replaceExistingAtomically(root, "link.txt", "changed".toByteArray(), revision)
+            }
+            assertEquals(WorkspaceFileException.Code.SYMLINK_NOT_ALLOWED, failure.code)
+            val throughParent = assertThrows(WorkspaceFileException::class.java) {
+                backend.replaceExistingAtomically(root, "linked-dir/outside.txt", "changed".toByteArray(), revision)
+            }
+            assertEquals(WorkspaceFileException.Code.SYMLINK_NOT_ALLOWED, throughParent.code)
+            assertFalse(outside.resolve("outside.txt").exists())
+            assertEquals("source", source.readText())
+        } finally {
+            root.deleteRecursively()
+            outside.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun atomicReplacementKeepsTheOriginalWhenTheMoveIsUnsupported() {
+        val root = createTempDirectory("cordiact-atomic-unavailable").toFile()
+        try {
+            val path = "file.txt"
+            val target = root.resolve(path)
+            val bytes = "original".toByteArray()
+            target.writeBytes(bytes)
+            val original = backend.read(root, path, 0, 100).revision
+            val rejectingBackend = AndroidWorkspaceFileBackend { staged, destination ->
+                assertEquals(target.parentFile.canonicalFile, staged.parentFile)
+                assertEquals(target.canonicalFile, destination)
+                throw AtomicMoveNotSupportedException(staged.path, destination.path, "fixture")
+            }
+            val unsupported = assertThrows(WorkspaceFileException::class.java) {
+                rejectingBackend.replaceExistingAtomically(root, path, "replacement".toByteArray(), original)
+            }
+            assertEquals(WorkspaceFileException.Code.ATOMIC_REPLACEMENT_UNAVAILABLE, unsupported.code)
+            assertArrayEquals(bytes, target.readBytes())
+            assertEquals(listOf(path), root.list()?.toList())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun atomicReplacementChecksAuthorizationAfterStagingAndRetainsTheOriginalOnRejection() {
+        val root = createTempDirectory("cordiact-atomic-revoke").toFile()
+        try {
+            val path = "file.txt"
+            val target = root.resolve(path)
+            val original = "original".toByteArray()
+            val replacement = "replacement".toByteArray()
+            target.writeBytes(original)
+            val revision = backend.read(root, path, 0, 100).revision
+            var attempts = 0
+            val guardingBackend = AndroidWorkspaceFileBackend { _, _ -> attempts++ }
+            for (code in listOf(WorkspaceFileException.Code.WRITE_AUTHORIZATION_CHANGED, WorkspaceFileException.Code.OPERATION_CANCELLED)) {
+                val rejected = assertThrows(WorkspaceFileException::class.java) {
+                    guardingBackend.replaceExistingAtomically(root, path, replacement, revision) {
+                        val staged = root.listFiles()!!.single { it.name != path }
+                        assertTrue(staged.name.startsWith(".cordiact-"))
+                        assertArrayEquals(replacement, staged.readBytes())
+                        assertArrayEquals(original, target.readBytes())
+                        throw WorkspaceFileException(code, "fixture rejected")
+                    }
+                }
+                assertEquals(code, rejected.code)
+                assertEquals(listOf(path), root.list()?.toList())
+                assertArrayEquals(original, target.readBytes())
+            }
+            assertEquals(0, attempts)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun atomicReplacementPreservesPosixPermissionsWhenSupported() {
+        val root = createTempDirectory("cordiact-atomic-mode").toFile()
+        try {
+            val path = "run.sh"
+            val target = root.toPath().resolve(path)
+            Files.write(target, "before".toByteArray())
+            if (Files.getFileAttributeView(target, PosixFileAttributeView::class.java) == null) return
+            val permissions = PosixFilePermissions.fromString("r-xr-----")
+            Files.setPosixFilePermissions(target, permissions)
+            val original = backend.read(root, path, 0, 100).revision
+
+            backend.replaceExistingAtomically(root, path, "after".toByteArray(), original)
+
+            assertEquals(permissions, Files.getPosixFilePermissions(target))
+        } finally { root.deleteRecursively() }
     }
 }

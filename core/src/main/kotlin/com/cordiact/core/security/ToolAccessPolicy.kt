@@ -8,6 +8,8 @@ enum class ToolEffectClass {
     /** An operation whose implementation confines work to reading local workspace data. */
     BOUNDED_WORKSPACE_READ,
     WORKSPACE_WRITE,
+    /** A host executor that binds its own exact user approval to the workspace change. */
+    APPROVED_WORKSPACE_WRITE,
     DEVICE_READ,
     DEVICE_WRITE,
     NETWORK,
@@ -49,7 +51,7 @@ class EnvelopeToolAccessPolicy(
         val decision = evaluateEnvelope(context, effect)
         if (decision != ToolAccessDecision.Allow) return decision
         return if (context.profile.preset == PermissionPreset.AUTO_APPROVAL &&
-            ownerPluginId != CREDENTIAL_VAULT_PLUGIN_ID
+            ownerPluginId != CREDENTIAL_VAULT_PLUGIN_ID && effect != ToolEffectClass.APPROVED_WORKSPACE_WRITE
         ) ToolAccessDecision.RequireReview(effect) else ToolAccessDecision.Allow
     }
 
@@ -63,7 +65,7 @@ class EnvelopeToolAccessPolicy(
             ToolEffectClass.CREDENTIAL,
             -> ToolAccessDecision.Allow
 
-            ToolEffectClass.WORKSPACE_WRITE -> {
+            ToolEffectClass.WORKSPACE_WRITE, ToolEffectClass.APPROVED_WORKSPACE_WRITE -> {
                 if (envelope == AccessEnvelope.READ_ONLY) {
                     ToolAccessDecision.Deny("READ_ONLY_WRITE_DENIED")
                 } else {

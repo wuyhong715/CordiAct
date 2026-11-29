@@ -609,6 +609,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 }
             },
             approvalGateway = approvalGateway,
+            mayWriteProject = credentialRuntime::permitsWorkspaceWrite,
             extraPlugins = listOf(credentialRuntime.credentialPlugin, credentialRuntime.auditPlugin),
             autoReview = credentialRuntime::reviewTool,
             invalidateSessionResources = { session ->
@@ -736,6 +737,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 authoredPluginTurn = authoring,
                 securityContext = security,
                 projectSelection = project?.selection,
+                foregroundCurrent = authoring?.let { owner -> { owner.isOpen } },
             )
             val selectedPreset = conversationCatalog.sessionPackagePresets.selection(envelope.context.workspaceId, envelope.context.sessionId)
             val sessionPreset = selectedPreset?.let {
@@ -859,6 +861,8 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             com.cordiact.interaction.CommandExecutionResult(completed = true, message = receipt)
         }
         com.cordiact.app.automation.tasks.AutomationTaskScheduling.install(this)
+        runCatching { conversationCatalog.projectPatches?.recoverInterrupted() }
+            .onFailure { Log.e(TAG, "Recovering interrupted project patches failed", it) }
         // Nothing can legitimately be RUNNING at startup, so anything that says it is belongs to
         // the process that died. Recovering here queues a notice so the parent learns a child was
         // interrupted instead of waiting for it forever.

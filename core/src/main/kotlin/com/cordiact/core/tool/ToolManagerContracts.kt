@@ -209,6 +209,10 @@ data class ToolInvocationContext(
     @Transient val toolOutputContextTokens: Int? = null,
     /** Host-selected developer tool scope, frozen for this turn. */
     @Transient val projectSelection: com.cordiact.core.development.SessionProjectSelection? = null,
+    /** Lock-free foreground turn liveness, supplied by the host and cleared upon delegation. */
+    @Transient val foregroundCurrent: (() -> Boolean)? = null,
+    /** Revalidates this invocation after its own approval. Issued only to host-approved writes. */
+    @Transient val recheckApprovedWrite: (() -> Unit)? = null,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =
@@ -286,7 +290,11 @@ fun interface ToolCapabilityGate {
 }
 
 /** One global definition and its optional per-turn policy, installed together by the host. */
-data class GlobalToolPublication(val definition: ToolDefinition, val visibility: ToolVisibilityGate? = null)
+data class GlobalToolPublication(
+    val definition: ToolDefinition,
+    val visibility: ToolVisibilityGate? = null,
+    val hostEffect: com.cordiact.core.security.ToolEffectClass? = null,
+)
 
 interface ToolDefinitionRegistry {
     fun register(definition: ToolDefinition)
@@ -342,8 +350,8 @@ class InMemoryToolDefinitionRegistry : ToolDefinitionRegistry {
 
     @Synchronized override fun publishGlobalBatch(entries: List<GlobalToolPublication>): AutoCloseable {
         val staged = linkedMapOf<String, Pair<ToolDefinition, ToolVisibilityGate?>>()
-        for ((definition, visibility) in entries) {
-            val bound = bind(definition, globalScope, hostEffect = null)
+        for ((definition, visibility, hostEffect) in entries) {
+            val bound = bind(definition, globalScope, hostEffect)
             val id = bound.descriptor.id
             require(id !in staged) { "Duplicate tool '$id' in global publication" }
             require(definitions[id].orEmpty().keys.none(globalScope::overlaps)) {
@@ -725,10 +733,11 @@ class ToolManagerPlugin(
         if (accessPolicy != null && securityContext == null) {
             throw failure(ToolManagerException.Code.APPROVAL_DENIED, "SECURITY_CONTEXT_REQUIRED")
         }
+        val hostEffect = definition.registration?.hostEffect
         var reviewEffect: com.cordiact.core.security.ToolEffectClass? = null
         if (accessPolicy != null && securityContext != null) {
             when (val access = accessPolicy.evaluate(
-                securityContext, descriptor.id, descriptor.ownerPluginId, definition.registration?.hostEffect,
+                securityContext, descriptor.id, descriptor.ownerPluginId, hostEffect,
             )) {
                 is com.cordiact.core.security.ToolAccessDecision.Deny -> throw failure(
                     ToolManagerException.Code.APPROVAL_DENIED,
@@ -785,7 +794,11 @@ class ToolManagerPlugin(
             policyGuard?.invoke()
             // The executor receives its authorization context, never the loop's event channel
             // or receipt identity. A nested call is not the tool shown on this trace row.
-            definition.executor.invoke(context.copy(onEvent = null, historyInvocation = null), arguments)
+            definition.executor.invoke(context.copy(onEvent = null, historyInvocation = null,
+                recheckApprovedWrite = if (hostEffect == com.cordiact.core.security.ToolEffectClass.APPROVED_WORKSPACE_WRITE) {
+                    { recheck(); policyGuard?.invoke() }
+                } else null,
+            ), arguments)
         }
         val executedResult = java.util.concurrent.atomic.AtomicReference<ToolResult?>()
         val execute = {

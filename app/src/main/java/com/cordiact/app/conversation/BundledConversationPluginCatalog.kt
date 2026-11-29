@@ -394,6 +394,8 @@ class BundledConversationPlugins private constructor(
     val jobRegistry: JobRegistry by lazy {
         DefaultJobRegistry(spillStore = spillStore, jobStore = conversationStore)
     }
+    internal var projectPatches: com.cordiact.core.development.ProjectPatchService? = null
+        private set
 
     fun create(
         approvalGateway: com.cordiact.core.action.ApprovalGateway? = null,
@@ -402,11 +404,31 @@ class BundledConversationPlugins private constructor(
         extraPlugins: List<ManagedPlugin> = emptyList(),
         capabilityGate: com.cordiact.core.tool.ToolCapabilityGate = com.cordiact.core.tool.ToolCapabilityGate { _, required -> required.isEmpty() },
         invalidateSessionResources: (com.cordiact.core.conversation.ConversationSession) -> Unit = {},
+        mayWriteProject: (com.cordiact.core.security.SecurityContext) -> Boolean = { false },
     ): List<ManagedPlugin> {
         registerContextTools(registry, spillStore)
         registerJobTools(registry, jobRegistry)
-        registerWorkspaceFileTools(registry, fileManager)
+        registerWorkspaceFileTools(registry, fileManager, sessionProjects)
         registerDevelopmentTools(registry, workspaceDevelopment, sessionProjects)
+        if (approvalGateway != null) {
+            val patches = com.cordiact.core.development.ProjectPatchService(fileManager, workspaceProjects,
+                sessionProjects, conversationStore.projectPatchOperationStore, approvalGateway)
+            projectPatches = patches
+            fun isUserSession(activation: com.cordiact.core.tool.ToolActivationContext): Boolean {
+                val session = activation.sessionId?.let(conversationStore::get) ?: return false
+                return session.workspaceId == activation.workspaceId && session.kind == com.cordiact.core.conversation.SessionKind.USER &&
+                    session.archivedAtMillis == null
+            }
+            com.cordiact.app.file.registerProjectPatchTools(registry, patches,
+                projectVisible = { activation -> isUserSession(activation) &&
+                    activation.sessionId?.let(conversationStore.sessionProjectStore::selection) != null },
+                statusVisible = { activation -> isUserSession(activation) && activation.sessionId?.let { sessionId ->
+                    conversationStore.sessionProjectStore.selection(sessionId) != null ||
+                        patches.recent(activation.workspaceId, sessionId, limit = 1).isNotEmpty()
+                } == true },
+                mayWrite = mayWriteProject,
+            )
+        }
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
         registerSkillTools(registry, skillPlugin)
         toolManagerPlugin = ToolManagerPlugin(

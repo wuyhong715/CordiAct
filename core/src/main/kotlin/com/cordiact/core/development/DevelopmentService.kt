@@ -127,18 +127,11 @@ class DevelopmentService(
         workspaceId: String, path: String, revision: String, oldText: String, newText: String,
         project: WorkspaceProjectBinding? = null,
     ): TextPatchPreview {
-        if (oldText.isEmpty() || oldText == newText || oldText.length > MAX_PATCH_CHARS || newText.length > MAX_PATCH_CHARS) {
-            invalid("Provide different bounded replacement text and a nonempty original span")
-        }
+        validateTextReplacement(oldText, newText)
         val source = readSource(sourceRoot(workspaceId, project), path)
         if (revision != source.revision) throw DevelopmentException(DevelopmentException.Code.STALE, "File revision changed")
-        val start = source.text.indexOf(oldText)
-        if (start < 0) throw DevelopmentException(DevelopmentException.Code.NO_MATCH, "Original span was not found")
-        if (source.text.indexOf(oldText, start + 1) >= 0) {
-            throw DevelopmentException(DevelopmentException.Code.AMBIGUOUS_MATCH, "Original span occurs more than once")
-        }
-        val line = source.text.substring(0, start).lineSequence().count()
-        return TextPatchPreview(path, source.revision, line, oldText, newText)
+        val start = uniqueOriginalSpan(source.text, oldText)
+        return TextPatchPreview(path, source.revision, replacementLine(source.text, start), oldText, newText)
     }
 
     private data class Source(val text: String, val revision: String)
@@ -221,10 +214,34 @@ class DevelopmentService(
         const val MAX_READ_LINES = 100
         const val MAX_PATCH_CHARS = 4_096
         private const val MAX_SEARCH_ENTRIES = 2_000
-        private const val MAX_SOURCE_BYTES = 128 * 1024
+        internal const val MAX_SOURCE_BYTES = 128 * 1024
         private const val MAX_READ_CHARS = 16 * 1024
         private const val MATCH_CONTEXT_CHARS = 120
         private const val INSTRUCTION_BYTES = 8 * 1024
         private const val TOTAL_INSTRUCTION_BYTES = 16 * 1024
     }
+}
+
+internal fun validateTextReplacement(oldText: String, newText: String) {
+    if (oldText.isEmpty() || oldText == newText ||
+        oldText.length > DevelopmentService.MAX_PATCH_CHARS || newText.length > DevelopmentService.MAX_PATCH_CHARS) {
+        throw DevelopmentException(DevelopmentException.Code.INVALID_ARGUMENT,
+            "Provide different bounded replacement text and a nonempty original span")
+    }
+}
+
+internal fun uniqueOriginalSpan(source: String, oldText: String): Int {
+    val start = source.indexOf(oldText)
+    if (start < 0) throw DevelopmentException(DevelopmentException.Code.NO_MATCH, "Original span was not found")
+    if (source.indexOf(oldText, start + 1) >= 0) {
+        throw DevelopmentException(DevelopmentException.Code.AMBIGUOUS_MATCH, "Original span occurs more than once")
+    }
+    return start
+}
+
+internal fun replacementLine(source: String, offset: Int): Int {
+    // The second byte-sized character of CRLF belongs to the same delimiter as the first.
+    val before = if (offset > 0 && offset < source.length && source[offset - 1] == '\r' && source[offset] == '\n')
+        offset - 1 else offset
+    return source.substring(0, before).lineSequence().count()
 }

@@ -28,6 +28,7 @@ import com.cordiact.core.conversation.normalizeSessionTitle
 import com.cordiact.core.conversation.firstUserSentenceTitle
 import com.cordiact.core.conversation.SessionTitleProvider
 import com.cordiact.core.conversation.SessionKind
+import com.cordiact.core.development.ProjectPatchOperationStore
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
@@ -46,6 +47,7 @@ class AndroidConversationSessionStore(
 
     override val parentAgentInbox: com.cordiact.core.inbox.ParentAgentInbox = AndroidParentAgentInbox { writableDatabase }
     override val sessionProjectStore: com.cordiact.core.development.SessionProjectStore = AndroidSessionProjectStore { writableDatabase }
+    override val projectPatchOperationStore: ProjectPatchOperationStore = AndroidProjectPatchOperationStore { writableDatabase }
 
     override fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage =
         AndroidAttachmentCatalog(this, blobs, audit)
@@ -68,6 +70,7 @@ class AndroidConversationSessionStore(
         createAgentRunSchema(db)
         AndroidParentAgentInbox.create(db)
         AndroidSessionProjectStore.create(db)
+        AndroidProjectPatchOperationStore.create(db)
         createContextCompactionSchema(db)
         createJobSchema(db)
         AttachmentDatabaseSchema.create(db)
@@ -90,6 +93,7 @@ class AndroidConversationSessionStore(
         }
         if (oldVersion < 12 && newVersion >= 12) AndroidParentAgentInbox.create(db)
         if (oldVersion < 13 && newVersion >= 13) AndroidSessionProjectStore.create(db)
+        if (oldVersion < 14 && newVersion >= 14) AndroidProjectPatchOperationStore.create(db)
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
     }
 
@@ -1339,7 +1343,7 @@ class AndroidConversationSessionStore(
 
     private companion object {
         const val DATABASE_NAME = "cordiact-conversations.db"
-        const val DATABASE_VERSION = 13
+        const val DATABASE_VERSION = 14
         const val TABLE_WORKSPACES = "workspaces"
         const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
         const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"
