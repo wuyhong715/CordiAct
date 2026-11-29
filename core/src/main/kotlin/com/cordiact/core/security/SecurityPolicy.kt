@@ -88,7 +88,15 @@ class SecurityPolicyEngine {
         // into ordinary low-risk tool calls.
         return when (context.profile.authority) {
             ApprovalAuthority.HUMAN -> PolicyDecision.RequireHuman("HUMAN_APPROVAL_REQUIRED")
-            ApprovalAuthority.EXTERNAL_REVIEW_MODEL -> PolicyDecision.RequireReviewer("REVIEW_MODEL_REQUIRED")
+            ApprovalAuthority.EXTERNAL_REVIEW_MODEL -> {
+                val eligible = intent.scope is CredentialScopeRef.Workspace && when (intent.operation) {
+                    CredentialOperation.LIST, CredentialOperation.READ_METADATA -> true
+                    CredentialOperation.TOOL_EXECUTION -> intent.toolEffect == ToolEffectClass.BOUNDED_WORKSPACE_READ
+                    CredentialOperation.READ_PLAINTEXT, CredentialOperation.WRITE, CredentialOperation.DELETE, CredentialOperation.USE -> false
+                }
+                if (eligible) PolicyDecision.RequireReviewer("REVIEW_MODEL_REQUIRED")
+                else PolicyDecision.RequireHuman("HUMAN_SCOPE_CONFIRMATION_REQUIRED")
+            }
             ApprovalAuthority.DETERMINISTIC_POLICY -> deny("SENSITIVE_OPERATION_REQUIRES_APPROVAL")
         }
     }

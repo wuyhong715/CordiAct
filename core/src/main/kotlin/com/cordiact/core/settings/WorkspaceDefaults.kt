@@ -7,6 +7,7 @@ import com.cordiact.core.conversation.ReasoningEffort
 import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileService
+import com.cordiact.core.toolloop.ToolLoopLimits
 import org.tomlj.Toml
 import org.tomlj.TomlTable
 import java.nio.ByteBuffer
@@ -55,6 +56,10 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
         }
         return value.toInt()
     }
+
+    /** Resolves a turn's bounded tool settings against the host defaults, without granting tools. */
+    fun toolLoopLimits(workspaceId: String, defaults: ToolLoopLimits): ToolLoopLimits =
+        runCatching { toolLoop(readDocument(workspaceId, Document.AGENT).table, defaults) }.getOrDefault(defaults)
 
     fun setPreset(workspaceId: String, revision: String?, id: String?) =
         update(workspaceId, Document.AGENT, revision) { it.withValue("presetId", id) }
@@ -106,7 +111,21 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
         files.write(workspaceId, document.path, bytes, expectedRevision = revision)
     }
 
-    private fun preset(table: TomlTable): String? = table.optionalText("presetId")
+    private fun preset(table: TomlTable): String? {
+        toolLoop(table, ToolLoopLimits())
+        return table.optionalText("presetId")
+    }
+
+    private fun toolLoop(table: TomlTable, defaults: ToolLoopLimits): ToolLoopLimits {
+        val settings = table.getTable("toolLoop") ?: return defaults
+        return ToolLoopLimits(
+            maxRounds = settings.boundedInt("maxRounds", 1..64) ?: defaults.maxRounds,
+            maxToolCalls = settings.boundedInt("maxToolCalls", 1..256) ?: defaults.maxToolCalls,
+            maxResultChars = settings.boundedInt("maxResultChars", 1..MODEL_RESULT_CHAR_LIMIT)
+                ?.coerceAtMost(defaults.maxResultChars) ?: defaults.maxResultChars,
+            foldToolResultsAfter = settings.boundedInt("foldToolResultsAfter", 0..64) ?: defaults.foldToolResultsAfter,
+        )
+    }
     private fun models(table: TomlTable): Models = Models(
         table.getTable("defaultModel")?.let {
             val provider = it.optionalText("providerId")
@@ -130,6 +149,11 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
         it.toDouble()
     }
 
+    private fun TomlTable.boundedInt(key: String, range: IntRange): Int? = getLong(key)?.let {
+        require(it in range.first.toLong()..range.last.toLong()) { "$key is outside the supported range" }
+        it.toInt()
+    }
+
     private fun TomlTable.optionalText(key: String): String? = getString(key)?.also {
         require(it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl))
     }
@@ -145,7 +169,10 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
         }
     }
 
-    private companion object { const val MAX_BYTES = 48 * 1024 }
+    private companion object {
+        const val MAX_BYTES = 48 * 1024
+        val MODEL_RESULT_CHAR_LIMIT = ToolLoopLimits().maxResultChars
+    }
 
 }
 

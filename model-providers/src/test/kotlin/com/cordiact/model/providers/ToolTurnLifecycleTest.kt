@@ -9,6 +9,11 @@ import com.cordiact.core.conversation.*
 import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileService
+import com.cordiact.core.inbox.DeliveredParentMessage
+import com.cordiact.core.inbox.InboxItem
+import com.cordiact.core.inbox.InboxItemKind
+import com.cordiact.core.inbox.ParentAgentInbox
+import com.cordiact.core.inbox.ParentMessageClaim
 import com.cordiact.core.plugin.AuthoredPluginForeground
 import com.cordiact.core.plugin.PluginState
 import com.cordiact.core.plugin.ContextPlugin
@@ -47,6 +52,46 @@ class ToolTurnLifecycleTest {
     private fun loop() = ToolLoopPlugin().apply { onEnable() }
     private fun toolResult(call: ModelToolCall) = ModelMessage(MessageRole.TOOL, "ok", toolCallId = call.id, toolName = call.name)
 
+    @Test fun `delivered parent guidance is projected by input without a synthetic transcript entry`() {
+        val sessions = Sessions()
+        val original = sessions.appendMessage("s", MessageRole.USER, "first task")
+        sessions.appendMessage("s", MessageRole.ASSISTANT, "first result")
+        val requests = mutableListOf<ModelGenerationRequest>()
+        val adapter = object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                requests += request
+                onEvent(ModelEvent.Delta("follow-up result"))
+                onEvent(ModelEvent.Completed())
+                return ModelCall {}
+            }
+        }
+        val inbox = object : ParentAgentInbox {
+            override fun enqueue(workspaceId: String, senderSessionId: String, childSessionId: String,
+                message: String, createdAtMillis: Long, maxPending: Int): Long = error("unexpected enqueue")
+            override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim? {
+                assertEquals(sessions.stored.last().id, turnMessageId)
+                return null
+            }
+            override fun settle(claim: ParentMessageClaim, delivered: Boolean) = error("unexpected settlement")
+            override fun release(claim: ParentMessageClaim) = error("unexpected release")
+            override fun delivered(childSessionId: String) = listOf(DeliveredParentMessage(original.id,
+                InboxItem(1L, InboxItemKind.PARENT_MESSAGE, childSessionId, "parent", "Guidance", "original clarification")))
+            override fun recoverInterruptedClaims() = error("unexpected recovery")
+        }
+        val service = ConversationTurnService(sessions, adapter, parentMessages = inbox)
+        val loop = ToolLoopPlugin(parentMessages = inbox).apply { onEnable() }
+        service.runTurnToCompletion("s", ModelId("p", "m"), "follow up", emptyList(), loop,
+            ToolDispatcher { _, _ -> error("unexpected tool") }, ToolInvocationContext("ws", sessionId = "s"))
+
+        val history = requests.single().messages.map { it.content }
+        assertEquals("first task", history[0])
+        assertContains(history[1], "<parent_message source=\"parent\">")
+        assertContains(history[1], "original clarification")
+        assertEquals(listOf("first result", "follow up"), history.drop(2))
+        assertEquals(listOf("first task", "first result", "follow up", "follow-up result"), sessions.stored.map { it.content })
+    }
+
     @Test fun `review sends only the chosen patch and stores the command and result`() {
         val sessions = Sessions().apply { appendMessage("s", MessageRole.USER, "previous private message", null) }
         val requests = mutableListOf<ModelGenerationRequest>()
@@ -70,7 +115,8 @@ class ToolTurnLifecycleTest {
             service.submitCodeReview("s", model, "/review change.patch", source.read("other", "change.patch")) {}
         }
         val parameters = GenerationParameters(maxOutputTokens = 400)
-        service.submitCodeReview("s", model, "/review change.patch", source.read("ws", "change.patch"), parameters) {}
+        val events = mutableListOf<ModelEvent>()
+        service.submitCodeReview("s", model, "/review change.patch", source.read("ws", "change.patch"), parameters) { events += it }
         val request = requests.single()
         assertEquals(parameters, request.parameters)
         assertTrue(request.tools.isEmpty())
@@ -78,6 +124,7 @@ class ToolTurnLifecycleTest {
         assertTrue(request.messages.none { "previous private message" in it.content })
         assertTrue("new content" in request.messages.last().content)
         assertEquals(listOf("previous private message", "/review change.patch", "One actionable finding"), sessions.stored.map { it.content })
+        assertEquals(sessions.stored.last().id, events.filterIsInstance<ModelEvent.Completed>().single().savedReplyId)
         val metadata = JsonParser.parseString(sessions.stored[1].metadataJson).asJsonObject.getAsJsonObject("code_review")
         assertEquals("observed-revision", metadata.get("revision").asString)
         assertFalse(metadata.has("patch"))
@@ -254,6 +301,7 @@ class ToolTurnLifecycleTest {
             ToolInvocationContext("ws", sessionId = "s", authoredPluginTurn = authoring)) { event ->
             if (event is ModelEvent.Completed) {
                 assertEquals("answer", sessions.stored.last().content)
+                assertEquals(sessions.stored.last().id, event.savedReplyId)
                 assertFalse(authoring.isOpen)
                 val trace = com.google.gson.JsonParser.parseString(sessions.stored.last().metadataJson).asJsonObject.getAsJsonObject("trace")
                 assertEquals(30L, trace.get("inputTokens").asLong)

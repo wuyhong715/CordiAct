@@ -23,14 +23,14 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
             com.cordiact.app.memory.MemoryTools.SEARCH, com.cordiact.app.memory.MemoryTools.READ,
         ) -> ToolEffectClass.WORKSPACE_READ
         ownerPluginId == "core.file-manager" && toolId == com.cordiact.app.memory.MemoryTools.PROPOSE -> ToolEffectClass.PURE
-        toolId == "workspace.files.write_text" -> ToolEffectClass.WORKSPACE_WRITE
-        toolId in setOf("workspace.files.list", "workspace.files.read_text") -> ToolEffectClass.WORKSPACE_READ
+        ownerPluginId == com.cordiact.core.file.FILE_MANAGER_PLUGIN_ID && toolId == "workspace.files.write_text" -> ToolEffectClass.WORKSPACE_WRITE
         ownerPluginId == com.cordiact.core.file.FILE_MANAGER_PLUGIN_ID && toolId in setOf(
+            "workspace.files.list", "workspace.files.read_text",
             com.cordiact.app.file.DEVELOPMENT_SEARCH_TOOL_ID,
             com.cordiact.app.file.DEVELOPMENT_READ_TOOL_ID,
             com.cordiact.app.file.DEVELOPMENT_PREVIEW_TOOL_ID,
             com.cordiact.app.file.DEVELOPMENT_INSTRUCTIONS_TOOL_ID,
-        ) -> ToolEffectClass.WORKSPACE_READ
+        ) -> ToolEffectClass.BOUNDED_WORKSPACE_READ
         toolId in setOf("search.web", "search.fetch") -> ToolEffectClass.NETWORK
         toolId.startsWith("ssh_") -> ToolEffectClass.COMMAND
         toolId.startsWith("browser_") -> if (toolId in BROWSER_READ_ONLY) {

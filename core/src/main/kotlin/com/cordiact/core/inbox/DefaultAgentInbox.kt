@@ -64,13 +64,5 @@ class DefaultAgentInbox(
         }
     }
 
-    override fun discard(sessionId: String, kind: InboxItemKind) {
-        synchronized(lock) {
-            val queue = queues[sessionId] ?: return
-            queue.removeAll { it.kind == kind }
-            if (queue.isEmpty()) queues.remove(sessionId)
-        }
-    }
-
     override fun size(sessionId: String): Int = synchronized(lock) { queues[sessionId]?.size ?: 0 }
 }

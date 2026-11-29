@@ -164,6 +164,7 @@ class ToolLoopPlugin(
      * turn can be extended mid-flight: the model request itself is never interrupted.
      */
     private val inbox: com.cordiact.core.inbox.AgentInbox? = null,
+    private val parentMessages: com.cordiact.core.inbox.ParentAgentInbox? = null,
     private val maxReportsPerRound: Int = 8,
     /**
      * Called once reports have actually been handed to a model request.
@@ -171,6 +172,7 @@ class ToolLoopPlugin(
      * A corresponding start-of-turn notice can be retired here once the provider returns.
      */
     private val onReportsDelivered: ((List<com.cordiact.core.inbox.InboxItem>) -> Unit)? = null,
+    private val limitsForWorkspace: ((String, ToolLoopLimits) -> ToolLoopLimits)? = null,
 ) : ManagedPlugin, ToolLoopService {
 
     override val spec: PluginSpec = toolLoopPluginSpec()
@@ -195,6 +197,7 @@ class ToolLoopPlugin(
     ): ToolLoopOutcome {
         check(enabled) { "Tool loop plugin is not enabled" }
 
+        val turnLimits = limitsForWorkspace?.invoke(context.workspaceId, limits) ?: limits
         val messages = initialMessages.toMutableList()
         var rounds = 0
         var calls = 0
@@ -203,29 +206,44 @@ class ToolLoopPlugin(
         val lifecycleIds = hashSetOf<String>()
 
         fun runRound(request: (List<ModelMessage>) -> ToolLoopRound): ToolLoopRound {
-            val delivered = context.sessionId?.let { inbox?.drain(it, maxReportsPerRound) }.orEmpty()
-            com.cordiact.core.inbox.ChildReportRenderer.render(delivered)?.let {
-                messages += ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
-            }
-            val response = try {
-                request(messages.toList())
+            val childId = context.sessionId
+            val inputId = context.delegatedInputMessageId
+            val guidance = if (childId != null && inputId != null) parentMessages?.claim(childId, inputId, maxReportsPerRound) else null
+            var delivered = emptyList<com.cordiact.core.inbox.InboxItem>()
+            val prepared = try {
+                delivered = childId?.let { inbox?.drain(it, maxReportsPerRound) }.orEmpty()
+                listOf(delivered, guidance?.items.orEmpty()).forEach { items ->
+                    com.cordiact.core.inbox.ChildReportRenderer.render(items)?.let {
+                        messages += ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
+                    }
+                }
+                messages.toList()
             } catch (failure: Exception) {
                 if (delivered.isNotEmpty()) inbox?.requeue(delivered)
+                if (guidance != null) parentMessages?.release(guidance)
                 throw failure
             }
+            val response = try {
+                request(prepared)
+            } catch (failure: Exception) {
+                if (delivered.isNotEmpty()) inbox?.requeue(delivered)
+                if (guidance != null) parentMessages?.settle(guidance, delivered = false)
+                throw failure
+            }
+            if (guidance != null) parentMessages?.settle(guidance, delivered = true)
             if (delivered.isNotEmpty()) {
                 runCatching { onReportsDelivered?.invoke(delivered) }
             }
             return response
         }
 
-        while (rounds < limits.maxRounds) {
+        while (rounds < turnLimits.maxRounds) {
             rounds++
 
             // Fold results the model has already moved past, so a long turn does not pay for
             // text it stopped reading several calls ago.
-            if (limits.foldToolResultsAfter > 0) {
-                val folded = com.cordiact.core.context.ToolResultFolder.fold(messages, limits.foldToolResultsAfter)
+            if (turnLimits.foldToolResultsAfter > 0) {
+                val folded = com.cordiact.core.context.ToolResultFolder.fold(messages, turnLimits.foldToolResultsAfter)
                 if (folded !== messages) {
                     messages.clear()
                     messages.addAll(folded)
@@ -257,7 +275,7 @@ class ToolLoopPlugin(
             )
 
             for (call in round.calls) {
-                if (calls >= limits.maxToolCalls) {
+                if (calls >= turnLimits.maxToolCalls) {
                     messages += ModelMessage(
                         role = com.cordiact.core.conversation.MessageRole.TOOL,
                         content = "Tool call limit reached; no further tools will run this turn.",
@@ -310,19 +328,19 @@ class ToolLoopPlugin(
                 result.metadataJson?.let { evidence += ToolEvidence(call.name, it) }
                 val targetSessionId = context.sessionId ?: "ephemeral"
                 val gatedResult = gate?.takeUnless { dispatched.suppressToolHistorySummary }
-                    ?.gate(targetSessionId, result, limits.maxResultChars)
-                    ?: if (result.content.length > limits.maxResultChars) {
+                    ?.gate(targetSessionId, result, turnLimits.maxResultChars)
+                    ?: if (result.content.length > turnLimits.maxResultChars) {
                         result.copy(
-                            content = result.content.substring(0, limits.maxResultChars) +
-                                "\n...[truncated ${result.content.length - limits.maxResultChars} chars]"
+                            content = result.content.substring(0, turnLimits.maxResultChars) +
+                                "\n...[truncated ${result.content.length - turnLimits.maxResultChars} chars]"
                         )
                     } else result
                 messages += gatedResult
             }
 
             val limit = when {
-                calls >= limits.maxToolCalls -> ToolLoopStop.CALL_LIMIT
-                rounds >= limits.maxRounds -> ToolLoopStop.ROUND_LIMIT
+                calls >= turnLimits.maxToolCalls -> ToolLoopStop.CALL_LIMIT
+                rounds >= turnLimits.maxRounds -> ToolLoopStop.ROUND_LIMIT
                 else -> continue
             }
             if (finalizeWithoutTools != null) {

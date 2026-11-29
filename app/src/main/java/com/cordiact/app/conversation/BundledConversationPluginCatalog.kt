@@ -388,7 +388,7 @@ class BundledConversationPlugins private constructor(
 
     fun create(
         approvalGateway: com.cordiact.core.action.ApprovalGateway? = null,
-        autoReview: ((com.cordiact.core.security.SecurityContext, String, com.cordiact.core.tool.ToolArguments, () -> com.cordiact.core.tool.ToolResult) -> com.cordiact.core.tool.ToolResult)? = null,
+        autoReview: ((com.cordiact.core.security.SecurityContext, String, com.cordiact.core.security.ToolEffectClass, ToolArguments, () -> ToolResult) -> ToolResult)? = null,
         stateLookup: ToolPluginStateLookup,
         extraPlugins: List<ManagedPlugin> = emptyList(),
         capabilityGate: com.cordiact.core.tool.ToolCapabilityGate = com.cordiact.core.tool.ToolCapabilityGate { _, required -> required.isEmpty() },

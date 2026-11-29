@@ -10,6 +10,7 @@ import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileMutation
 import com.cordiact.core.file.WorkspaceFilePage
 import com.cordiact.core.file.WorkspaceFileService
+import com.cordiact.core.toolloop.ToolLoopLimits
 import kotlin.test.*
 
 class WorkspaceDefaultsTest {
@@ -87,6 +88,19 @@ keep = true""")
         files.external("a", document.path, settings.replace("1200", "120000000000"))
         assertNull(defaults.generationParameters("a"))
         assertEquals(setOf(document), defaults.read("a").errors)
+    }
+
+    @Test fun `tool loop settings use workspace limits and reject values outside host bounds`() {
+        val host = ToolLoopLimits(maxResultChars = 8_000)
+        val path = WorkspaceDefaults.Document.AGENT.path
+        files.external("a", path, "[toolLoop]\nmaxRounds = 3\nmaxToolCalls = 10\nmaxResultChars = 2000\nfoldToolResultsAfter = 0")
+        assertEquals(ToolLoopLimits(3, 10, 2000, 0), defaults.toolLoopLimits("a", host))
+        assertEquals(host, defaults.toolLoopLimits("b", host))
+        files.external("a", path, "[toolLoop]\nmaxRounds = 3\nmaxResultChars = 8001")
+        assertEquals(host.copy(maxRounds = 3), defaults.toolLoopLimits("a", host))
+        files.external("a", path, "[toolLoop]\nmaxRounds = 0")
+        assertEquals(host, defaults.toolLoopLimits("a", host))
+        assertEquals(setOf(WorkspaceDefaults.Document.AGENT), defaults.read("a").errors)
     }
 
     @Test fun `file overrides cannot change the provider used by a new conversation`() {

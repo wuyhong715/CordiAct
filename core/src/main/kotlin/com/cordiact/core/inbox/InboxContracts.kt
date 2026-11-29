@@ -61,9 +61,6 @@ interface AgentInbox {
     /** Puts items back at their original position; used when a turn fails to start. */
     fun requeue(items: List<InboxItem>)
 
-    /** Removes undelivered items of [kind]. */
-    fun discard(sessionId: String, kind: InboxItemKind)
-
     fun size(sessionId: String): Int
 }
 

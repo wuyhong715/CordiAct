@@ -52,3 +52,13 @@ maxOutputTokens = 4096
 ```
 
 这组参数继承现有模型能力判断。审核、上下文压缩和记忆提取使用各自的请求设置。
+
+`.cordiact/agent.toml` 的 `[toolLoop]` 可配置会话及子 Agent 共用工具循环的请求次数、工具调用次数、工具结果保留字数和折叠阈值。无效文件使用默认预算，工具结果保留字数受宿主上限约束。`foldToolResultsAfter = 0` 关闭折叠。达到次数限制后，仍可额外请求一次无工具的最终回复。
+
+```toml
+[toolLoop]
+maxRounds = 8
+maxToolCalls = 24
+maxResultChars = 4000
+foldToolResultsAfter = 6
+```

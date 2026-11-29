@@ -52,7 +52,7 @@ internal fun WorkspaceDefaultsPage(
         val workspace = state.workspaces.firstOrNull { it.id == workspaceId }
         SettingsSectionLabel("工作区默认 · ${workspace?.name ?: workspaceId}")
         if (state.workspaces.size > 1) WorkspaceScopePicker(state, busy || scopeBusy, selectWorkspace)
-        Text("仅影响这里的新对话。Agent 与设置页编辑同一份文件；文件只能引用既有路由或当前工作区已独立批准的路由。",
+        Text("预设、模型和推理强度适用于新对话。生成参数在当前工作区的每轮开始时读取。文件只能引用现有授权路由。",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         val snapshot = data
@@ -102,6 +102,16 @@ internal fun WorkspaceDefaultsPage(
                 val effortLabel = if (shownEffort != wantedEffort) "模型不支持，回退" else if (snapshot.effort != null) "工作区覆盖" else "继承预设"
                 SettingsRow("推理强度", "$effortLabel · ${shownEffort.displayName()}", GlyphName.Sparkle,
                     !busy && !scopeBusy && DefaultField.EFFORT.document !in snapshot.errors) { editing = DefaultField.EFFORT }
+                snapshot.generation?.let { generation ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val values = listOfNotNull(
+                        generation.temperature?.let { "temperature $it" },
+                        generation.topP?.let { "topP $it" },
+                        generation.maxOutputTokens?.let { "输出上限 $it" },
+                    )
+                    Text("生成参数 · ${values.joinToString(" · ")}", Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
             }
             SettingsSectionLabel("配置来源")
             SettingsGroup {

@@ -106,9 +106,10 @@ internal fun SecuritySettingsPage(vm: SettingsViewModel, privilege: Boolean, onS
                     SecurityToggle("审核无法放行时请求人工确认", reviewerFallback == ReviewerFallbackPolicy.ASK_USER, !busy) {
                         reviewerFallback = if (it) ReviewerFallbackPolicy.ASK_USER else ReviewerFallbackPolicy.STOP
                     }
-                    Text("仅明确的低风险放行可自动执行。审核明确拒绝时停止执行。")
+                    Text("审核模型仅可放行有界的工作区读取与工作区凭据元数据查询。审核明确拒绝时停止执行。")
+                    Text("审核只接收操作类型和权限范围。会话正文、工具参数和凭据内容留在当前会话与本地审批流程。")
                 }
-                Text("凭据读写始终逐次审批（自动审批档可交独立审核模型）；默认不跨工作区。")
+                Text("凭据明文、改动及使用由用户逐次确认。")
                 Text("当前修订 r${current.revision} · 实际生效：${permissionTitle(current.effectivePreset)}")
             }
             val reviewerValid = reviewer != null && reviewer != models.conversationDefault && models.models.any { it.id == reviewer }

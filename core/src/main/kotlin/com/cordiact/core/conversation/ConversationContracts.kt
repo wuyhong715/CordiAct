@@ -240,6 +240,8 @@ sealed interface ModelEvent {
         val outputLimitReached: Boolean = false,
         val toolLimitReached: Boolean = false,
         val finishReason: String? = null,
+        /** Set by the host after persisting the final assistant message. */
+        val savedReplyId: String? = null,
     ) : ModelEvent
     data class Failed(
         val code: String,

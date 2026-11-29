@@ -69,6 +69,7 @@ class ConversationTurnService(
      * would otherwise see it twice, so the shadow copy is dropped here.
      */
     private val inbox: com.cordiact.core.inbox.AgentInbox? = null,
+    private val parentMessages: com.cordiact.core.inbox.ParentAgentInbox? = null,
     /**
      * The model the user chose for compaction summaries, or null when none was chosen.
      *
@@ -373,8 +374,10 @@ class ConversationTurnService(
                 tools = synchronized(traceLock) { traceTools.toList() },
             )
             if (sessionPreset != null) checkCurrent()
-            if (finalText.isNotBlank()) sessions.appendMessage(sessionId, MessageRole.ASSISTANT, finalText,
-                completionMetadata(evidence, outputLimitReached, toolLimitReached, turnTrace))
+            val savedReply = finalText.takeIf(String::isNotBlank)?.let {
+                sessions.appendMessage(sessionId, MessageRole.ASSISTANT, it,
+                    completionMetadata(evidence, outputLimitReached, toolLimitReached, turnTrace))
+            }
             run.closeAuthoring()
             if (activeCallsBySession.remove(sessionId, controller)) activeSessions.remove(sessionId)
             when {
@@ -382,10 +385,12 @@ class ConversationTurnService(
                 outcome is ToolLoopOutcome.Stopped && outcome.failure != null -> onEvent(requireNotNull(outcome.failure))
                 outcome is ToolLoopOutcome.Stopped && !outputLimitReached -> {
                     if (finalText.isNotBlank() && toolLimitReached) {
-                        onEvent(ModelEvent.Completed(inputTokens, outputTokens, toolLimitReached = true, finishReason = finishReason))
+                        onEvent(ModelEvent.Completed(inputTokens, outputTokens, toolLimitReached = true,
+                            finishReason = finishReason, savedReplyId = savedReply?.id))
                     } else onEvent(ModelEvent.Failed("tool_loop_stopped", "Turn ended early: ${outcome.reason}"))
                 }
-                else -> onEvent(ModelEvent.Completed(inputTokens, outputTokens, outputLimitReached, finishReason = finishReason))
+                else -> onEvent(ModelEvent.Completed(inputTokens, outputTokens, outputLimitReached,
+                    finishReason = finishReason, savedReplyId = savedReply?.id))
             }
             runCatching { onTurnCompleted?.invoke(sessionId) }
         } catch (error: Exception) {
@@ -447,18 +452,24 @@ class ConversationTurnService(
         try {
             check(maySendRound?.invoke() != false) { "Child preset was withdrawn" }
             val requestParameters = generationFor(session.workspaceId, model, parameters)
-            sessions.appendMessage(sessionId, MessageRole.USER, text.trim(), sourceMetadataJson)
+            val input = sessions.appendMessage(sessionId, MessageRole.USER, text.trim(), sourceMetadataJson)
             // The user message was just persisted, so the history read below already contains it.
             // Appending it again would send every delegated / child turn a duplicated prompt.
+            val priorGuidance = parentMessages?.delivered(sessionId).orEmpty().groupBy { it.turnMessageId }
             val initial = buildList {
                 if (!systemContext.isNullOrBlank()) add(ModelMessage(MessageRole.SYSTEM, systemContext))
                 sessions.messages(sessionId)
                     .filter { it.role == MessageRole.SYSTEM || it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
-                    .forEach { add(ModelMessage(it.role, it.content)) }
+                    .forEach { message ->
+                        add(ModelMessage(message.role, message.content))
+                        com.cordiact.core.inbox.ChildReportRenderer.render(priorGuidance[message.id].orEmpty().map { it.item })?.let {
+                            add(ModelMessage(MessageRole.USER, it))
+                        }
+                    }
             }
 
             val effectiveContext = bindToolRegistrations(
-                toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null), tools,
+                toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null, delegatedInputMessageId = input.id), tools,
             ).let {
                 if (it.onEvent == null) it.copy(onEvent = onEvent) else it
             }
@@ -792,6 +803,7 @@ class ConversationTurnService(
                             onEvent(ModelEvent.Failed("session_preset_withdrawn", PRESET_WITHDRAWN))
                             return@generate
                         }
+                        var savedReplyId: String? = null
                         when (event) {
                             is ModelEvent.Delta -> reply.append(event.text)
                             is ModelEvent.Thinking -> {
@@ -819,8 +831,8 @@ class ConversationTurnService(
                                             reasoning = traceReasoning.toString().takeIf { it.isNotBlank() },
                                             tools = emptyList(),
                                         )
-                                        sessions.appendMessage(sessionId, MessageRole.ASSISTANT, reply.toString(),
-                                            completionMetadata(null, event.outputLimitReached, trace = turnTrace))
+                                        savedReplyId = sessions.appendMessage(sessionId, MessageRole.ASSISTANT, reply.toString(),
+                                            completionMetadata(null, event.outputLimitReached, trace = turnTrace)).id
                                     } catch (_: Exception) {
                                         finish()
                                         onEvent(ModelEvent.Failed("persistence_error", "Could not save model reply"))
@@ -863,7 +875,7 @@ class ConversationTurnService(
                             // must not delay the user's next request.
                             if (codeReview == null) runCatching { onTurnCompleted?.invoke(sessionId) }
                         }
-                        onEvent(event)
+                        onEvent(if (event is ModelEvent.Completed) event.copy(savedReplyId = savedReplyId) else event)
                     }
                 }
             } catch (_: Exception) {

@@ -3,11 +3,8 @@ package com.cordiact.subagent
 import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
-import com.cordiact.core.inbox.AgentInbox
-import com.cordiact.core.inbox.InboxItemKind
-import com.cordiact.core.plugin.ManagedPlugin
+import com.cordiact.core.inbox.ParentAgentInbox
 import com.cordiact.core.plugin.PackageAgentContributions
-import com.cordiact.core.plugin.PluginSpec
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.AgentRunStore
 import com.cordiact.core.subagent.BackgroundLimits
@@ -17,7 +14,6 @@ import com.cordiact.core.subagent.ChildResult
 import com.cordiact.core.subagent.ChildRun
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.subagent.ChildSpec
-import com.cordiact.core.subagent.backgroundSubagentPluginSpec
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.toolloop.ToolLoopStop
 import java.util.UUID
@@ -48,8 +44,8 @@ import kotlin.concurrent.withLock
 class BackgroundSubagentRuntime(
     private val runtime: SubagentRuntime,
     private val runs: AgentRunStore,
-    private val inbox: AgentInbox,
-    private val limits: BackgroundLimits = BackgroundLimits(),
+    private val parentMessages: ParentAgentInbox,
+    internal val limits: BackgroundLimits = BackgroundLimits(),
     private val clockMillis: () -> Long = System::currentTimeMillis,
     /**
      * Called the moment a child's report is queued, before any parent turn reads it.
@@ -61,25 +57,21 @@ class BackgroundSubagentRuntime(
     private val executor: ExecutorService = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "cordiact-subagent-bg").apply { isDaemon = true }
     },
-) : ManagedPlugin, BackgroundSubagentService, TurnNoticeSource {
-
-    override val spec: PluginSpec = backgroundSubagentPluginSpec()
+) : BackgroundSubagentService, TurnNoticeSource {
 
     @Volatile
     private var enabled = false
 
-    override fun onEnable() {
+    internal fun onEnable() {
         enabled = true
     }
 
-    override fun onDisable() {
+    internal fun onDisable() {
         completionLock.withLock {
             enabled = false
             completionChanged.signalAll()
         }
     }
-
-    override fun onUninstall() = onDisable()
 
     /** In-flight work for this process only; the durable record is what survives a restart. */
     private class LiveRun(
@@ -222,15 +214,8 @@ class BackgroundSubagentRuntime(
         } catch (failure: Exception) {
             settle(run, null, failure.message ?: "The delegated turn failed")
         } finally {
-            try {
-                synchronized(run) {
-                    run.worker = null
-                    // A provider failure may requeue a message after close first cleared it.
-                    if (run.closed) inbox.discard(run.childSessionId, InboxItemKind.PARENT_MESSAGE)
-                }
-            } finally {
-                finish(completion)
-            }
+            synchronized(run) { run.worker = null }
+            finish(completion)
         }
     }
 
@@ -320,11 +305,7 @@ class BackgroundSubagentRuntime(
                 if (run.state == ChildRunState.RUNNING) run.worker?.interrupt()
                 run.closed = true
                 run.state = ChildRunState.CLOSED
-                try {
-                    inbox.discard(childId, InboxItemKind.PARENT_MESSAGE)
-                } finally {
-                    signalSettled(run.completion)
-                }
+                signalSettled(run.completion)
             }
             describe(run)
         }
@@ -383,17 +364,14 @@ class BackgroundSubagentRuntime(
         return synchronized(run) {
             require(!run.closed) { "Child $childId was closed and no longer accepts messages" }
             require(runtime.ownsActiveChild(parent, childId)) { "Unknown child" }
-            check(inbox.peek(childId).count { it.kind == InboxItemKind.PARENT_MESSAGE } < limits.maxQueuedMessagesPerChild) {
-                "The child's message queue is full"
-            }
-            inbox.enqueue(
-                kind = InboxItemKind.PARENT_MESSAGE,
-                sessionId = childId,
-                sourceId = run.parentSessionId,
-                heading = "Parent agent message",
-                body = text,
+            parentMessages.enqueue(
+                workspaceId = parent.workspaceId,
+                senderSessionId = run.parentSessionId,
+                childSessionId = childId,
+                message = text,
                 createdAtMillis = clockMillis(),
-            ).seq
+                maxPending = limits.maxQueuedMessagesPerChild,
+            )
         }
     }
 

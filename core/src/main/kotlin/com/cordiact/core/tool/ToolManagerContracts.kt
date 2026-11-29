@@ -200,6 +200,8 @@ data class ToolInvocationContext(
     @Transient internal val historyInvocation: ToolHistoryInvocation? = null,
     /** Host-only gate for a child whose tool catalog was explicitly narrowed by a preset. */
     @Transient val delegatedToolAdmission: ((String) -> Boolean)? = null,
+    /** Persisted input ID used by the delegated loop to bind parent guidance receipts. */
+    @Transient val delegatedInputMessageId: String? = null,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =
@@ -587,7 +589,7 @@ class ToolManagerPlugin(
     private val capabilities: ToolCapabilityGate = ToolCapabilityGate { _, required -> required.isEmpty() },
     private val executionPolicy: ToolExecutionAuthorizationPolicy = ToolExecutionAuthorizationPolicy(null),
     private val accessPolicy: com.cordiact.core.security.EnvelopeToolAccessPolicy? = null,
-    private val autoReview: ((com.cordiact.core.security.SecurityContext, String, ToolArguments, () -> ToolResult) -> ToolResult)? = null,
+    private val autoReview: ((com.cordiact.core.security.SecurityContext, String, com.cordiact.core.security.ToolEffectClass, ToolArguments, () -> ToolResult) -> ToolResult)? = null,
     /** Optional workspace veto. The returned guard checks the policy used by this attempt. */
     private val toolPreflight: ((String, ToolDescriptor, ToolArguments) -> (() -> Unit))? = null,
     /** Authoritative host lookup. Without it no session-scoped contribution is visible. */
@@ -716,7 +718,7 @@ class ToolManagerPlugin(
         if (accessPolicy != null && securityContext == null) {
             throw failure(ToolManagerException.Code.APPROVAL_DENIED, "SECURITY_CONTEXT_REQUIRED")
         }
-        var requiresReview = false
+        var reviewEffect: com.cordiact.core.security.ToolEffectClass? = null
         if (accessPolicy != null && securityContext != null) {
             when (val access = accessPolicy.evaluate(
                 securityContext, descriptor.id, descriptor.ownerPluginId, definition.registration?.hostEffect,
@@ -726,7 +728,7 @@ class ToolManagerPlugin(
                     access.reasonCode,
                 )
                 com.cordiact.core.security.ToolAccessDecision.Allow -> Unit
-                com.cordiact.core.security.ToolAccessDecision.RequireReview -> requiresReview = true
+                is com.cordiact.core.security.ToolAccessDecision.RequireReview -> reviewEffect = access.effect
             }
         }
 
@@ -784,9 +786,9 @@ class ToolManagerPlugin(
             else synchronized(serializedExecution) { executeWithTimeout(descriptor.timeoutMs, invokeExecutor) })
                 .also(executedResult::set)
         }
-        val result = if (requiresReview) {
+        val result = if (reviewEffect != null) {
             val reviewer = autoReview ?: throw failure(ToolManagerException.Code.APPROVAL_DENIED, "AUTO_REVIEW_UNAVAILABLE")
-            reviewer(requireNotNull(securityContext), descriptor.id, arguments, execute)
+            reviewer(requireNotNull(securityContext), descriptor.id, reviewEffect, arguments, execute)
         } else execute()
         try {
             recheck()

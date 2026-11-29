@@ -9,6 +9,7 @@ import com.cordiact.core.attachment.AttachmentId
 import com.cordiact.core.attachment.AttachmentReferenceIndex
 import com.cordiact.core.context.ContextCompactionStore
 import com.cordiact.core.conversation.ConversationSessionStore
+import com.cordiact.core.inbox.ParentAgentInbox
 import com.cordiact.core.jobs.JobStore
 import com.cordiact.core.subagent.AgentRunStore
 import com.cordiact.core.tool.MutableToolPreferenceStore
@@ -27,6 +28,7 @@ fun interface ConversationStorageProvider {
  */
 interface ConversationStorage : ConversationSessionStore, WorkspaceStore, MutableToolPreferenceStore,
     AgentRunStore, ContextCompactionStore, JobStore {
+    val parentAgentInbox: ParentAgentInbox
     fun pluginSetting(workspaceId: String, pluginId: String, key: String): String?
     fun putPluginSetting(workspaceId: String, pluginId: String, key: String, value: String?)
     fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage

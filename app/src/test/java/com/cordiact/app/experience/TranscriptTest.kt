@@ -87,9 +87,10 @@ class TranscriptTest {
         assertEquals("error", turn.error)
     }
     @Test fun `usage belongs only to completed turn`() {
-        val turn = running().reduce(TranscriptEvent.Finished(RunPhase.COMPLETE, 200, input = 10, output = 50))
+        val turn = running().reduce(TranscriptEvent.Finished(RunPhase.COMPLETE, 200, input = 10, output = 50, savedReplyId = "saved"))
         assertEquals(10L, turn.inputTokens)
         assertEquals(50L, turn.outputTokens)
+        assertEquals("saved", turn.completedReplyId)
     }
     @Test fun `restore groups assistants and never displays system or tool prose`() {
         val turns = restoreTranscript(listOf(
@@ -99,6 +100,7 @@ class TranscriptTest {
         ))
         assertEquals(2, turns.size)
         assertEquals("one\n\ntwo", turns.first().answer)
+        assertEquals("b", turns.first().completedReplyId)
         assertTrue(turns.first().tools.isEmpty())
         assertEquals(RunPhase.COMPLETE, turns.last().phase)
     }

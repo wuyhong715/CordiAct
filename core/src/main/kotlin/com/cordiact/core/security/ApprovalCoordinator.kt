@@ -113,25 +113,23 @@ data class ReviewSnapshot(
     val workspaceIdentity: String,
     val runId: String,
     val callId: String,
-    val declaredUserGoalWithSource: String,
     val currentEnvelope: AccessEnvelope,
     val normalizedOperation: CredentialOperation,
-    val actualTarget: String?,
-    val effectCategory: String,
-    val sanitizedArguments: Map<String, String>,
-    val payloadShape: String?,
-    val credentialTypeAndRevision: String?,
+    val agentPurposeStatus: AgentPurposeStatus = AgentPurposeStatus.ABSENT,
+    val toolEffect: ToolEffectClass? = null,
+    val toolId: String? = null,
     val reviewerProviderId: String? = null,
     val reviewerModelId: String? = null,
     val reviewerEndpointIdentity: String? = null,
     val reviewerConfigRevision: Long? = null,
     val reviewerCredentialRevision: Long = 0,
     val reviewerTimeoutMillis: Long = 30_000L,
-    val recentRelevantDecisionsAndToolFacts: List<String> = emptyList(),
-    val deterministicPolicyFindings: List<String> = emptyList(),
     val reviewerMaxInputTokens: Int = 4_000,
     val reviewerMaxOutputTokens: Int = 512,
 )
+
+/** Free-form agent purpose is kept local. Its presence never implies user authorization. */
+enum class AgentPurposeStatus { ABSENT, WITHHELD }
 
 enum class ReviewerRisk {
     LOW,
@@ -182,7 +180,6 @@ class SecurityApprovalCoordinator(
         intent: SensitiveIntent,
         reviewer: ReviewerConfig,
         approvalId: String,
-        credentialTypeAndRevision: String? = null,
     ): SecurityApprovalResult {
         val client = reviewerClient
             ?: return SecurityApprovalResult(SecurityApprovalDecision.DENY, "REVIEWER_NOT_CONFIGURED")
@@ -195,21 +192,17 @@ class SecurityApprovalCoordinator(
             workspaceIdentity = context.workspaceId,
             runId = context.runId,
             callId = context.toolCallId,
-            declaredUserGoalWithSource = intent.declaredPurpose,
             currentEnvelope = context.profile.accessEnvelope,
             normalizedOperation = intent.operation,
-            actualTarget = intent.canonicalTarget?.canonical(),
-            effectCategory = effectCategory(intent.operation),
-            sanitizedArguments = intent.sanitizedArguments,
-            payloadShape = intent.payloadShape,
-            credentialTypeAndRevision = credentialTypeAndRevision,
+            agentPurposeStatus = if (intent.declaredPurpose.isBlank()) AgentPurposeStatus.ABSENT else AgentPurposeStatus.WITHHELD,
+            toolEffect = intent.toolEffect,
+            toolId = intent.toolId,
             reviewerProviderId = reviewer.providerId,
             reviewerModelId = reviewer.modelId,
             reviewerEndpointIdentity = reviewer.endpointIdentity,
             reviewerConfigRevision = reviewer.revision,
             reviewerCredentialRevision = reviewer.credentialRevision,
             reviewerTimeoutMillis = reviewer.timeoutMillis,
-            deterministicPolicyFindings = listOf("credential_operation_requires_approval"),
             reviewerMaxInputTokens = reviewer.maxInputTokens,
             reviewerMaxOutputTokens = reviewer.maxOutputTokens,
         )
@@ -296,15 +289,6 @@ class SecurityApprovalCoordinator(
         return null
     }
 
-    private fun effectCategory(operation: CredentialOperation): String = when (operation) {
-        CredentialOperation.TOOL_EXECUTION -> "tool-execution"
-        CredentialOperation.LIST -> "credential_metadata_list"
-        CredentialOperation.READ_METADATA -> "credential_metadata_read"
-        CredentialOperation.READ_PLAINTEXT -> "credential_plaintext_read"
-        CredentialOperation.WRITE -> "credential_write"
-        CredentialOperation.DELETE -> "credential_delete"
-        CredentialOperation.USE -> "credential_network_use"
-    }
 }
 
 data class OneShotGrant(

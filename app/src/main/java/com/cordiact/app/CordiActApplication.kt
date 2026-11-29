@@ -74,7 +74,7 @@ import com.cordiact.subagent.BackgroundSubagentRuntime
 import com.cordiact.subagent.OrchestrationPlugin
 import com.cordiact.app.render.registerPreviewTools
 import com.cordiact.subagent.registerSubagentTools
-import com.cordiact.subagent.registerBackgroundSubagentTools
+import com.cordiact.subagent.BackgroundSubagentPlugin
 import com.cordiact.subagent.registerOrchestrationTools
 import com.cordiact.core.tool.GrantedScope
 import com.cordiact.core.tool.ToolInvocationContext
@@ -235,6 +235,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     }
 
     private val toolLoops = WorkspaceToolLoops()
+    private val workspaceDefaults by lazy { com.cordiact.core.settings.WorkspaceDefaults(conversationCatalog.fileManager) }
     private val toolLoopPlugin by lazy {
         ToolLoopPlugin(
             limits = com.cordiact.core.toolloop.ToolLoopLimits(
@@ -242,6 +243,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             ),
             gate = toolOutputGate,
             inbox = asyncTurnInbox,
+            parentMessages = conversationStore.parentAgentInbox,
             onReportsDelivered = { items ->
                 // Settlement notices also have a start-of-turn path. Retire the exact notice the loop delivered.
                 val bySession = items.filter { it.kind == com.cordiact.core.inbox.InboxItemKind.CHILD_SETTLED }
@@ -250,6 +252,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     runCatching { backgroundSubagents.acknowledgeNotices(sessionId, delivered.map { it.sourceId }) }
                 }
             },
+            limitsForWorkspace = workspaceDefaults::toolLoopLimits,
         )
     }
 
@@ -370,7 +373,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         BackgroundSubagentRuntime(
             runtime = subagentRuntime,
             runs = conversationStore,
-            inbox = asyncTurnInbox,
+            parentMessages = conversationStore.parentAgentInbox,
             onReportQueued = ::onChildReportQueued,
         )
     }
@@ -624,6 +627,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             compactionStore = conversationCatalog.conversationStore,
             contextPolicy = contextPolicy,
             inbox = asyncTurnInbox,
+            parentMessages = conversationStore.parentAgentInbox,
             summaryModelResolver = { conversation ->
                 when (val result = summaryModelStore.resolve(modelAdapterPlugin.models().map { it.id }.toSet(), conversation)) {
                     is com.cordiact.app.experience.settings.ModelRoleResolution.Resolved -> result.model
@@ -633,7 +637,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             },
             sensitivePayloads = credentialRuntime.sensitivePayloads,
             beforeUserTurn = conversationCatalog.packageTurnPolicies::check,
-            workspaceGeneration = com.cordiact.core.settings.WorkspaceDefaults(conversationCatalog.fileManager)::generationParameters,
+            workspaceGeneration = workspaceDefaults::generationParameters,
         )
         val kernel = conversationCatalog.pluginKernel
         val turnObserver = PluginInstanceId("core.turn-observer")
@@ -662,7 +666,6 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         com.cordiact.app.image.registerImageGenerationTools(this, conversationCatalog.toolRegistry)
         registerSubagentTools(conversationCatalog.toolRegistry, subagentRuntime)
         registerOrchestrationTools(conversationCatalog.toolRegistry, orchestrationPlugin)
-        registerBackgroundSubagentTools(conversationCatalog.toolRegistry, backgroundSubagents)
         credentialVaultRuntime.registerTools(conversationCatalog.toolRegistry)
         interactionPlugin = conversationCatalog.interactionPlugin
         interactionPlugin.service.attachModelSubmitter(InteractionModelSubmitter { envelope, modelId, parameters, onEvent ->
@@ -785,7 +788,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             }
         })
         loopRuntime.onRegister()
-        val systemPlugins = plugins + loopRuntime + automationRuntime.plugins() + sandboxManagerPlugin + subagentRuntime + orchestrationPlugin + backgroundSubagents + pluginManagerPlugin + authoredPluginHost
+        val backgroundSubagentPlugin = BackgroundSubagentPlugin(kernel, conversationCatalog.toolContributions, backgroundSubagents)
+        val systemPlugins = plugins + loopRuntime + automationRuntime.plugins() + sandboxManagerPlugin +
+            subagentRuntime + orchestrationPlugin + backgroundSubagentPlugin + pluginManagerPlugin + authoredPluginHost
         bundledDiagnosticPlugins = systemPlugins.filter { BundledConversationPluginCatalog.verifier.isTrustedBundled(it.spec) }
         systemPlugins.forEach(::registerAndEnableSystemPlugin)
         com.cordiact.app.automation.tasks.registerAutomationTaskTools(
@@ -835,8 +840,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         // Nothing can legitimately be RUNNING at startup, so anything that says it is belongs to
         // the process that died. Recovering here queues a notice so the parent learns a child was
         // interrupted instead of waiting for it forever.
-        runCatching { backgroundSubagents.recoverAbandonedRuns() }
-            .onFailure { Log.e(TAG, "Recovering abandoned delegations failed", it) }
+        runCatching {
+            conversationStore.parentAgentInbox.recoverInterruptedClaims()
+            backgroundSubagents.recoverAbandonedRuns()
+        }.onFailure { Log.e(TAG, "Recovering abandoned delegations failed", it) }
         conversationCatalog.pluginManagerService = pluginManagerService()
         // Restore user plugins in the background so slow/offline MCP servers do not block Application.onCreate() or trigger NetworkOnMainThreadException.
         java.util.concurrent.Executors.newSingleThreadExecutor().execute {

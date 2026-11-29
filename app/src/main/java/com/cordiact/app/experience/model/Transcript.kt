@@ -53,7 +53,8 @@ sealed interface TranscriptEvent {
         val id: String, val name: String, val success: Boolean, val summary: String?, val duration: Long, val at: Long,
         val provenance: ToolHistoryProvenance? = null,
     ) : TranscriptEvent
-    data class Finished(val phase: RunPhase, val at: Long, val error: String? = null, val input: Long? = null, val output: Long? = null) : TranscriptEvent
+    data class Finished(val phase: RunPhase, val at: Long, val error: String? = null, val input: Long? = null, val output: Long? = null,
+        val savedReplyId: String? = null) : TranscriptEvent
 }
 
 /** Terminal states ignore late provider deltas. Tool identity, not tool name, owns updates. */
@@ -94,6 +95,7 @@ fun TranscriptTurn.reduce(event: TranscriptEvent): TranscriptTurn {
         is TranscriptEvent.Finished -> copy(
             phase = event.phase, finishedAt = event.at, error = event.error,
             inputTokens = event.input, outputTokens = event.output,
+            completedReplyId = event.savedReplyId,
             tools = tools.map { if (it.phase == ToolPhase.RUNNING) it.copy(phase = ToolPhase.INTERRUPTED, finishedAt = event.at) else it },
         )
     }

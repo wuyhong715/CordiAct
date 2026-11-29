@@ -1,0 +1,35 @@
+package com.cordiact.core.inbox
+
+/** Parent guidance is scoped to one direct child and enters at a delegated model round. */
+interface ParentAgentInbox {
+    fun enqueue(
+        workspaceId: String,
+        senderSessionId: String,
+        childSessionId: String,
+        message: String,
+        createdAtMillis: Long,
+        maxPending: Int,
+    ): Long
+
+    fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim?
+
+    /** The provider completed the round, or the outcome could not be confirmed. */
+    fun settle(claim: ParentMessageClaim, delivered: Boolean)
+
+    /** Only before a provider request was attempted. */
+    fun release(claim: ParentMessageClaim)
+
+    /** Delivered guidance retained for the child's model history, in inbox order. */
+    fun delivered(childSessionId: String): List<DeliveredParentMessage>
+
+    /** No provider receipt can arrive for a claim made by a previous process. */
+    fun recoverInterruptedClaims()
+}
+
+data class ParentMessageClaim(val id: String, val items: List<InboxItem>) {
+    init {
+        require(id.isNotBlank() && items.isNotEmpty())
+    }
+}
+
+data class DeliveredParentMessage(val turnMessageId: String, val item: InboxItem)

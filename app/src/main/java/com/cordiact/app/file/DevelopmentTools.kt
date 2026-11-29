@@ -21,9 +21,9 @@ internal const val DEVELOPMENT_INSTRUCTIONS_TOOL_ID = "workspace.development.ins
 internal const val DEVELOPMENT_PREVIEW_TOOL_ID = "workspace.development.preview_text_patch"
 
 internal fun registerDevelopmentTools(registry: ToolDefinitionRegistry, development: DevelopmentService) {
-    val path = ToolParameter("path", STRING, required = true, description = "Visible workspace-relative source file")
-    val directory = ToolParameter("directory", STRING, description = "Workspace-relative directory. Omit for the workspace root.")
-    val revision = ToolParameter("revision", STRING, description = "Revision returned by a previous source read")
+    val path = ToolParameter("path", STRING, required = true, description = "Workspace-relative source file.")
+    val directory = ToolParameter("directory", STRING, description = "Defaults to the workspace root.")
+    val revision = ToolParameter("revision", STRING, description = "Expected revision from a prior read or search.")
 
     fun register(
         id: String, name: String, description: String, parameters: List<ToolParameter>,
@@ -44,7 +44,7 @@ internal fun registerDevelopmentTools(registry: ToolDefinitionRegistry, developm
     }
 
     register(DEVELOPMENT_SEARCH_TOOL_ID, "Search workspace source",
-        "Find case-sensitive literal text in visible UTF-8 workspace source. Returns one match per line with its file revision.",
+        "Search visible UTF-8 files for case-sensitive literal text. Returns matching lines and revisions.",
         listOf(
             ToolParameter("query", STRING, required = true, maxLength = DevelopmentService.MAX_QUERY_CHARS),
             directory,
@@ -66,7 +66,7 @@ internal fun registerDevelopmentTools(registry: ToolDefinitionRegistry, developm
     }
 
     register(DEVELOPMENT_READ_TOOL_ID, "Read source lines",
-        "Read UTF-8 source by 1-based line numbers. Pass the previous revision when opening a search match or continuing a read.",
+        "Read UTF-8 lines (1-based). Pass the revision to verify a match or continuation.",
         listOf(path, revision, ToolParameter("startLine", INTEGER, minimum = 1.0, maximum = Int.MAX_VALUE.toDouble()),
             ToolParameter("count", INTEGER, minimum = 1.0, maximum = DevelopmentService.MAX_READ_LINES.toDouble())),
     ) { workspace, args ->
@@ -79,7 +79,7 @@ internal fun registerDevelopmentTools(registry: ToolDefinitionRegistry, developm
     }
 
     register(DEVELOPMENT_INSTRUCTIONS_TOOL_ID, "Find repository instructions",
-        "Read AGENTS.md from the workspace root through the supplied directory. Reports source revisions and omitted bodies.",
+        "List AGENTS.md from the root through a directory, with revisions and omissions.",
         listOf(directory),
     ) { workspace, args ->
         val sources = development.instructions(workspace, args.text("directory").orEmpty())
@@ -90,7 +90,7 @@ internal fun registerDevelopmentTools(registry: ToolDefinitionRegistry, developm
     }
 
     register(DEVELOPMENT_PREVIEW_TOOL_ID, "Preview an exact text replacement",
-        "Check that a source revision still matches and the original text occurs exactly once. Returns the proposed change for review.",
+        "Preview a single text replacement at the given revision. Requires one exact match and leaves the file intact.",
         listOf(path, revision.copy(required = true),
             ToolParameter("oldText", STRING, required = true, maxLength = DevelopmentService.MAX_PATCH_CHARS),
             ToolParameter("newText", STRING, required = true, maxLength = DevelopmentService.MAX_PATCH_CHARS)),

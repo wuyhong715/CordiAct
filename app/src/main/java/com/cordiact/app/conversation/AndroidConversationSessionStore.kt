@@ -42,6 +42,8 @@ class AndroidConversationSessionStore(
 ) : SQLiteOpenHelper(context.applicationContext, databaseName, null, DATABASE_VERSION),
     ConversationStorage {
 
+    override val parentAgentInbox: com.cordiact.core.inbox.ParentAgentInbox = AndroidParentAgentInbox { writableDatabase }
+
     override fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage =
         AndroidAttachmentCatalog(this, blobs, audit)
 
@@ -61,6 +63,7 @@ class AndroidConversationSessionStore(
         createToolPreferenceSchema(db)
         createPluginSettingsSchema(db)
         createAgentRunSchema(db)
+        AndroidParentAgentInbox.create(db)
         createContextCompactionSchema(db)
         createJobSchema(db)
         AttachmentDatabaseSchema.create(db)
@@ -81,6 +84,7 @@ class AndroidConversationSessionStore(
             if (!db.hasColumn(TABLE_SESSIONS, COL_SESSION_PINNED)) db.execSQL("ALTER TABLE $TABLE_SESSIONS ADD COLUMN $COL_SESSION_PINNED INTEGER")
             if (!db.hasColumn(TABLE_SESSIONS, COL_TITLE_MANUAL)) db.execSQL("ALTER TABLE $TABLE_SESSIONS ADD COLUMN $COL_TITLE_MANUAL INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 12 && newVersion >= 12) AndroidParentAgentInbox.create(db)
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
     }
 
@@ -949,8 +953,7 @@ class AndroidConversationSessionStore(
      * Background agent runs.
      *
      * A separate table rather than columns on the Session: a Session can be driven more than
-     * once (send_child_message), and what has to survive a process death is the *run*, not the
-     * Session it happened in.
+     * once, and process recovery must distinguish the run from its Session.
      */
     private fun createAgentRunSchema(db: SQLiteDatabase) {
         db.execSQL(
@@ -999,9 +1002,15 @@ class AndroidConversationSessionStore(
             put(COL_RUN_STATE, state.name)
             put(COL_RUN_DIAGNOSTIC, diagnostic)
         }
-        writableDatabase.update(
-            TABLE_AGENT_RUNS, values, "$COL_RUN_SESSION_ID = ?", arrayOf(sessionId),
-        )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(TABLE_AGENT_RUNS, values, "$COL_RUN_SESSION_ID = ?", arrayOf(sessionId))
+            if (state == ChildRunState.CLOSED) AndroidParentAgentInbox.discardQueued(db, sessionId)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     override fun runOf(sessionId: String): AgentRunRecord? = readableDatabase.query(
@@ -1299,7 +1308,7 @@ class AndroidConversationSessionStore(
 
     private companion object {
         const val DATABASE_NAME = "cordiact-conversations.db"
-        const val DATABASE_VERSION = 11
+        const val DATABASE_VERSION = 12
         const val TABLE_WORKSPACES = "workspaces"
         const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
         const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"

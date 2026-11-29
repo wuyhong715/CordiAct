@@ -56,6 +56,15 @@ class BuiltInToolEffectClassifierTest {
         assertEquals(ToolEffectClass.UNKNOWN, classifier.classify("plugin_other", "core.plugin-manager"))
     }
 
+    @Test fun boundedWorkspaceReadsRequireTheFileManagerOwner() {
+        val classifier = BuiltInToolEffectClassifier()
+        for (tool in listOf("workspace.files.list", "workspace.files.read_text", com.cordiact.app.file.DEVELOPMENT_READ_TOOL_ID)) {
+            assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, classifier.classify(tool, com.cordiact.core.file.FILE_MANAGER_PLUGIN_ID))
+            assertEquals(ToolEffectClass.UNKNOWN, classifier.classify(tool, "third-party"))
+        }
+        assertEquals(ToolEffectClass.WORKSPACE_WRITE, classifier.classify("workspace.files.write_text", com.cordiact.core.file.FILE_MANAGER_PLUGIN_ID))
+    }
+
     @Test fun pluginAndMcpToolsPassTheEnvelopeButNotInReadOnly() {
         val policy = EnvelopeToolAccessPolicy(BuiltInToolEffectClassifier())
         assertTrue(policy.evaluate(context(EffectiveSecurityProfile.fullAccess("ws")), "plugin_manager", "core.plugin-manager") is ToolAccessDecision.Allow)

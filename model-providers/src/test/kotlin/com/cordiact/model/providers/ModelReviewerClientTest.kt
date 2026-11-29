@@ -6,10 +6,12 @@ import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.security.AccessEnvelope
+import com.cordiact.core.security.AgentPurposeStatus
 import com.cordiact.core.security.CredentialOperation
 import com.cordiact.core.security.Principal
 import com.cordiact.core.security.ReviewSnapshot
 import com.cordiact.core.security.SecurityApprovalDecision
+import com.cordiact.core.security.ToolEffectClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -26,14 +28,11 @@ class ModelReviewerClientTest {
         workspaceIdentity = "ws-1",
         runId = "run-1",
         callId = "call-1",
-        declaredUserGoalWithSource = "read a token for the user's API task",
         currentEnvelope = AccessEnvelope.WORKSPACE_ONLY,
-        normalizedOperation = CredentialOperation.READ_PLAINTEXT,
-        actualTarget = null,
-        effectCategory = "credential_plaintext_read",
-        sanitizedArguments = mapOf("credentialId" to "cred-1"),
-        payloadShape = "secret:10",
-        credentialTypeAndRevision = "BEARER_TOKEN:2",
+        normalizedOperation = CredentialOperation.TOOL_EXECUTION,
+        agentPurposeStatus = AgentPurposeStatus.WITHHELD,
+        toolEffect = ToolEffectClass.BOUNDED_WORKSPACE_READ,
+        toolId = "workspace.files.read_text",
         reviewerProviderId = "review-provider",
         reviewerModelId = "review-model",
         reviewerEndpointIdentity = "review.example.com",
@@ -89,7 +88,12 @@ class ModelReviewerClientTest {
                 requests++
                 assertEquals(120, request.parameters?.maxOutputTokens)
                 assertTrue(request.tools.isEmpty())
-                assertTrue(request.messages.last().content.contains("cred-1"))
+                val evidence = com.google.gson.JsonParser.parseString(request.messages.last().content).asJsonObject
+                assertEquals("BOUNDED_WORKSPACE_READ", evidence["effect"].asString)
+                assertEquals("WITHHELD", evidence["agentPurposeStatus"].asString)
+                assertEquals("workspace.files.read_text", evidence["toolId"].asString)
+                assertFalse(evidence.has("userGoal"))
+                assertFalse(evidence.has("arguments"))
                 assertFalse(request.messages.any { it.content.contains("review.example.com") })
                 onEvent(ModelEvent.Delta(ALLOW_JSON))
                 onEvent(ModelEvent.Completed())

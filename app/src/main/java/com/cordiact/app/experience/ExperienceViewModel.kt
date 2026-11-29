@@ -578,6 +578,7 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                                 else -> RunPhase.COMPLETE
                             },
                             now, input = event.inputTokens, output = event.outputTokens,
+                            savedReplyId = event.savedReplyId,
                         )
                         is ModelEvent.Failed -> TranscriptEvent.Finished(RunPhase.FAILED, now, "${event.code}: ${event.message}")
                         else -> null

@@ -1,5 +1,11 @@
 package com.cordiact.subagent
 
+import com.cordiact.core.plugin.ContextManagedPlugin
+import com.cordiact.core.plugin.ContextPlugin
+import com.cordiact.core.plugin.PluginContext
+import com.cordiact.core.plugin.PluginKernel
+import com.cordiact.core.plugin.PluginToolContributions
+import com.cordiact.core.plugin.RuntimeAwarePlugin
 import com.cordiact.core.subagent.BACKGROUND_CAPABILITY
 import com.cordiact.core.subagent.BACKGROUND_PLUGIN_ID
 import com.cordiact.core.subagent.BackgroundLimits
@@ -12,9 +18,9 @@ import com.cordiact.core.subagent.QUEUE_CHILD_MESSAGE_TOOL_ID
 import com.cordiact.core.subagent.SEND_CHILD_TOOL_ID
 import com.cordiact.core.subagent.SPAWN_CHILD_TOOL_ID
 import com.cordiact.core.subagent.WAIT_CHILDREN_TOOL_ID
+import com.cordiact.core.subagent.backgroundSubagentPluginSpec
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDefinition
-import com.cordiact.core.tool.ToolDefinitionRegistry
 import com.cordiact.core.tool.ToolDescriptor
 import com.cordiact.core.tool.ToolExecutor
 import com.cordiact.core.tool.ToolInputSchema
@@ -24,26 +30,50 @@ import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.tool.ToolValueType
 
-fun registerBackgroundSubagentTools(
-    registry: ToolDefinitionRegistry,
+/** Publish the runtime's tool set for the lifetime of its plugin activation. */
+class BackgroundSubagentPlugin(
+    kernel: PluginKernel,
+    contributions: PluginToolContributions,
+    runtime: BackgroundSubagentRuntime,
+) : RuntimeAwarePlugin {
+    override val spec = backgroundSubagentPluginSpec()
+    private val registration = ContextManagedPlugin(spec, kernel, object : ContextPlugin {
+        override fun start(context: PluginContext) {
+            runtime.onEnable()
+            context.effect(runtime::onDisable)
+            backgroundToolDefinitions(runtime, runtime.limits).forEach { contributions.register(context, it) }
+        }
+    })
+
+    override fun onRegister() = registration.onRegister()
+    override fun onEnable() {
+        registration.onRegister()
+        registration.onEnable()
+    }
+    override fun onDisable() = registration.onDisable()
+    override fun onUninstall() = registration.onUninstall()
+    override fun runtimeStatus() = registration.runtimeStatus()
+}
+
+private fun backgroundToolDefinitions(
     service: BackgroundSubagentService,
-    limits: BackgroundLimits = BackgroundLimits(),
-) {
-    registry.register(ToolDefinition(spawnDescriptor(limits), ToolExecutor { context, arguments ->
+    limits: BackgroundLimits,
+): List<ToolDefinition> = listOf(
+    ToolDefinition(spawnDescriptor(limits), ToolExecutor { context, arguments ->
         executeSpawn(service, context, arguments)
-    }))
-    registry.register(ToolDefinition(waitDescriptor(limits), ToolExecutor { context, arguments ->
+    }),
+    ToolDefinition(waitDescriptor(limits), ToolExecutor { context, arguments ->
         executeWait(service, context, arguments, limits)
-    }))
-    registry.register(ToolDefinition(closeDescriptor(), ToolExecutor { context, arguments ->
+    }),
+    ToolDefinition(closeDescriptor(), ToolExecutor { context, arguments ->
         executeClose(service, context, arguments)
-    }))
-    registry.register(ToolDefinition(followUpDescriptor(limits), ToolExecutor { context, arguments ->
+    }),
+    ToolDefinition(followUpDescriptor(limits), ToolExecutor { context, arguments ->
         executeMessage(arguments, "child_not_idle") { childId, message ->
             ToolResult(values = renderRun(service.send(context, childId, message)))
         }
-    }))
-    registry.register(ToolDefinition(queueMessageDescriptor(limits), ToolExecutor { context, arguments ->
+    }),
+    ToolDefinition(queueMessageDescriptor(limits), ToolExecutor { context, arguments ->
         executeMessage(arguments, "message_queue_unavailable") { childId, message ->
             val sequence = service.queueMessage(context, childId, message)
             ToolResult(values = mapOf(
@@ -53,8 +83,8 @@ fun registerBackgroundSubagentTools(
                 "messageId" to ToolValue.StringValue(sequence.toString()),
             ))
         }
-    }))
-}
+    }),
+)
 
 private fun spawnDescriptor(limits: BackgroundLimits) = ToolDescriptor(
     id = SPAWN_CHILD_TOOL_ID,
@@ -158,7 +188,7 @@ private fun followUpDescriptor(limits: BackgroundLimits) = ToolDescriptor(
 private fun queueMessageDescriptor(limits: BackgroundLimits) = ToolDescriptor(
     id = QUEUE_CHILD_MESSAGE_TOOL_ID,
     name = "queue_child_message",
-    description = "Queue task guidance for a child's next model round. This starts no turn. An idle child reads it when a follow-up runs.",
+    description = "Queue task guidance for the child's next model round without starting a turn. The receipt confirms queueing.",
     inputSchema = messageSchema(limits, "Message for the child."),
     ownerPluginId = BACKGROUND_PLUGIN_ID,
     defaultEnabled = true,

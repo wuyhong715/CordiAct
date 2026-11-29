@@ -158,6 +158,26 @@ class ToolLoopPluginTest {
     }
 
     @Test
+    fun workspaceLimitsAreResolvedOncePerTurn() {
+        var workspaceReads = 0
+        var desiredRounds = 2
+        val loop = ToolLoopPlugin(limitsForWorkspace = { workspace, defaults ->
+            assertEquals(CONTEXT.workspaceId, workspace)
+            workspaceReads++
+            defaults.copy(maxRounds = desiredRounds)
+        }).apply { onEnable() }
+
+        val first = loop.run(CONTEXT, emptyList(), dispatcher()) {
+            desiredRounds = 1
+            round("", call("c"))
+        }
+        val second = loop.run(CONTEXT, emptyList(), dispatcher()) { round("", call("c")) }
+        assertEquals(2, first.rounds)
+        assertEquals(1, second.rounds)
+        assertEquals(2, workspaceReads)
+    }
+
+    @Test
     fun stopsAtTheToolCallLimit() {
         var turn = 0
         val outcome = loop(ToolLoopLimits(maxRounds = 10, maxToolCalls = 2)).run(

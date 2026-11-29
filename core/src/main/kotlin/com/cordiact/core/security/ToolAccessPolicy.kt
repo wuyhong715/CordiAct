@@ -5,6 +5,8 @@ enum class ToolEffectClass {
     UNKNOWN,
     PURE,
     WORKSPACE_READ,
+    /** An operation whose implementation confines work to reading local workspace data. */
+    BOUNDED_WORKSPACE_READ,
     WORKSPACE_WRITE,
     DEVICE_READ,
     DEVICE_WRITE,
@@ -19,7 +21,7 @@ sealed interface ToolAccessDecision {
     data object Allow : ToolAccessDecision
 
     data class Deny(val reasonCode: String) : ToolAccessDecision
-    data object RequireReview : ToolAccessDecision
+    data class RequireReview(val effect: ToolEffectClass) : ToolAccessDecision
 }
 
 fun interface ToolEffectClassifier {
@@ -43,11 +45,12 @@ class EnvelopeToolAccessPolicy(
     internal fun evaluate(
         context: SecurityContext, toolId: String, ownerPluginId: String, hostEffect: ToolEffectClass?,
     ): ToolAccessDecision {
-        val decision = evaluateEnvelope(context, hostEffect ?: classifier.classify(toolId, ownerPluginId))
+        val effect = hostEffect ?: classifier.classify(toolId, ownerPluginId)
+        val decision = evaluateEnvelope(context, effect)
         if (decision != ToolAccessDecision.Allow) return decision
         return if (context.profile.preset == PermissionPreset.AUTO_APPROVAL &&
             ownerPluginId != CREDENTIAL_VAULT_PLUGIN_ID
-        ) ToolAccessDecision.RequireReview else ToolAccessDecision.Allow
+        ) ToolAccessDecision.RequireReview(effect) else ToolAccessDecision.Allow
     }
 
     private fun evaluateEnvelope(context: SecurityContext, effect: ToolEffectClass): ToolAccessDecision {
@@ -56,6 +59,7 @@ class EnvelopeToolAccessPolicy(
             ToolEffectClass.UNKNOWN -> ToolAccessDecision.Deny("UNCLASSIFIED_TOOL_DENIED")
             ToolEffectClass.PURE,
             ToolEffectClass.WORKSPACE_READ,
+            ToolEffectClass.BOUNDED_WORKSPACE_READ,
             ToolEffectClass.CREDENTIAL,
             -> ToolAccessDecision.Allow
 

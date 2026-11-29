@@ -332,6 +332,10 @@ data class SensitiveIntent(
     val payloadShape: String? = null,
     val issuedAt: Instant = Instant.now(),
     val expiresAt: Instant = issuedAt.plusSeconds(120),
+    /** Present only for tool actions classified by the host. */
+    val toolEffect: ToolEffectClass? = null,
+    /** Present only for the registered host tool, independent of the tool's arguments. */
+    val toolId: String? = null,
 ) {
     init {
         require(workspaceId.isNotBlank()) { "workspaceId must not be blank" }
@@ -365,6 +369,7 @@ data class SensitiveIntent(
             append(policyEpoch).append('|')
             append(declaredPurpose).append('|')
             append(sanitizedArguments.toSortedMap().entries.joinToString(",") { "${it.key}=${it.value}" })
+            if (toolEffect != null || toolId != null) append('|').append(toolEffect?.name).append('|').append(toolId)
         },
     )
 }
