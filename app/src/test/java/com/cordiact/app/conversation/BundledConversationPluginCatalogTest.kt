@@ -31,6 +31,8 @@ import com.cordiact.core.tool.ToolValue
 import com.cordiact.app.file.DEVELOPMENT_SEARCH_TOOL_ID
 import com.cordiact.app.tool.AndroidToolDispatcher
 import com.cordiact.core.conversation.ModelToolCall
+import com.cordiact.core.conversation.ModelCall
+import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.file.WorkspaceFileBackend
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileEntry
@@ -147,6 +149,50 @@ class BundledConversationPluginCatalogTest {
             assertTrue(message.content.orEmpty().startsWith("<untrusted_external_content"))
             assertTrue(message.content.orEmpty().contains("provided.txt"))
         }
+    }
+
+    @Test
+    fun reviewCommandReadsAndSubmitsTheCurrentWorkspacePatch() {
+        val catalog = BundledConversationPlugins.create(conversationStore, context.noBackupFilesDir)
+        val plugins = catalog.create(stateLookup = object : ToolPluginStateLookup {
+            override fun state(pluginId: String) = manager.get(pluginId)?.state
+        })
+        plugins.forEach { manager.registerBundledSystem(it); manager.enable(it.spec.id) }
+        val workspace = catalog.workspaceManager.create("Code review workspace")
+        val other = catalog.workspaceManager.create("Other review workspace")
+        val session = plugins.filterIsInstance<SessionManagerService>().single().createSession(workspace.id, "Review")
+        val path = "review.patch"
+        val patch = """
+            diff --git a/example.txt b/example.txt
+            --- a/example.txt
+            +++ b/example.txt
+            @@ -1 +1 @@
+            -old content
+            +new content
+        """.trimIndent().plus("\n").encodeToByteArray()
+        val revision = catalog.fileManager.write(workspace.id, path, patch).revision
+        val interaction = catalog.interactionService
+        val model = ModelId("test", "fixture")
+        var submissions = 0
+        interaction.attachModelSubmitter(InteractionModelSubmitter { envelope, selectedModel, _, onEvent ->
+            submissions++
+            val review = requireNotNull(envelope.codeReview)
+            assertEquals(model, selectedModel)
+            assertEquals(workspace.id, review.workspaceId)
+            assertEquals(path, review.path)
+            assertEquals(revision, review.revision)
+            onEvent(ModelEvent.Completed())
+            ModelCall {}
+        })
+        val context = InteractionContext(session.id, workspace.id)
+        val command = interaction.prepare("/review $path", context)
+        assertTrue(command.valid)
+        assertTrue(interaction.dispatch(command, model) {}.modelTerminalEvent)
+        assertFalse(interaction.prepare("/review $path", InteractionContext(session.id, other.id)).valid)
+        assertThrows(IllegalArgumentException::class.java) {
+            interaction.dispatch(interaction.prepare("/review ../outside.patch", context), model) {}
+        }
+        assertEquals(1, submissions)
     }
 
     @Test

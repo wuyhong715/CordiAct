@@ -255,6 +255,10 @@ private fun ExperienceContent(
     }
     val closeSessionPluginDetail: () -> Unit = { sessionPluginsOwner = null }
     val closeAfterSelection: () -> Unit = { showOverview(false); inspected = null; closeSessionPluginDetail() }
+    fun openSession(id: String) {
+        val open = { tabs.open(WorkTab.Session(id)); closeAfterSelection() }
+        if (viewModel.state.value.sessionId == id) open() else viewModel.selectSession(id, open)
+    }
     val ownerPending = switchPending || state.loading ||
         (activeTab is WorkTab.Session && activeTab.sessionId != state.sessionId)
     fun sameLoadedOwner(): Boolean {
@@ -262,6 +266,10 @@ private fun ExperienceContent(
         return !current.loading && requestedTab == null && loadingTab == null &&
             current.workspace?.id == tabWorkspace && current.sessionId == tabSession && tabWorkspace != null && tabSession != null
     }
+    val forkReply: ((String) -> Unit)? = if (!ownerPending && !state.archived && !state.running &&
+        state.currentApprovals.isEmpty() && tabSession != null && tabWorkspace != null) {
+        { replyId -> if (sameLoadedOwner()) viewModel.forkSession(tabSession, tabWorkspace, replyId, ::openSession) }
+    } else null
     fun openPublication(publication: PublishedTab): Boolean {
         if (!sameLoadedOwner() || publication !in currentDisplayedTabs ||
             !tabDirectory.isCurrent(publication, tabWorkspace, tabSession)) return false
@@ -437,6 +445,7 @@ private fun ExperienceContent(
                                 },
                                 onOpenTrace = if (displayedTabs.any { it.id == TraceTab.id }) ({ openTrace(); Unit }) else null,
                                 messageNodes = messageNodes,
+                                onForkReply = forkReply,
                             )
                             else key(activePublication) {
                                 activePublication.content.Content(state, pluginHost(activePublication, true, openStep, openArtifact))
@@ -528,6 +537,7 @@ private fun ExperienceContent(
                                     },
                                     onOpenTrace = if (displayedTabs.any { it.id == TraceTab.id }) ({ openTrace(); Unit }) else null,
                                     messageNodes = messageNodes,
+                                    onForkReply = forkReply,
                                 )
                         }
                     }
@@ -612,15 +622,7 @@ private fun ExperienceContent(
             ) { m, overviewSegments ->
                 AllSessionsPane(
                     state, viewModel,
-                    onOpenSession = { id ->
-                        if (state.sessionId == id) {
-                            tabs.open(com.cordiact.app.experience.tabs.WorkTab.Session(id))
-                            closeAfterSelection()
-                        } else viewModel.selectSession(id) {
-                            tabs.open(com.cordiact.app.experience.tabs.WorkTab.Session(id))
-                            closeAfterSelection()
-                        }
-                    },
+                    onOpenSession = ::openSession,
                     onWorkspaceOpened = closeAfterSelection,
                     onAutomationTasks = { closeAfterSelection(); settingsVm.reload(); openSettings("settings://tasks") },
                     modifier = m,

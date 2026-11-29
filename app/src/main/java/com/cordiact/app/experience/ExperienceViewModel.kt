@@ -182,19 +182,22 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
     }
 
     fun renameSession(id: String, title: String, onSuccess: () -> Unit = {}) =
-        mutateSession(id, { app.sessions.renameSession(id, title) }, onSuccess = onSuccess)
+        mutateSession({ app.sessions.renameSession(id, title) }) { onSuccess() }
 
     fun pinSession(id: String, pinned: Boolean) =
-        mutateSession(id, { app.sessions.setSessionPinned(id, pinned) })
+        mutateSession({ app.sessions.setSessionPinned(id, pinned) })
 
-    fun archiveSession(id: String) = mutateSession(id, { app.sessions.archiveSession(id) }, onSuccess = {
+    fun forkSession(id: String, workspaceId: String, throughReplyId: String? = null, onSuccess: (String) -> Unit) =
+        mutateSession({ app.turnService.forkSession(id, workspaceId, throughReplyId) }) { fork -> onSuccess(fork.id) }
+
+    fun archiveSession(id: String) = mutateSession({ app.sessions.archiveSession(id) }, onSuccess = {
         mutable.update { it.copy(undoArchivedSessionId = id) }
         // A new foreground conversation does not cancel the archived call or its child tasks.
         if (mutable.value.sessionId == id) newSession(mutable.value.workspace?.id)
     })
 
     fun restoreSession(id: String, onSuccess: () -> Unit = {}) =
-        mutateSession(id, { app.sessions.restoreSession(id) }, onSuccess = {
+        mutateSession({ app.sessions.restoreSession(id) }, onSuccess = {
             mutable.update { it.copy(undoArchivedSessionId = it.undoArchivedSessionId?.takeUnless { saved -> saved == id }) }
             onSuccess()
         })
@@ -206,19 +209,16 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
 
     fun dismissArchiveUndo() { mutable.update { it.copy(undoArchivedSessionId = null) } }
 
-    private fun mutateSession(id: String, operation: () -> ConversationSession, onSuccess: () -> Unit = {}) {
+    private fun mutateSession(operation: () -> ConversationSession, onSuccess: (ConversationSession) -> Unit = {}) {
         if (loadingSession) return
         loadingSession = true
         mutable.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            var succeeded = false
+            var result: ConversationSession? = null
             try {
-                withContext(Dispatchers.IO) {
-                    requireNotNull(app.sessions.getSession(id)) { "会话不存在" }
-                    operation()
-                }
+                val updated = withContext(Dispatchers.IO) { operation() }
                 reloadSessionMetadata()
-                succeeded = true
+                result = updated
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: SessionArchiveCleanupException) {
                 // The archive was already persisted; reflect it without claiming cleanup succeeded.
@@ -232,7 +232,7 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                 loadingSession = false
                 mutable.update { it.copy(loading = false) }
             }
-            if (succeeded) onSuccess()
+            result?.let(onSuccess)
         }
     }
 
@@ -603,7 +603,9 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                     val result = app.interactionService.dispatch(prepared, selectedModel,
                         parameters = com.cordiact.core.composer.ComposerRules.parameters(draft.tuning), onEvent = callback)
                     viewModelScope.launch { composerController.clearSubmittedText(session, draft.text) }
-                    result.modelCall?.let(owner::attach) ?: run {
+                    if (result.modelCall != null) {
+                        owner.attach(requireNotNull(result.modelCall))
+                    } else if (!result.modelTerminalEvent) {
                         result.message?.let { events.trySend(OwnedEvent(session, turnId, TranscriptEvent.Answer(it))) }
                         events.trySend(OwnedEvent(session, turnId, TranscriptEvent.Finished(if (result.completed) RunPhase.COMPLETE else RunPhase.FAILED, System.currentTimeMillis(), if (result.completed) null else result.message)))
                     }

@@ -1,5 +1,7 @@
 package com.cordiact.subagent
 
+import com.cordiact.core.conversation.ConversationSession
+import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.plugin.ManagedPlugin
@@ -20,6 +22,7 @@ import com.cordiact.core.subagent.childContext
 import com.cordiact.core.subagent.subagentPluginSpec
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.toolloop.ToolLoopStop
+import com.google.gson.JsonParser
 
 /**
  * Runs delegated agents as ordinary Sessions.
@@ -72,6 +75,11 @@ class SubagentRuntime(
     internal fun ownsActiveSession(context: ToolInvocationContext): Boolean =
         context.sessionId?.let(sessions::getSession)?.let {
             it.workspaceId == context.workspaceId && it.archivedAtMillis == null
+        } == true
+
+    internal fun ownsActiveChild(parent: ToolInvocationContext, childId: String): Boolean =
+        parent.sessionId != null && sessions.getSession(childId)?.let {
+            it.parentSessionId == parent.sessionId && it.workspaceId == parent.workspaceId && it.archivedAtMillis == null
         } == true
 
     override fun listChildren(parentSessionId: String): List<ChildSessionInfo> =
@@ -139,7 +147,6 @@ class SubagentRuntime(
         val preset = spec.presetId?.let { id ->
             packagePresets?.subagent(spec.workspaceId, id) ?: return Admission.Refused("The selected subagent preset is unavailable")
         }
-        fun presetCurrent() = preset == null || (enabled && packagePresets?.subagent(spec.workspaceId, preset.id) === preset)
         val model = (if (preset != null) parent.modelRoute() else spec.model ?: parent.modelRoute())
             ?: return Admission.Refused("No model route for the delegated agent")
 
@@ -155,18 +162,30 @@ class SubagentRuntime(
             return Admission.Refused(failure.message ?: "Could not create the delegated Session")
         }
 
+        return prepare(child, spec.label, spec.prompt, model, parent, preset)
+    }
+
+    private fun prepare(
+        child: ConversationSession,
+        label: String,
+        prompt: String,
+        model: ModelId,
+        parent: ToolInvocationContext,
+        preset: PackageAgentContributions.SubagentPreset?,
+    ): Admission.Admitted {
+        fun presetCurrent() = preset == null || (enabled && packagePresets?.subagent(child.workspaceId, preset.id) === preset)
         // The depth gate has two halves on purpose: hiding the delegation tools keeps a child
         // from planning work it cannot finish; the check in canDelegate is what actually enforces
         // the ceiling if that list is ever wrong.
-        val childSpecs = if (preset != null) childSessionTools?.invoke(spec.workspaceId, model, child.id) else null
-        val candidates = (childSpecs ?: toolPlanner.specs(spec.workspaceId, model))
-            .filter { childDepth < limits.maxDepth || it.name !in DELEGATION_TOOL_NAMES }
+        val childSpecs = if (preset != null) childSessionTools?.invoke(child.workspaceId, model, child.id) else null
+        val candidates = (childSpecs ?: toolPlanner.specs(child.workspaceId, model))
+            .filter { child.depth < limits.maxDepth || it.name !in DELEGATION_TOOL_NAMES }
         val tools = if (preset == null) candidates else candidates.filter {
-            it.name in preset.tools && it.name !in PRESET_EXCLUDED_TOOLS &&
+            it.name in preset.tools && it.name !in DELEGATION_TOOL_NAMES &&
                 it.registration != null && it.registration === parent.toolRegistrations[it.name] &&
                 parent.delegatedToolAdmission?.invoke(it.name) != false
         }
-        val derived = childContext(parent, child.id, spec.prompt)
+        val derived = childContext(parent, child.id, prompt)
         val toolIds = tools.mapTo(hashSetOf()) { it.name }
         val context = if (preset == null) derived else derived.copy(
             securityContext = parent.securityContext?.let { parentSecurity ->
@@ -176,18 +195,18 @@ class SubagentRuntime(
             },
             delegatedToolAdmission = { id -> id in toolIds && presetCurrent() && parent.delegatedToolAdmission?.invoke(id) != false },
         )
-        val baseContext = systemContextFor(spec.workspaceId)
+        val baseContext = systemContextFor(child.workspaceId)
         val childSystemContext = if (preset == null) baseContext else listOfNotNull(baseContext,
             "Workspace subagent preset ${preset.source} (${preset.id}):\n${preset.instructions}").joinToString("\n\n")
 
         return Admission.Admitted(
             AdmittedChild(
                 sessionId = child.id,
-                label = spec.label,
+                label = label,
                 request = ChildTurnRequest(
                     sessionId = child.id,
                     model = model,
-                    prompt = spec.prompt,
+                    prompt = prompt,
                     tools = tools,
                     context = context,
                     systemContext = childSystemContext,
@@ -197,6 +216,7 @@ class SubagentRuntime(
                 ),
                 stillAdmitted = ::presetCurrent,
                 observeRetirement = preset?.let { it::observeRetirement },
+                preset = preset,
             ),
         )
     }
@@ -236,48 +256,39 @@ class SubagentRuntime(
     /**
      * Prepares another turn in an **existing** child Session.
      *
-     * Used by `send_child_message`: the child keeps its transcript, so the follow-up has the
-     * earlier work in view. No admission check is repeated because the Session already passed
-     * one — but the depth ceiling still applies, since the child's own depth has not changed.
+     * Keeps the child's transcript and rechecks its session and tool policy before continuation.
      */
     fun admitExisting(
         childSessionId: String,
         prompt: String,
         parent: ToolInvocationContext,
+        preset: PackageAgentContributions.SubagentPreset? = null,
+        recovered: Boolean = false,
     ): Admission {
-        val parentSessionId = parent.sessionId
-            ?: return Admission.Refused("Delegation requires a calling Session")
-        val child = sessions.getSession(childSessionId)
-            ?: return Admission.Refused("Child Session '$childSessionId' no longer exists")
-        // The id is not a capability: a Session from another conversation must not be drivable
-        // from this one.
-        if (child.parentSessionId != parentSessionId) {
-            return Admission.Refused("Child '$childSessionId' belongs to another conversation")
-        }
+        if (!enabled || !ownsActiveSession(parent)) return Admission.Refused("Delegation requires an active parent Session")
+        val child = sessions.getSession(childSessionId)?.takeIf {
+            it.parentSessionId == parent.sessionId && it.workspaceId == parent.workspaceId && it.archivedAtMillis == null
+        } ?: return Admission.Refused("Unknown child")
         if (child.depth > limits.maxDepth) {
             return Admission.Refused("Delegation depth limit reached (max ${limits.maxDepth})")
         }
+        if (recovered && !hasUnrestrictedHistory(child.id)) {
+            return Admission.Refused("The child's original tool policy could not be restored")
+        }
+        if (preset != null && packagePresets?.subagent(child.workspaceId, preset.id) !== preset) {
+            return Admission.Refused("The selected subagent preset was withdrawn")
+        }
         val model = parent.modelRoute()
             ?: return Admission.Refused("No model route for the delegated agent")
+        return prepare(child, child.agentLabel ?: child.title, prompt, model, parent, preset)
+    }
 
-        val tools = toolPlanner.specs(child.workspaceId, model)
-            .filter { child.depth < limits.maxDepth || it.name !in DELEGATION_TOOL_NAMES }
-
-        return Admission.Admitted(
-            AdmittedChild(
-                sessionId = child.id,
-                label = child.agentLabel ?: child.title,
-                request = ChildTurnRequest(
-                    sessionId = child.id,
-                    model = model,
-                    prompt = prompt,
-                    tools = tools,
-                    context = childContext(parent, child.id, prompt),
-                    systemContext = systemContextFor(child.workspaceId),
-                    deadlineAtMillis = 0L,
-                ),
-            ),
-        )
+    private fun hasUnrestrictedHistory(sessionId: String): Boolean {
+        val firstInput = sessions.messages(sessionId).firstOrNull { it.role == MessageRole.USER } ?: return false
+        val metadata = firstInput.metadataJson ?: return true
+        return runCatching {
+            !JsonParser.parseString(metadata).asJsonObject.has("subagent_preset_id")
+        }.getOrDefault(false)
     }
 
     /** One admitted child: everything needed to run the turn, and nothing that can widen it. */
@@ -287,6 +298,7 @@ class SubagentRuntime(
         val request: ChildTurnRequest,
         val stillAdmitted: () -> Boolean = { true },
         val observeRetirement: ((() -> Unit) -> AutoCloseable)? = null,
+        val preset: PackageAgentContributions.SubagentPreset? = null,
     )
 
     /** The outcome of [admit]. A refusal carries its reason instead of a flag to read back. */
@@ -314,10 +326,10 @@ class SubagentRuntime(
 
     private companion object {
         /** Tools that delegate. Removed from a child's list once it is at the depth ceiling. */
-        val DELEGATION_TOOL_NAMES = setOf(SUBAGENT_TOOL_ID, SUBAGENT_LIST_TOOL_ID)
-        val PRESET_EXCLUDED_TOOLS = DELEGATION_TOOL_NAMES + setOf(
+        val DELEGATION_TOOL_NAMES = setOf(SUBAGENT_TOOL_ID, SUBAGENT_LIST_TOOL_ID,
             com.cordiact.core.subagent.SPAWN_CHILD_TOOL_ID, com.cordiact.core.subagent.WAIT_CHILDREN_TOOL_ID,
             com.cordiact.core.subagent.CLOSE_CHILD_TOOL_ID, com.cordiact.core.subagent.SEND_CHILD_TOOL_ID,
+            com.cordiact.core.subagent.QUEUE_CHILD_MESSAGE_TOOL_ID,
             com.cordiact.core.subagent.ORCHESTRATION_TOOL_ID)
     }
 }

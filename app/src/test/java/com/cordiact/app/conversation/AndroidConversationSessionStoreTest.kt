@@ -3,7 +3,13 @@ package com.cordiact.app.conversation
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.cordiact.core.attachment.AttachmentId
+import com.cordiact.core.attachment.Interpretation
+import com.cordiact.core.attachment.MessagePart
+import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
+import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.MessageRole
+import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_NAME
 import org.junit.After
@@ -11,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -58,6 +65,69 @@ class AndroidConversationSessionStoreTest {
 
         assertEquals(session.id, store.get(session.id)?.id)
         assertEquals(listOf(first, second), store.messages(session.id))
+    }
+
+    @Test
+    fun forkCopiesOnlyTheSelectedSettledPrefixAndKeepsAttachmentReferences() {
+        val workspace = DEFAULT_WORKSPACE_ID
+        val source = store.create("source", workspace, "Source", 10)
+        store.append(source.id, MessageRole.SYSTEM, "System instructions", 11, AGENT_PRESET_SYSTEM_METADATA)
+        store.writableDatabase.execSQL(
+            "INSERT INTO conversation_attachments(attachment_id, workspace_id, blob_key, mime_type, display_name, " +
+                "byte_size, sha256, state, created_at) VALUES ('source-attachment', ?, 'blob', 'image/png', 'image.png', 1, 'digest', 'READY', 11)",
+            arrayOf(workspace),
+        )
+        val parts = listOf(MessagePart.Text("Before"),
+            MessagePart.Attachment(AttachmentId("source-attachment"), Interpretation.VISION), MessagePart.Text("After"))
+        store.appendWithParts(source.id, MessageRole.USER, "Attachment prompt", parts, 12)
+        repeat(5) { store.append(source.id, MessageRole.USER, "Same time $it", 12) }
+        store.append(source.id, MessageRole.TOOL, "Runtime message", 13)
+        val firstAnswer = store.append(source.id, MessageRole.ASSISTANT, "First answer", 14,
+            """{"outputLimitReached":true,"trace":{"tools":[{"id":"source-execution"}]}}""")
+        store.append(source.id, MessageRole.USER, "Second prompt", 15)
+        val lastAnswer = store.append(source.id, MessageRole.ASSISTANT, "Second answer", 16)
+        store.append(source.id, MessageRole.USER, "Unanswered prompt", 17)
+        val committed = store.messages(source.id)
+        store.setSessionPinned(source.id, true, 20)
+
+        val selected = store.fork(source.id, workspace, "selected-fork", 25, firstAnswer.id)
+        val latest = store.fork(source.id, workspace, "latest-fork", 26)
+        store.close()
+        store = AndroidConversationSessionStore(context, TEST_DATABASE)
+
+        val copied = store.messages(selected.id)
+        val prefix = committed.takeWhile { it.id != firstAnswer.id }.filter { it.role != MessageRole.TOOL } + firstAnswer
+        assertEquals(prefix.map { Triple(it.role, it.content, it.createdAtMillis) },
+            copied.map { Triple(it.role, it.content, it.createdAtMillis) })
+        assertTrue(copied.all { it.sessionId == selected.id && it.id !in committed.map { sourceMessage -> sourceMessage.id } })
+        assertEquals(AGENT_PRESET_SYSTEM_METADATA, copied.first().metadataJson)
+        assertEquals(parts, copied.single { it.content == "Attachment prompt" }.parts)
+        assertTrue(copied.filter { it.role == MessageRole.USER }.all { it.metadataJson == FORK_INHERITED_USER_METADATA })
+        assertEquals("""{"outputLimitReached":true}""", copied.last().metadataJson)
+        assertEquals(lastAnswer.content, store.messages(latest.id).last().content)
+        assertEquals(committed, store.messages(source.id))
+        assertNull(store.get(selected.id)?.pinnedAtMillis)
+        assertNull(store.get(selected.id)?.parentSessionId)
+        assertTrue(store.listChildren(source.id).isEmpty())
+    }
+
+    @Test
+    fun forkRejectsCrossWorkspaceDelegatedArchivedAndUnsettledSourcesAtomically() {
+        val workspace = DEFAULT_WORKSPACE_ID
+        val source = store.create("source", workspace, "Source", 10)
+        val unanswered = store.append(source.id, MessageRole.USER, "Still waiting", 11)
+        assertThrows(IllegalArgumentException::class.java) { store.fork(source.id, workspace, "no-answer", 20) }
+        store.append(source.id, MessageRole.ASSISTANT, "Done", 12)
+        assertThrows(IllegalArgumentException::class.java) { store.fork(source.id, workspace, "wrong-boundary", 20, unanswered.id) }
+        store.createWorkspace("other", "Other", workspaceRoot("other"), 13)
+        assertThrows(IllegalArgumentException::class.java) { store.fork(source.id, "other", "wrong-workspace", 20) }
+        val delegated = store.create("delegate", workspace, "Internal", 10, source.id, SessionKind.SUBAGENT, "task", 1)
+        store.append(delegated.id, MessageRole.ASSISTANT, "Internal reply", 14)
+        assertThrows(IllegalArgumentException::class.java) { store.fork(delegated.id, workspace, "delegated-fork", 20) }
+        store.archiveSession(source.id, 21)
+        assertThrows(IllegalArgumentException::class.java) { store.fork(source.id, workspace, "archived-fork", 22) }
+        assertEquals(listOf(source.id), store.list(workspace).map { it.id })
+        assertTrue(store.list("other").isEmpty())
     }
 
     @Test

@@ -158,7 +158,7 @@ class ToolLoopPlugin(
     private val limits: ToolLoopLimits = ToolLoopLimits(),
     private val gate: com.cordiact.core.context.ToolOutputGate? = null,
     /**
-     * Reports from children and background jobs, delivered at round boundaries.
+     * Agent messages and background reports, delivered at round boundaries.
      *
      * Null in tests and in compositions without background work. The loop is the only place a
      * turn can be extended mid-flight: the model request itself is never interrupted.
@@ -168,8 +168,7 @@ class ToolLoopPlugin(
     /**
      * Called once reports have actually been handed to a model request.
      *
-     * The durable notice queue must be told, or the same report would be delivered again at the
-     * head of the next turn. Deliberately not called when the request never left.
+     * A corresponding start-of-turn notice can be retired here once the provider returns.
      */
     private val onReportsDelivered: ((List<com.cordiact.core.inbox.InboxItem>) -> Unit)? = null,
 ) : ManagedPlugin, ToolLoopService {
@@ -203,20 +202,25 @@ class ToolLoopPlugin(
         val evidence = mutableListOf<ToolEvidence>()
         val lifecycleIds = hashSetOf<String>()
 
+        fun runRound(request: (List<ModelMessage>) -> ToolLoopRound): ToolLoopRound {
+            val delivered = context.sessionId?.let { inbox?.drain(it, maxReportsPerRound) }.orEmpty()
+            com.cordiact.core.inbox.ChildReportRenderer.render(delivered)?.let {
+                messages += ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
+            }
+            val response = try {
+                request(messages.toList())
+            } catch (failure: Exception) {
+                if (delivered.isNotEmpty()) inbox?.requeue(delivered)
+                throw failure
+            }
+            if (delivered.isNotEmpty()) {
+                runCatching { onReportsDelivered?.invoke(delivered) }
+            }
+            return response
+        }
+
         while (rounds < limits.maxRounds) {
             rounds++
-
-            // Deliver queued reports before the request, so the model sees them in this round
-            // rather than only at the head of the next turn. Consumed by drain; put back if the
-            // request never leaves, or a child's outcome would be silently lost.
-            val delivered = context.sessionId
-                ?.let { inbox?.drain(it, maxReportsPerRound) }
-                .orEmpty()
-            if (delivered.isNotEmpty()) {
-                com.cordiact.core.inbox.ChildReportRenderer.render(delivered)?.let {
-                    messages += ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
-                }
-            }
 
             // Fold results the model has already moved past, so a long turn does not pay for
             // text it stopped reading several calls ago.
@@ -229,18 +233,11 @@ class ToolLoopPlugin(
             }
 
             val round = try {
-                send(messages)
+                runRound(send)
             } catch (e: Exception) {
                 // A transport or provider failure ends the turn; retrying inside the loop would
                 // duplicate whatever the model already streamed.
-                if (delivered.isNotEmpty()) inbox?.requeue(delivered)
                 return ToolLoopOutcome.Stopped(ToolLoopStop.FAILED, rounds, lastText, evidence.toList(), (e as? ModelRoundFailure)?.failure)
-            }
-
-            // The request left, so the reports are genuinely delivered. Only now may the durable
-            // queue drop them; acknowledging earlier would lose a report the model never saw.
-            if (delivered.isNotEmpty()) {
-                runCatching { onReportsDelivered?.invoke(delivered) }
             }
             lastText = round.text.ifBlank { lastText }
 
@@ -331,7 +328,7 @@ class ToolLoopPlugin(
             if (finalizeWithoutTools != null) {
                 rounds++
                 val finalRound = try {
-                    finalizeWithoutTools(messages.toList())
+                    runRound(finalizeWithoutTools)
                 } catch (cancelled: java.util.concurrent.CancellationException) {
                     throw cancelled
                 } catch (interrupted: InterruptedException) {

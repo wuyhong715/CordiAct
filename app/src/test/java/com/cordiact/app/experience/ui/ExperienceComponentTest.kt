@@ -407,6 +407,22 @@ class ExperienceComponentTest {
         compose.runOnIdle { assertEquals(1, trialOpens) }
     }
 
+    @Test fun sessionRowForkActionWaitsForASettledSession() {
+        var canFork by mutableStateOf(false)
+        var forks = 0
+        content {
+            Box(Modifier.padding(32.dp)) {
+                SessionRowPopover(open = true, onDismiss = {}, pinned = false, onRename = {}, onPin = {}, onArchive = {},
+                    onSessionPlugins = null, sessionActions = emptyList(), canInsertSessionAction = false,
+                    onSessionAction = { error("No extension actions") }, onFork = { forks++ }, canFork = canFork)
+            }
+        }
+        compose.onNodeWithText("创建会话分支").assertIsNotEnabled()
+        compose.runOnIdle { canFork = true }
+        compose.onNodeWithText("创建会话分支").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, forks) }
+    }
+
     @Test fun sessionPlugins_canRevokeOnlyAfterConfirmation() {
         val receipt = AuthoredPluginReceipt("demo", "a".repeat(64), listOf("extension.authored.demo.show"))
         var revoked: AuthoredPluginReceipt? = null

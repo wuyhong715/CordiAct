@@ -19,6 +19,7 @@ data class TranscriptTurn(
     val process: List<ProcessEntry> = emptyList(),
     val packageContextSources: List<String> = emptyList(),
     val subagentPreset: TranscriptSubagentPreset? = null,
+    val completedReplyId: String? = null,
 ) {
     val isRunning: Boolean get() = phase == RunPhase.RUNNING
 }
@@ -127,6 +128,7 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
                         inputTokens = trace?.inputTokens,
                         outputTokens = trace?.outputTokens,
                         process = traceProcess,
+                        completedReplyId = message.id,
                     )
                 } else {
                     result[result.lastIndex] = result.last().let { existing ->
@@ -151,6 +153,7 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
                             inputTokens = trace?.inputTokens ?: existing.inputTokens,
                             outputTokens = trace?.outputTokens ?: existing.outputTokens,
                             process = mergedProcess,
+                            completedReplyId = message.id,
                         )
                     }
                 }

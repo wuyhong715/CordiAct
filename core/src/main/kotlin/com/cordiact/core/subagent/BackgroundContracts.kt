@@ -12,6 +12,7 @@ const val SPAWN_CHILD_TOOL_ID = "core.subagent.spawn"
 const val WAIT_CHILDREN_TOOL_ID = "core.subagent.wait"
 const val CLOSE_CHILD_TOOL_ID = "core.subagent.close"
 const val SEND_CHILD_TOOL_ID = "core.subagent.send"
+const val QUEUE_CHILD_MESSAGE_TOOL_ID = "core.subagent.message"
 
 fun backgroundSubagentPluginSpec() = PluginSpec(
     id = BACKGROUND_PLUGIN_ID,
@@ -79,7 +80,7 @@ data class ChildNotice(
     val body: String? = null,
 )
 
-/** Fixed bounds for background delegation. Host constants, never plan arguments. */
+/** Host-selected bounds for background delegation. */
 data class BackgroundLimits(
     /** Children allowed to run at once across the whole app. */
     val maxRunningChildren: Int = 4,
@@ -94,6 +95,8 @@ data class BackgroundLimits(
      * budget has to come from somewhere other than the parent's remaining time.
      */
     val runTimeoutMillis: Long = 600_000,
+    val maxQueuedMessagesPerChild: Int = 16,
+    val maxMessageChars: Int = 8_000,
 ) {
     init {
         require(maxRunningChildren > 0) { "maxRunningChildren must be positive" }
@@ -102,6 +105,8 @@ data class BackgroundLimits(
             "defaultWaitMillis must be within minWaitMillis..maxWaitMillis"
         }
         require(runTimeoutMillis > 0) { "runTimeoutMillis must be positive" }
+        require(maxQueuedMessagesPerChild > 0) { "maxQueuedMessagesPerChild must be positive" }
+        require(maxMessageChars > 0) { "maxMessageChars must be positive" }
     }
 }
 
@@ -156,6 +161,9 @@ interface BackgroundSubagentService {
 
     /** Starts another turn in an idle child. Refused while it is running. */
     fun send(parent: ToolInvocationContext, childId: String, message: String): ChildRun
+
+    /** Queues a message for a child's next model round without starting a turn. Returns its inbox sequence. */
+    fun queueMessage(parent: ToolInvocationContext, childId: String, message: String): Long
 
     /** Notices the parent has not been told yet, oldest first. */
     fun pendingNotices(parentSessionId: String): List<ChildNotice>

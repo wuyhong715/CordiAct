@@ -17,6 +17,8 @@ import com.cordiact.core.attachment.MessagePart
 import com.cordiact.core.attachment.MessageParts
 import com.cordiact.core.attachment.MessagePartsJson
 import com.cordiact.core.context.CompactionRecord
+import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
+import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.ConversationMessage
 import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.MessageRole
@@ -30,6 +32,7 @@ import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_NAME
 import com.cordiact.core.workspace.Workspace
 import java.util.UUID
+import org.json.JSONObject
 
 /** Shared durable source of truth for Workspace and conversation records. */
 class AndroidConversationSessionStore(
@@ -606,6 +609,81 @@ class AndroidConversationSessionStore(
         updateSessionMetadata(sessionId) { session -> ContentValues().apply {
             if (pinned) put(COL_SESSION_PINNED, session.pinnedAtMillis ?: nowMillis) else putNull(COL_SESSION_PINNED)
         } }
+
+    override fun fork(
+        sourceSessionId: String,
+        workspaceId: String,
+        id: String,
+        nowMillis: Long,
+        throughMessageId: String?,
+    ): ConversationSession {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val source = requireNotNull(get(sourceSessionId)?.takeIf { it.workspaceId == workspaceId }) { "会话不存在" }
+            require(source.kind == SessionKind.USER && source.archivedAtMillis == null) { "只能为未归档的用户会话创建分支" }
+            val boundaryFilter = "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE = ?"
+            val boundaryArgs = arrayOf(sourceSessionId, MessageRole.ASSISTANT.name)
+            val (endId, endTime) = db.query(
+                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_CREATED_AT),
+                if (throughMessageId == null) boundaryFilter else "$boundaryFilter AND $COL_MESSAGE_ID = ?",
+                if (throughMessageId == null) boundaryArgs else boundaryArgs + throughMessageId,
+                null, null, "$COL_CREATED_AT DESC,$COL_MESSAGE_ID DESC", "1",
+            ).use { cursor ->
+                require(cursor.moveToFirst()) { "会话分支需要一条已保存的助手回复" }
+                cursor.getString(0) to cursor.getLong(1).toString()
+            }
+            val title = "分支 · ${source.title}".take(120).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
+            val result = create(id, workspaceId, title, nowMillis)
+            db.query(
+                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_ROLE, COL_MESSAGE_METADATA),
+                "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE IN (?, ?, ?) " +
+                    "AND ($COL_CREATED_AT < ? OR ($COL_CREATED_AT = ? AND $COL_MESSAGE_ID <= ?))",
+                arrayOf(sourceSessionId, MessageRole.SYSTEM.name, MessageRole.USER.name, MessageRole.ASSISTANT.name,
+                    endTime, endTime, endId), null, null, "$COL_CREATED_AT ASC,$COL_MESSAGE_ID ASC",
+            ).use { cursor ->
+                // Historical timestamps remain intact. Sorted IDs preserve source ordering for timestamp ties.
+                val ids = List(cursor.count) { UUID.randomUUID().toString() }.sorted()
+                while (cursor.moveToNext()) {
+                    val sourceMessageId = cursor.getString(0)
+                    val targetMessageId = ids[cursor.position]
+                    val metadata = forkMessageMetadata(cursor.getString(1), cursor.getString(2))
+                    db.execSQL(
+                        "INSERT INTO $TABLE_MESSAGES (${MESSAGE_COLUMNS.joinToString()}) " +
+                            "SELECT ?, ?, $COL_ROLE, $COL_CONTENT, $COL_CREATED_AT, ? " +
+                            "FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_ID = ?",
+                        arrayOf(targetMessageId, id, metadata, sourceMessageId),
+                    )
+                    copyForkMessageParts(db, sourceMessageId, targetMessageId)
+                }
+            }
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
+    }
+
+    /** Attachment references remain in the same Workspace. The original import stays the owner. */
+    private fun copyForkMessageParts(db: SQLiteDatabase, sourceId: String, targetId: String) = with(AttachmentDatabaseSchema) {
+        val parts = listOf(COL_ORDINAL, COL_KIND, COL_TEXT_VALUE, COL_ATTACHMENT_ID, COL_RENDITION_ID,
+            COL_INTERPRETATION, COL_SCHEMA_VERSION).joinToString()
+        db.execSQL(
+            "INSERT INTO $TABLE_MESSAGE_PARTS ($COL_MESSAGE_ID, $parts) SELECT ?, $parts " +
+                "FROM $TABLE_MESSAGE_PARTS WHERE $COL_MESSAGE_ID = ?", arrayOf(targetId, sourceId),
+        )
+    }
+
+    /** Preserve how an inherited reply ended without publishing source execution evidence in the fork. */
+    private fun forkMessageMetadata(role: String, raw: String?): String? {
+        if (role == MessageRole.SYSTEM.name && raw == AGENT_PRESET_SYSTEM_METADATA) return raw
+        if (role == MessageRole.USER.name) return FORK_INHERITED_USER_METADATA
+        if (role != MessageRole.ASSISTANT.name || raw == null) return null
+        val original = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val inherited = JSONObject()
+        for (key in listOf("outputLimitReached", "toolLimitReached")) {
+            if (original.optBoolean(key)) inherited.put(key, true)
+        }
+        return inherited.takeIf { it.length() != 0 }?.toString()
+    }
 
     /** Called before inserting, under the same message transaction: metadata cannot race a rename. */
     private fun updateFirstUserTitle(db: SQLiteDatabase, id: String, role: MessageRole, content: String) {

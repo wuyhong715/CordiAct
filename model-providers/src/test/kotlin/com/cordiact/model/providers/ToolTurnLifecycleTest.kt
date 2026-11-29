@@ -6,6 +6,9 @@ import com.cordiact.core.attachment.AttachmentId
 import com.cordiact.core.attachment.Interpretation
 import com.cordiact.core.attachment.MessagePart
 import com.cordiact.core.conversation.*
+import com.cordiact.core.development.CodeReviewSource
+import com.cordiact.core.file.WorkspaceFileContent
+import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.plugin.AuthoredPluginForeground
 import com.cordiact.core.plugin.PluginState
 import com.cordiact.core.plugin.ContextPlugin
@@ -43,6 +46,85 @@ class ToolTurnLifecycleTest {
     private val spec = listOf(ModelToolSpec("read", "read", "{}"))
     private fun loop() = ToolLoopPlugin().apply { onEnable() }
     private fun toolResult(call: ModelToolCall) = ModelMessage(MessageRole.TOOL, "ok", toolCallId = call.id, toolName = call.name)
+
+    @Test fun `review sends only the chosen patch and stores the command and result`() {
+        val sessions = Sessions().apply { appendMessage("s", MessageRole.USER, "previous private message", null) }
+        val requests = mutableListOf<ModelGenerationRequest>()
+        val adapter = object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                requests += request
+                onEvent(ModelEvent.Delta("One actionable finding"))
+                onEvent(ModelEvent.Completed())
+                return ModelCall {}
+            }
+        }
+        val notices = object : TurnNoticeSource {
+            override fun pending(sessionId: String): List<TurnNotice> = error("Review must not claim conversation notices")
+            override fun acknowledge(sessionId: String, ids: List<String>) = error("Review must not consume conversation notices")
+        }
+        val service = ConversationTurnService(sessions, adapter, notices)
+        val source = codeReviewSource()
+        val model = ModelId("p", "m")
+        assertFailsWith<IllegalStateException> {
+            service.submitCodeReview("s", model, "/review change.patch", source.read("other", "change.patch")) {}
+        }
+        val parameters = GenerationParameters(maxOutputTokens = 400)
+        service.submitCodeReview("s", model, "/review change.patch", source.read("ws", "change.patch"), parameters) {}
+        val request = requests.single()
+        assertEquals(parameters, request.parameters)
+        assertTrue(request.tools.isEmpty())
+        assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), request.messages.map { it.role })
+        assertTrue(request.messages.none { "previous private message" in it.content })
+        assertTrue("new content" in request.messages.last().content)
+        assertEquals(listOf("previous private message", "/review change.patch", "One actionable finding"), sessions.stored.map { it.content })
+        val metadata = JsonParser.parseString(sessions.stored[1].metadataJson).asJsonObject.getAsJsonObject("code_review")
+        assertEquals("observed-revision", metadata.get("revision").asString)
+        assertFalse(metadata.has("patch"))
+        assertFalse(service.isTurnActive("s"))
+    }
+
+    @Test fun `review fails if the provider asks to run a tool`() {
+        val sessions = Sessions()
+        lateinit var emit: (ModelEvent) -> Unit
+        var cancelled = false
+        val adapter = object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                assertTrue(request.tools.isEmpty())
+                emit = onEvent
+                return ModelCall { cancelled = true }
+            }
+        }
+        val service = ConversationTurnService(sessions, adapter)
+        val events = mutableListOf<ModelEvent>()
+        service.submitCodeReview("s", ModelId("p", "m"), "/review change.patch", codeReviewSource().read("ws", "change.patch"),
+            onEvent = events::add)
+        emit(ModelEvent.ToolCallsRequested(listOf(ModelToolCall("call", "write", "{}"))))
+        emit(ModelEvent.Completed())
+        assertEquals("review_tool_requested", assertIs<ModelEvent.Failed>(events.single()).code)
+        assertTrue(cancelled)
+        assertEquals(listOf(MessageRole.USER), sessions.stored.map { it.role })
+        assertFalse(service.isTurnActive("s"))
+    }
+
+    private fun codeReviewSource() = CodeReviewSource(object : WorkspaceFileService {
+        override fun read(workspaceId: String, relativePath: String, offset: Long, maxBytes: Int) =
+            WorkspaceFileContent("""
+                diff --git a/example.txt b/example.txt
+                --- a/example.txt
+                +++ b/example.txt
+                @@ -1 +1 @@
+                -old content
+                +new content
+            """.trimIndent().plus("\n").encodeToByteArray(), "observed-revision")
+
+        override fun list(workspaceId: String, relativeDirectory: String, cursor: String?, limit: Int) = error("Unexpected list")
+        override fun write(workspaceId: String, relativePath: String, bytes: ByteArray, expectedRevision: String?) = error("Unexpected write")
+        override fun delete(workspaceId: String, relativePath: String, expectedRevision: String) = error("Unexpected delete")
+        override fun move(workspaceId: String, sourceRelativePath: String, destinationRelativePath: String, expectedRevision: String) =
+            error("Unexpected move")
+    })
 
     @Test fun `package policy vetoes both user entry paths and drops a decision from a withdrawn generation`() {
         val manifest = ExtensionPackageSource.compile("""
@@ -269,6 +351,29 @@ class ToolTurnLifecycleTest {
             onEvent(ModelEvent.Completed())
             return ModelCall {}
         }
+    }
+
+    @Test fun `workspace generation defaults are frozen across tool rounds and refreshed for the next turn`() {
+        val requests = mutableListOf<ModelGenerationRequest>()
+        var defaults = GenerationParameters(temperature = 0.3, maxOutputTokens = GenerationParameters.MAX_OUTPUT_TOKENS)
+        val snapshots = mutableListOf<String>()
+        val sessions = Sessions()
+        val executor = ToolDispatcher { _, call ->
+            defaults = GenerationParameters(temperature = 0.7, maxOutputTokens = 500)
+            toolResult(call)
+        }
+        val service = ConversationTurnService(sessions, twoRounds(listOf(ModelToolCall("call", "read", "{}")), requests),
+            workspaceGeneration = { workspace -> snapshots += workspace; defaults })
+        val model = ModelId("p", "m")
+        service.submitWithTools("s", model, "first", spec, loop(), executor, ToolInvocationContext("ws", sessionId = "s"),
+            parameters = GenerationParameters(topP = 0.5)) {}
+
+        val budget = assertNotNull(requests.first().outputBudgetTokens)
+        assertEquals(List(2) { GenerationParameters(temperature = 0.3, maxOutputTokens = budget, topP = 0.5) },
+            requests.map { it.parameters })
+        service.submit("s", model, "next", parameters = GenerationParameters(maxOutputTokens = 250)) {}
+        assertEquals(GenerationParameters(temperature = 0.7, maxOutputTokens = 250), requests.last().parameters)
+        assertEquals(listOf("ws", "ws"), snapshots)
     }
 
     @Test fun `exact binding produces bounded trace and provider cannot publish host events`() {

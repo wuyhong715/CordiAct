@@ -39,3 +39,16 @@ sh .cordiact-dev/gradle.sh jvm test --offline --console=plain
 1. 先定范围：会话/工具改动本地跑对应 JVM 模块；Android 适配由主 CI 跑 App 单测和打包；真机验收使用 Actions 产物并单独取证。
 2. 不新增与主入口平行的 stub 构建作为通过证据。独立 JVM 项目的 Kotlin 插件版本需与[根项目](../build.gradle.kts)保持一致；新增生产 JVM 模块需更新[独立 JVM 设置](../verification/jvm/settings.gradle.kts)。
 3. 项目指令、补丁和远端适配等未来改动按[长期路线图](roadmap.md)与[开发能力验收场景](testing/development-capability-benchmark.md)补确定性测试，再做外部端点或真机验证。不要提交本机 SDK、缓存、密钥或 APK。
+
+## 工作区生成设置
+
+`.cordiact/models.toml` 的 `[generation]` 可为工作区设定生成参数。每轮开始读取一次，覆盖前台对话、唤醒回合和委派回合。有效设置在整轮工具调用和重试中固定，显式回合参数优先。工作区输出上限受模型上下文预算约束。文件校验失败时沿用模型默认值，工作区默认设置页会标出配置错误。
+
+```toml
+[generation]
+temperature = 0.2
+topP = 0.9
+maxOutputTokens = 4096
+```
+
+这组参数继承现有模型能力判断。审核、上下文压缩和记忆提取使用各自的请求设置。

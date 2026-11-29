@@ -589,6 +589,7 @@ class BundledConversationPlugins private constructor(
                         .execute(envelope, modelId, submitter, onEvent)
                 },
             ),
+            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory),
         )
         val memoryCommand = openMemorySettings?.let { showMemorySettings ->
             CommandDescriptor(

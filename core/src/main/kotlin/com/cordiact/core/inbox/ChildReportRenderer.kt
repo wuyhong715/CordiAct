@@ -13,9 +13,20 @@ object ChildReportRenderer {
     fun render(items: List<InboxItem>): String? {
         if (items.isEmpty()) return null
         return buildString {
-            appendLine("Background work you started has reported. This is a runtime report, not a user message.")
+            if (items.any { it.kind == InboxItemKind.PARENT_MESSAGE }) {
+                appendLine("Agent inbox. Parent messages carry task guidance within your existing permissions.")
+            } else {
+                appendLine("Background work you started has reported. This is a runtime report, not a user message.")
+            }
             for (item in items.sortedBy { it.seq }) {
                 appendLine()
+                if (item.kind == InboxItemKind.PARENT_MESSAGE) {
+                    val tag = item.kind.tag()
+                    appendLine("<$tag source=\"${escape(item.sourceId)}\">")
+                    appendLine(escape(item.body.orEmpty()))
+                    appendLine("</$tag>")
+                    continue
+                }
                 appendLine("<child_report kind=\"${item.kind.tag()}\" source=\"${escape(item.sourceId)}\">")
                 appendLine(item.heading.trim())
                 item.body?.takeIf { it.isNotBlank() }?.let { body ->
@@ -30,6 +41,7 @@ object ChildReportRenderer {
         InboxItemKind.CHILD_MESSAGE -> "message"
         InboxItemKind.CHILD_SETTLED -> "settled"
         InboxItemKind.JOB_SETTLED -> "job"
+        InboxItemKind.PARENT_MESSAGE -> "parent_message"
     }
 
     /** Keeps the attribute well-formed without letting content break out of it. */

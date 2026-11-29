@@ -8,6 +8,7 @@ import com.cordiact.core.subagent.CLOSE_CHILD_TOOL_ID
 import com.cordiact.core.subagent.ChildRun
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.subagent.ChildSpec
+import com.cordiact.core.subagent.QUEUE_CHILD_MESSAGE_TOOL_ID
 import com.cordiact.core.subagent.SEND_CHILD_TOOL_ID
 import com.cordiact.core.subagent.SPAWN_CHILD_TOOL_ID
 import com.cordiact.core.subagent.WAIT_CHILDREN_TOOL_ID
@@ -23,14 +24,6 @@ import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.tool.ToolValueType
 
-/**
- * The asynchronous tool surface.
- *
- * Four tools rather than one, because each answers a different question the model has to be able
- * to ask separately: start something, wait for it, look at what exists, stop paying for it. A
- * single "delegate" with a wait flag cannot express "start three, then collect", which is the
- * entire point of background delegation.
- */
 fun registerBackgroundSubagentTools(
     registry: ToolDefinitionRegistry,
     service: BackgroundSubagentService,
@@ -45,34 +38,30 @@ fun registerBackgroundSubagentTools(
     registry.register(ToolDefinition(closeDescriptor(), ToolExecutor { context, arguments ->
         executeClose(service, context, arguments)
     }))
-    registry.register(ToolDefinition(sendDescriptor(), ToolExecutor { context, arguments ->
-        executeSend(service, context, arguments)
+    registry.register(ToolDefinition(followUpDescriptor(limits), ToolExecutor { context, arguments ->
+        executeMessage(arguments, "child_not_idle") { childId, message ->
+            ToolResult(values = renderRun(service.send(context, childId, message)))
+        }
+    }))
+    registry.register(ToolDefinition(queueMessageDescriptor(limits), ToolExecutor { context, arguments ->
+        executeMessage(arguments, "message_queue_unavailable") { childId, message ->
+            val sequence = service.queueMessage(context, childId, message)
+            ToolResult(values = mapOf(
+                "ok" to ToolValue.BooleanValue(true),
+                "childId" to ToolValue.StringValue(childId),
+                "status" to ToolValue.StringValue("queued"),
+                "messageId" to ToolValue.StringValue(sequence.toString()),
+            ))
+        }
     }))
 }
-
-private val COMMON_DESCRIPTION = """
-    These tools start delegated subagents that keep running while you do other work. Each child is
-    an ordinary Session with its own transcript; it does NOT see this conversation, so every task
-    must be self-contained.
-
-    When a child finishes you are told at the start of your NEXT turn — you are not interrupted
-    mid-answer. If you need its result now, call wait_children.
-""".trimIndent()
 
 private fun spawnDescriptor(limits: BackgroundLimits) = ToolDescriptor(
     id = SPAWN_CHILD_TOOL_ID,
     name = "spawn_child",
     description = """
-        Start a subagent and return immediately with its Session id.
-
-        $COMMON_DESCRIPTION
-
-        Use this when several independent tasks should run together, or when a task will take a
-        while and you would rather keep working. At most ${limits.maxRunningChildren} run at once;
-        a spawn past that limit fails rather than queueing.
-
-        A finished child still holds its place until close_child. Do not spawn and forget: either
-        wait_children for what you need, or close what you are done with.
+        Start a background subagent and return its ID. Give it a self-contained task because it
+        has its own conversation. Up to ${limits.maxRunningChildren} children can run at once.
     """.trimIndent(),
     inputSchema = ToolInputSchema(
         parameters = listOf(
@@ -87,8 +76,7 @@ private fun spawnDescriptor(limits: BackgroundLimits) = ToolDescriptor(
                 name = "prompt",
                 type = ToolValueType.STRING,
                 required = true,
-                description = "The complete, self-contained task. The subagent shares none of this " +
-                    "conversation's context.",
+                description = "Self-contained task.",
             ),
         ),
     ),
@@ -104,13 +92,8 @@ private fun waitDescriptor(limits: BackgroundLimits) = ToolDescriptor(
     id = WAIT_CHILDREN_TOOL_ID,
     name = "wait_children",
     description = """
-        Wait until any of the given children settles, then report every child's state.
-
-        $COMMON_DESCRIPTION
-
-        Omit `child_ids` to wait on whichever children are still running. The timeout is bounded
-        to ${limits.minWaitMillis}..${limits.maxWaitMillis} ms (default ${limits.defaultWaitMillis});
-        prefer a long wait over calling this repeatedly — each call costs a model round trip.
+        Wait for any selected child to finish and return all child states. Omit child_ids to wait
+        on all running children. Timeout: ${limits.minWaitMillis}–${limits.maxWaitMillis} ms.
     """.trimIndent(),
     inputSchema = ToolInputSchema(
         parameters = listOf(
@@ -142,13 +125,7 @@ private fun waitDescriptor(limits: BackgroundLimits) = ToolDescriptor(
 private fun closeDescriptor() = ToolDescriptor(
     id = CLOSE_CHILD_TOOL_ID,
     name = "close_child",
-    description = """
-        Release a delegated subagent and refuse further messages to it.
-
-        A finished child keeps holding one of the concurrency slots until you close it, so close
-        the ones you no longer need. Closing a child that is still running aborts it — its output
-        is discarded, so only do that when the result no longer matters.
-    """.trimIndent(),
+    description = "Close a child, cancelling active work and discarding queued messages. Its transcript stays available.",
     inputSchema = ToolInputSchema(
         parameters = listOf(
             ToolParameter(
@@ -166,37 +143,35 @@ private fun closeDescriptor() = ToolDescriptor(
     concurrencySafe = true,
 )
 
-private fun sendDescriptor() = ToolDescriptor(
+private fun followUpDescriptor(limits: BackgroundLimits) = ToolDescriptor(
     id = SEND_CHILD_TOOL_ID,
-    name = "send_child_message",
-    description = """
-        Give an idle delegated subagent another task, keeping its earlier transcript.
-
-        Use this instead of spawning a new child when the follow-up builds on what that child
-        already did — it still remembers its own earlier turns (though never this conversation).
-        The child must have finished: a running child cannot be steered from here.
-    """.trimIndent(),
-    inputSchema = ToolInputSchema(
-        parameters = listOf(
-            ToolParameter(
-                name = "child_id",
-                type = ToolValueType.STRING,
-                required = true,
-                description = "Session id returned by spawn_child.",
-            ),
-            ToolParameter(
-                name = "message",
-                type = ToolValueType.STRING,
-                required = true,
-                description = "The follow-up task. The child sees its own earlier work, not this conversation.",
-            ),
-        ),
-    ),
+    name = "follow_up_child",
+    description = "Start a new turn in an idle child, retaining its transcript. For a running child, queue a message instead.",
+    inputSchema = messageSchema(limits, "Self-contained follow-up task."),
     ownerPluginId = BACKGROUND_PLUGIN_ID,
     defaultEnabled = true,
     requiredCapabilities = setOf(BACKGROUND_CAPABILITY),
     timeoutMs = 30_000,
     concurrencySafe = true,
+)
+
+private fun queueMessageDescriptor(limits: BackgroundLimits) = ToolDescriptor(
+    id = QUEUE_CHILD_MESSAGE_TOOL_ID,
+    name = "queue_child_message",
+    description = "Queue task guidance for a child's next model round. This starts no turn. An idle child reads it when a follow-up runs.",
+    inputSchema = messageSchema(limits, "Message for the child."),
+    ownerPluginId = BACKGROUND_PLUGIN_ID,
+    defaultEnabled = true,
+    requiredCapabilities = setOf(BACKGROUND_CAPABILITY),
+    timeoutMs = 15_000,
+    concurrencySafe = true,
+)
+
+private fun messageSchema(limits: BackgroundLimits, description: String) = ToolInputSchema(
+    parameters = listOf(
+        ToolParameter("child_id", ToolValueType.STRING, required = true, description = "Child ID from spawn_child."),
+        ToolParameter("message", ToolValueType.STRING, required = true, description = description, maxLength = limits.maxMessageChars),
+    ),
 )
 
 private fun executeSpawn(
@@ -267,19 +242,19 @@ private fun executeClose(
     }
 }
 
-private fun executeSend(
-    service: BackgroundSubagentService,
-    context: ToolInvocationContext,
+private fun executeMessage(
     arguments: ToolArguments,
+    unavailableError: String,
+    send: (childId: String, message: String) -> ToolResult,
 ): ToolResult {
     val childId = (arguments.values["child_id"] as? ToolValue.StringValue)?.value?.trim().orEmpty()
     val message = (arguments.values["message"] as? ToolValue.StringValue)?.value?.trim().orEmpty()
     if (childId.isEmpty()) return error("invalid_arguments", "child_id must not be empty")
     if (message.isEmpty()) return error("invalid_arguments", "message must not be empty")
     return try {
-        ToolResult(values = renderRun(service.send(context, childId, message)))
+        send(childId, message)
     } catch (failure: IllegalStateException) {
-        error("child_not_idle", failure.message ?: "The child cannot accept a message")
+        error(unavailableError, failure.message ?: "The child cannot accept a message")
     } catch (failure: IllegalArgumentException) {
         error("unknown_child", failure.message ?: "Unknown child")
     }

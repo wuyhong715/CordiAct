@@ -59,6 +59,7 @@ class InteractionServiceTest {
         assertTrue(tracker.active().isEmpty())
         assertEquals(1, cancelCount.get())
         assertNull(result.modelCall)
+        assertTrue(result.modelTerminalEvent)
     }
 
     @Test
@@ -102,6 +103,7 @@ class InteractionServiceTest {
         val result = service.dispatch(prepared, modelId) { }
 
         assertEquals(null, result.modelCall)
+        assertFalse(result.modelTerminalEvent)
         assertEquals(1, cancelCount.get())
         assertTrue(tracker.active().isEmpty())
     }

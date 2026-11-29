@@ -45,6 +45,7 @@ fun TranscriptView(
     onOpenApprovalQueue: (() -> Unit)? = null,
     onOpenTrace: (() -> Unit)? = null,
     messageNodes: (ExtensionPackageMessageEvent) -> List<MessageNode> = { emptyList() },
+    onForkReply: ((String) -> Unit)? = null,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -130,7 +131,9 @@ fun TranscriptView(
                 modifier = Modifier.fillMaxSize().nestedScroll(connection).testTag("transcript"),
             ) {
                 items(state.turns, key = { it.id }, contentType = { "turn" }) { turn ->
-                    TurnView(turn, onInspect, onOpenTrace = onOpenTrace, messageNodes = messageNodes)
+                    val replyId = turn.completedReplyId
+                    TurnView(turn, onInspect, onOpenTrace = onOpenTrace, messageNodes = messageNodes,
+                        onFork = if (replyId != null && onForkReply != null) ({ onForkReply(replyId) }) else null)
                 }
                 if (state.currentApprovals.isNotEmpty() && onDecideApproval != null) {
                     items(state.currentApprovals, key = { "inline-ap:${it.id}" }, contentType = { "approval" }) { req ->
@@ -231,7 +234,7 @@ private fun Suggestion(title: String, prompt: String, icon: GlyphName, onPrompt:
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, onOpenTrace: (() -> Unit)? = null,
-    messageNodes: (ExtensionPackageMessageEvent) -> List<MessageNode> = { emptyList() }) {
+    messageNodes: (ExtensionPackageMessageEvent) -> List<MessageNode> = { emptyList() }, onFork: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     var contextSourcesOpen by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -314,6 +317,9 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
                     IconButton(onClick = onOpenTrace, modifier = Modifier.size(44.dp)) {
                         AppGlyph(GlyphName.Trace, "查看执行轨迹", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                if (onFork != null) IconButton(onClick = onFork, modifier = Modifier.size(44.dp)) {
+                    AppGlyph(GlyphName.Branch, "从此处创建会话分支", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (turn.answer.isNotEmpty()) IconButton(onClick = { clipboard.setText(AnnotatedString(turn.answer)) }, modifier = Modifier.size(44.dp)) {
                     AppGlyph(GlyphName.Copy, "复制回复", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

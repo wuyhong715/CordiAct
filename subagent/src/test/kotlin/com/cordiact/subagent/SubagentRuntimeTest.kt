@@ -169,10 +169,14 @@ class SubagentRuntimeTest {
         val gate = requireNotNull(requests.single().context.delegatedToolAdmission)
         assertTrue(gate(read.name))
         assertFalse(gate(write.name))
+        val continuation = runtime.admitExisting(first.child.sessionId, "review the follow-up", parent, first.child.preset)
+            as SubagentRuntime.Admission.Admitted
+        assertEquals(listOf(read), continuation.child.request.tools)
         val pending = runtime.admit(spec, parent) as SubagentRuntime.Admission.Admitted
         kernel.disable(owner)
         kernel.enable(owner)
         assertFalse(gate(read.name))
+        assertFalse(continuation.child.stillAdmitted())
         assertEquals(ToolLoopStop.FAILED, runtime.execute(pending.child, Long.MAX_VALUE).stop)
         assertEquals(1, requests.size)
         retireDuringRun = true

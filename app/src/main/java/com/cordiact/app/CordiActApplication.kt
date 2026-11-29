@@ -243,9 +243,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             gate = toolOutputGate,
             inbox = asyncTurnInbox,
             onReportsDelivered = { items ->
-                // Mid-turn delivery consumed the report; the durable queue must drop it or the
-                // next turn would repeat a child's outcome the model already saw.
-                val bySession = items.groupBy { it.sessionId }
+                // Settlement notices also have a start-of-turn path. Retire the exact notice the loop delivered.
+                val bySession = items.filter { it.kind == com.cordiact.core.inbox.InboxItemKind.CHILD_SETTLED }
+                    .groupBy { it.sessionId }
                 bySession.forEach { (sessionId, delivered) ->
                     runCatching { backgroundSubagents.acknowledgeNotices(sessionId, delivered.map { it.sourceId }) }
                 }
@@ -370,6 +370,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         BackgroundSubagentRuntime(
             runtime = subagentRuntime,
             runs = conversationStore,
+            inbox = asyncTurnInbox,
             onReportQueued = ::onChildReportQueued,
         )
     }
@@ -377,8 +378,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     /**
      * A child settled (or spoke). Queue it for the parent and decide whether to wake it.
      *
-     * The durable queue is the authority; the inbox is the mid-turn channel. Both are fed here so
-     * a report reaches the parent whether it is busy or idle.
+     * The same notice can be picked up at turn start or at a round boundary of an active turn.
      */
     private fun onChildReportQueued(notice: ChildNotice) {
         val item = asyncTurnInbox.enqueue(
@@ -633,6 +633,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             },
             sensitivePayloads = credentialRuntime.sensitivePayloads,
             beforeUserTurn = conversationCatalog.packageTurnPolicies::check,
+            workspaceGeneration = com.cordiact.core.settings.WorkspaceDefaults(conversationCatalog.fileManager)::generationParameters,
         )
         val kernel = conversationCatalog.pluginKernel
         val turnObserver = PluginInstanceId("core.turn-observer")
@@ -665,6 +666,12 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         credentialVaultRuntime.registerTools(conversationCatalog.toolRegistry)
         interactionPlugin = conversationCatalog.interactionPlugin
         interactionPlugin.service.attachModelSubmitter(InteractionModelSubmitter { envelope, modelId, parameters, onEvent ->
+            envelope.codeReview?.let { review ->
+                check(envelope.command?.id == com.cordiact.app.conversation.CODE_REVIEW_COMMAND_ID)
+                return@InteractionModelSubmitter turnService.submitCodeReview(
+                    envelope.context.sessionId, modelId, envelope.originalText, review, parameters, onEvent,
+                )
+            }
             // `@` is an authorization, not an attachment. Nothing is read here: the reference
             // opens a range, the model then decides what to fetch through tools, and the grant
             // travels with those calls. Pre-reading would decide the model's research for it and

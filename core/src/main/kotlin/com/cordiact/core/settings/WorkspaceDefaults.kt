@@ -1,8 +1,10 @@
 package com.cordiact.core.settings
 
+import com.cordiact.core.conversation.GenerationParameters
 import com.cordiact.core.conversation.ModelDescriptor
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.ReasoningEffort
+import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileService
 import org.tomlj.Toml
@@ -16,10 +18,15 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
     data class Snapshot(
         val presetId: String?, val model: ModelId?, val effort: ReasoningEffort?,
         val revisions: Map<Document, String?>, val errors: Set<Document>,
+        val generation: GenerationParameters? = null,
     )
 
     private data class Entry(val table: TomlTable, val revision: String?)
-    private data class Models(val model: ModelId?, val effort: ReasoningEffort?)
+    private data class Models(
+        val model: ModelId?,
+        val effort: ReasoningEffort?,
+        val generation: GenerationParameters?,
+    )
 
     fun read(workspaceId: String): Snapshot {
         val agent = runCatching { readDocument(workspaceId, Document.AGENT).let { it to preset(it.table) } }
@@ -31,7 +38,22 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
             }, buildSet {
                 if (agent.isFailure) add(Document.AGENT)
                 if (models.isFailure) add(Document.MODELS)
-            })
+            }, models.getOrNull()?.second?.generation)
+    }
+
+    /** Reads only the model document, once for a turn. An invalid file leaves the adapter defaults in effect. */
+    fun generationParameters(workspaceId: String): GenerationParameters? =
+        runCatching { models(readDocument(workspaceId, Document.MODELS).table).generation }.getOrNull()
+
+    /** Workspace files may tune the patch input budget without changing the reviewer or its instructions. */
+    fun reviewMaxPatchBytes(workspaceId: String): Int {
+        val table = readDocument(workspaceId, Document.AGENT).table
+        val value = table.getLong("review.maxPatchBytes")
+            ?: return CodeReviewSource.DEFAULT_PATCH_BYTES
+        require(value in 1L..CodeReviewSource.MAX_PATCH_BYTES.toLong()) {
+            "review.maxPatchBytes is outside the supported range"
+        }
+        return value.toInt()
     }
 
     fun setPreset(workspaceId: String, revision: String?, id: String?) =
@@ -91,7 +113,22 @@ class WorkspaceDefaults(private val files: WorkspaceFileService) {
             val model = it.optionalText("modelId")
             if (provider == null && model == null) null else ModelId(requireNotNull(provider), requireNotNull(model))
         }, table.optionalText("reasoningEffort")?.let(ReasoningEffort::valueOf),
+        table.getTable("generation")?.let(::generation),
     )
+
+    private fun generation(table: TomlTable): GenerationParameters? = GenerationParameters(
+        temperature = table.optionalNumber("temperature"),
+        maxOutputTokens = table.getLong("maxOutputTokens")?.let {
+            require(it in 1L..GenerationParameters.MAX_OUTPUT_TOKENS.toLong())
+            it.toInt()
+        },
+        topP = table.optionalNumber("topP"),
+    ).takeUnless { it == GenerationParameters.NONE }
+
+    private fun TomlTable.optionalNumber(key: String): Double? = get(key)?.let {
+        require(it is Number) { "$key must be a number" }
+        it.toDouble()
+    }
 
     private fun TomlTable.optionalText(key: String): String? = getString(key)?.also {
         require(it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl))

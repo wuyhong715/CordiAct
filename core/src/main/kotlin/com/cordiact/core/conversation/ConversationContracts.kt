@@ -326,6 +326,9 @@ data class ConversationSession(
 
 const val AGENT_PRESET_SYSTEM_METADATA = "{\"cordiactAgentPresetSystem\":true}"
 
+/** An inherited user message has already been subject to the source session's contribution settings. */
+const val FORK_INHERITED_USER_METADATA = "{\"cordiactForkedUserMessage\":true}"
+
 data class ConversationMessage(
     val id: String,
     val sessionId: String,
@@ -352,6 +355,15 @@ interface ConversationSessionStore {
     fun archiveSession(sessionId: String, nowMillis: Long): ConversationSession = throw UnsupportedOperationException("Session archive unavailable")
     fun restoreSession(sessionId: String): ConversationSession = throw UnsupportedOperationException("Session restore unavailable")
     fun setSessionPinned(sessionId: String, pinned: Boolean, nowMillis: Long): ConversationSession = throw UnsupportedOperationException("Session pin unavailable")
+
+    /** Creates an independent root conversation from a committed assistant reply in the same workspace. */
+    fun fork(
+        sourceSessionId: String,
+        workspaceId: String,
+        id: String,
+        nowMillis: Long,
+        throughMessageId: String? = null,
+    ): ConversationSession = throw UnsupportedOperationException("Session fork unavailable")
 
     /**
      * Creates one Session.
@@ -413,6 +425,10 @@ interface SessionManagerService {
     fun archiveSession(sessionId: String): ConversationSession = throw UnsupportedOperationException("Session management unavailable")
     fun restoreSession(sessionId: String): ConversationSession = throw UnsupportedOperationException("Session management unavailable")
     fun setSessionPinned(sessionId: String, pinned: Boolean): ConversationSession = throw UnsupportedOperationException("Session management unavailable")
+
+    /** A null boundary selects the latest committed assistant reply. */
+    fun forkSession(sourceSessionId: String, workspaceId: String, throughMessageId: String? = null): ConversationSession =
+        throw UnsupportedOperationException("Session fork unavailable")
 
     fun createSession(workspaceId: String, title: String = "New conversation"): ConversationSession
 
@@ -722,9 +738,9 @@ class SessionManagerPlugin(
     override fun onDisable() { enabled = false }
     override fun onUninstall() { enabled = false }
 
-    private fun requireManagedUserSession(id: String): ConversationSession {
+    private fun requireManagedUserSession(id: String, workspaceId: String? = null): ConversationSession {
         requireEnabled()
-        val session = requireNotNull(store.get(id)) { "会话不存在" }
+        val session = requireNotNull(store.get(id)?.takeIf { workspaceId == null || it.workspaceId == workspaceId }) { "会话不存在" }
         require(session.kind == SessionKind.USER) { "只能整理用户会话" }
         requireNotNull(workspaces.findSessionWorkspace(session.workspaceId)) { "工作区不存在或已归档" }
         return session
@@ -759,6 +775,14 @@ class SessionManagerPlugin(
     override fun setSessionPinned(sessionId: String, pinned: Boolean): ConversationSession {
         requireManagedUserSession(sessionId)
         return store.setSessionPinned(sessionId, pinned, clockMillis())
+    }
+
+    override fun forkSession(sourceSessionId: String, workspaceId: String, throughMessageId: String?): ConversationSession {
+        val source = requireManagedUserSession(sourceSessionId, workspaceId)
+        require(source.archivedAtMillis == null) { "只能为未归档的用户会话创建分支" }
+        val id = idFactory()
+        require(id.isNotBlank()) { "Session id factory returned a blank id" }
+        return store.fork(source.id, workspaceId, id, clockMillis(), throughMessageId)
     }
 
     override fun createSession(workspaceId: String, title: String): ConversationSession {

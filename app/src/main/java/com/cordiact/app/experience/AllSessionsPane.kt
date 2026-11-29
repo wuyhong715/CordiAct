@@ -118,6 +118,7 @@ internal fun AllSessionsPane(
             onOpen = onOpenSession,
             onRename = { edit("session", it.session.id, it.session.title) },
             onPin = { viewModel.pinSession(it.session.id, !it.session.isPinned) },
+            onFork = { viewModel.forkSession(it.session.id, it.workspace.id, onSuccess = onOpenSession) },
             onArchive = { if (it.running || it.pending) confirmArchive = it.session.id else viewModel.archiveSession(it.session.id) },
             onRestore = { viewModel.restoreSession(it.session.id) },
             currentPluginOwner = currentPluginOwner, sessionActions = sessionActions,
@@ -381,7 +382,7 @@ private fun SessionResults(
     rows: List<OverviewSession>, listState: LazyListState, modifier: Modifier,
     archived: Boolean, busy: Boolean, current: String?, canReset: Boolean, onReset: () -> Unit,
     onOpen: (String) -> Unit, onRename: (OverviewSession) -> Unit, onPin: (OverviewSession) -> Unit,
-    onArchive: (OverviewSession) -> Unit, onRestore: (OverviewSession) -> Unit,
+    onFork: (OverviewSession) -> Unit, onArchive: (OverviewSession) -> Unit, onRestore: (OverviewSession) -> Unit,
     currentPluginOwner: InteractionContext?, sessionActions: List<SessionActionOffer>,
     canInsertSessionAction: Boolean, onSessionPlugins: (InteractionContext) -> Unit, onSessionAction: (SessionActionOffer) -> Unit,
     onSessionMemory: (InteractionContext) -> Unit,
@@ -431,7 +432,7 @@ private fun SessionResults(
                             OverviewSessionRow(row, row.session.id == current, archived, busy,
                                 sessionTime(if (archived) row.session.archivedAtMillis ?: row.session.updatedAtMillis else row.session.updatedAtMillis, timezone, today),
                                 onOpen = { onOpen(row.session.id) }, onRename = { onRename(row) }, onPin = { onPin(row) },
-                                onArchive = { onArchive(row) }, onRestore = { onRestore(row) },
+                                onFork = { onFork(row) }, onArchive = { onArchive(row) }, onRestore = { onRestore(row) },
                                 onSessionPlugins = pluginOwner?.let { owner -> { onSessionPlugins(owner) } },
                                 onSessionMemory = { onSessionMemory(InteractionContext(row.session.id, row.workspace.id)) },
                                 sessionActions = if (pluginOwner == null) emptyList() else sessionActions,
@@ -449,7 +450,7 @@ private fun SessionResults(
 @Composable
 private fun OverviewSessionRow(
     row: OverviewSession, current: Boolean, archived: Boolean, busy: Boolean, time: String,
-    onOpen: () -> Unit, onRename: () -> Unit, onPin: () -> Unit, onArchive: () -> Unit, onRestore: () -> Unit,
+    onOpen: () -> Unit, onRename: () -> Unit, onPin: () -> Unit, onFork: () -> Unit, onArchive: () -> Unit, onRestore: () -> Unit,
     onSessionPlugins: (() -> Unit)?, onSessionMemory: () -> Unit, sessionActions: List<SessionActionOffer>,
     canInsertSessionAction: Boolean, onSessionAction: (SessionActionOffer) -> Unit,
 ) {
@@ -481,7 +482,8 @@ private fun OverviewSessionRow(
                 AppGlyph(GlyphName.More, "会话操作：$title", modifier = Modifier.size(17.dp))
             }
             SessionRowPopover(open, { open = false }, row.session.isPinned,
-                onRename, onPin, onArchive, onSessionPlugins, sessionActions, canInsertSessionAction, onSessionAction, onSessionMemory)
+                onRename, onPin, onArchive, onSessionPlugins, sessionActions, canInsertSessionAction, onSessionAction,
+                onSessionMemory, onFork = onFork, canFork = !row.running && !row.pending)
         }
     }
 }
@@ -493,6 +495,8 @@ internal fun SessionRowPopover(
     onSessionPlugins: (() -> Unit)?, sessionActions: List<SessionActionOffer>,
     canInsertSessionAction: Boolean, onSessionAction: (SessionActionOffer) -> Unit,
     onSessionMemory: (() -> Unit)? = null,
+    onFork: (() -> Unit)? = null,
+    canFork: Boolean = true,
 ) {
     val hasExtensions = onSessionPlugins != null || onSessionMemory != null
     AnchoredPopover(open, onDismiss, width = if (hasExtensions) 258.dp else 160.dp,
@@ -502,6 +506,11 @@ internal fun SessionRowPopover(
                 contentPadding = PaddingValues(horizontal = 8.dp), onClick = { onDismiss(); onRename() })
             DropdownMenuItem(text = { Text(if (pinned) "取消置顶" else "置顶") }, leadingIcon = { AppGlyph(GlyphName.Pin, size = GlyphSize.Small) },
                 contentPadding = PaddingValues(horizontal = 8.dp), onClick = { onDismiss(); onPin() })
+            if (onFork != null) {
+                DropdownMenuItem(text = { Text("创建会话分支") }, leadingIcon = { AppGlyph(GlyphName.Branch, size = GlyphSize.Small) },
+                    enabled = canFork, contentPadding = PaddingValues(horizontal = 8.dp),
+                    onClick = { onDismiss(); onFork() })
+            }
             DropdownMenuItem(text = { Text("归档") }, leadingIcon = { AppGlyph(GlyphName.Archive, size = GlyphSize.Small) },
                 contentPadding = PaddingValues(horizontal = 8.dp), onClick = { onDismiss(); onArchive() })
             if (onSessionMemory != null) {
