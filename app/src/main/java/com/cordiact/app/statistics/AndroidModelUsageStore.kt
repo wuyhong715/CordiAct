@@ -22,7 +22,10 @@ internal class AndroidModelUsageStore(
             else -> total.toString()
         }
     }
-    data class Totals(val calls: Long, val failed: Long, val cancelled: Long, val input: Tokens, val output: Tokens)
+    data class Totals(
+        val calls: Long, val failed: Long, val cancelled: Long, val input: Tokens, val output: Tokens,
+        val cacheRead: Tokens, val cacheWrite: Tokens, val cacheMiss: Tokens,
+    )
     data class Model(val provider: String, val model: String, val totals: Totals)
     data class Call(val provider: String, val model: String, val time: Long, val status: String, val input: Long?, val output: Long?)
     data class Report(val total: Totals, val models: List<Model>, val calls: List<Call>, val more: Boolean)
@@ -83,15 +86,20 @@ internal class AndroidModelUsageStore(
         val args = arrayOf(workspace, from.toString(), until.toString())
         val where = "FROM calls WHERE workspace = ? AND started >= ? AND started < ?"
         val summary = "COUNT(*), COUNT(CASE WHEN status = 'FAILED' THEN 1 END), " +
-            "COUNT(CASE WHEN status = 'CANCELLED' THEN 1 END), COALESCE(SUM(input), 0), COUNT(input), COALESCE(SUM(output), 0), COUNT(output)"
+            "COUNT(CASE WHEN status = 'CANCELLED' THEN 1 END), " +
+            listOf("input", "output", "cache_read", "cache_write", "cache_miss")
+                .joinToString(", ") { "COALESCE(SUM($it), 0), COUNT($it)" }
+        fun android.database.Cursor.tokens(offset: Int) = Tokens(getLong(offset), getLong(offset + 1))
         fun android.database.Cursor.totals(offset: Int) = Totals(getLong(offset), getLong(offset + 1), getLong(offset + 2),
-            Tokens(getLong(offset + 3), getLong(offset + 4)), Tokens(getLong(offset + 5), getLong(offset + 6)))
+            tokens(offset + 3), tokens(offset + 5), tokens(offset + 7), tokens(offset + 9), tokens(offset + 11))
         val models = db.rawQuery("SELECT provider, model, $summary $where GROUP BY provider, model ORDER BY COUNT(*) DESC, provider, model", args).use {
             buildList { while (it.moveToNext()) add(Model(it.getString(0), it.getString(1), it.totals(2))) }
         }
+        fun sumTokens(select: (Totals) -> Tokens): Tokens =
+            Tokens(models.sumOf { select(it.totals).total }, models.sumOf { select(it.totals).reported })
         val total = Totals(models.sumOf { it.totals.calls }, models.sumOf { it.totals.failed }, models.sumOf { it.totals.cancelled },
-            Tokens(models.sumOf { it.totals.input.total }, models.sumOf { it.totals.input.reported }),
-            Tokens(models.sumOf { it.totals.output.total }, models.sumOf { it.totals.output.reported }))
+            sumTokens(Totals::input), sumTokens(Totals::output), sumTokens(Totals::cacheRead),
+            sumTokens(Totals::cacheWrite), sumTokens(Totals::cacheMiss))
         val calls = db.rawQuery("SELECT provider, model, started, status, input, output $where ORDER BY started DESC, id DESC LIMIT ?",
             args + (limit + 1).toString()).use {
             buildList { while (it.moveToNext()) add(Call(it.getString(0), it.getString(1), it.getLong(2), it.getString(3),

@@ -27,6 +27,64 @@ import org.junit.jupiter.api.Test
 
 class ConfigurableModelBackendTest {
     @Test
+    fun geminiRetainsTheCacheResourceAcrossBackendRestarts() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val creations = java.util.concurrent.atomic.AtomicInteger()
+        val generationBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.createContext("/") { exchange ->
+            val body = exchange.requestBody.use { it.readBytes().decodeToString() }
+            val createsCache = exchange.requestURI.path.endsWith("cachedContents")
+            val result = if (createsCache) {
+                creations.incrementAndGet()
+                """{"name":"cachedContents/test","expireTime":"2099-01-01T00:00:00Z"}"""
+            } else {
+                generationBodies += body
+                """data: {"usageMetadata":{"promptTokenCount":2100,"cachedContentTokenCount":2048},"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""" + "\n\n"
+            }
+            exchange.responseHeaders.add("Content-Type", if (createsCache) "application/json" else "text/event-stream")
+            val bytes = result.encodeToByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val config = ModelProviderConfig.forLoopbackTest("gemini-cache", "Gemini", ModelProtocol.GEMINI_GENERATE_CONTENT,
+            "http://127.0.0.1:${server.address.port}/v1beta/models/{model}:streamGenerateContent", listOf("gemini-test"))
+        val resources = mutableMapOf<String, PromptCacheResource>()
+        val store = object : PromptCacheResourceStore {
+            override fun get(digest: String) = resources[digest]
+            override fun put(digest: String, resource: PromptCacheResource) { resources[digest] = resource }
+            override fun deleteResource(digest: String) { resources.remove(digest) }
+        }
+        try {
+            repeat(2) { index ->
+                val request = request("gemini-cache", "gemini-test").copy(
+                    promptCache = PromptCacheContext(prefixDigest = "stable"),
+                    messages = listOf(ModelMessage(MessageRole.SYSTEM, "Stable instruction"),
+                        ModelMessage(MessageRole.USER, "Turn $index")),
+                )
+                ConfigurableModelBackend(config, ApiKeyProvider { "test" }, promptCacheResources = store).use { backend ->
+                    val result = java.util.concurrent.CompletableFuture<ModelEvent>()
+                    backend.generate(request) {
+                        if (it is ModelEvent.Completed || it is ModelEvent.Failed) result.complete(it)
+                    }
+                    val completion = result.get(5, TimeUnit.SECONDS) as ModelEvent.Completed
+                    assertEquals(2048L, completion.cacheReadTokens)
+                    assertEquals("cachedContents/test", completion.cacheResource)
+                }
+            }
+            assertEquals(1, creations.get())
+            assertEquals(2, generationBodies.size)
+            generationBodies.forEach {
+                val body = JsonParser.parseString(it).asJsonObject
+                assertEquals("cachedContents/test", body["cachedContent"].asString)
+                assertFalse(body.has("systemInstruction"))
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun parsesVendorCacheUsageWithoutReclassifyingWritesAsHits() {
         val fixtures = listOf(
             Triple(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "chat/completions",
@@ -387,7 +445,8 @@ class ConfigurableModelBackendTest {
                 }
                 assertTrue(done.await(5, TimeUnit.SECONDS))
                 assertEquals(8192, JsonParser.parseString(server.requestBody).asJsonObject.get("max_tokens").asInt)
-                assertEquals(ModelEvent.Completed(10, 13, outputLimitReached = true, finishReason = "max_tokens"), events.last())
+                assertEquals(ModelEvent.Completed(10, 13, outputLimitReached = true, finishReason = "max_tokens",
+                    cacheReadTokens = 7), events.last())
                 assertTrue(events.any { it is ModelEvent.Delta && it.text == "partial" })
             }
         } finally {
