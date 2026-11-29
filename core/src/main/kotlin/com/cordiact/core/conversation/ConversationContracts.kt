@@ -331,6 +331,18 @@ const val AGENT_PRESET_SYSTEM_METADATA = "{\"cordiactAgentPresetSystem\":true}"
 /** An inherited user message has already been subject to the source session's contribution settings. */
 const val FORK_INHERITED_USER_METADATA = "{\"cordiactForkedUserMessage\":true}"
 
+/** Terminal state for an assistant row which retained text from an unsuccessful turn. */
+enum class PersistedReplyFailure {
+    FAILED,
+    CANCELLED;
+
+    companion object {
+        const val METADATA_FIELD = "replyFailure"
+
+        fun parse(value: String?): PersistedReplyFailure? = entries.firstOrNull { it.name == value }
+    }
+}
+
 data class ConversationMessage(
     val id: String,
     val sessionId: String,

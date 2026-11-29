@@ -264,7 +264,10 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
     private fun readTranscript(workspaceId: String, sessionId: String): List<StoredMessage> =
         app.sessions.messages(sessionId).map { message ->
             val parsedMeta = message.metadataJson?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+            val replyFailure = PersistedReplyFailure.parse(parsedMeta?.optString(PersistedReplyFailure.METADATA_FIELD))
             val phase = when {
+                replyFailure == PersistedReplyFailure.CANCELLED -> RunPhase.CANCELLED
+                replyFailure == PersistedReplyFailure.FAILED -> RunPhase.FAILED
                 parsedMeta?.optBoolean("outputLimitReached") == true -> RunPhase.TRUNCATED
                 parsedMeta?.optBoolean("toolLimitReached") == true -> RunPhase.PARTIAL
                 else -> RunPhase.COMPLETE

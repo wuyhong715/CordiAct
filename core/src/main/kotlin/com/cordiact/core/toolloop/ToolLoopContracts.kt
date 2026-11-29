@@ -95,6 +95,9 @@ data class ToolLoopRound(
 
 class ModelRoundFailure(val failure: com.cordiact.core.conversation.ModelEvent.Failed) : Exception(failure.message)
 
+/** The host refused or failed to prepare a round before handing it to the model adapter. */
+class ModelRoundNotDispatched(message: String, cause: Exception? = null) : IllegalStateException(message, cause)
+
 sealed interface ToolLoopOutcome {
     /** Final answer reached after [rounds] round trips. */
     data class Completed(val text: String, val rounds: Int, val evidence: List<ToolEvidence> = emptyList()) : ToolLoopOutcome
@@ -128,6 +131,7 @@ interface ToolLoopService {
      * produced. The loop owns the message list from then on, because appending assistant tool
      * requests and their results in the right shape is the part that must be identical for
      * every provider.
+     * A host may throw [ModelRoundNotDispatched] only before attempting adapter dispatch.
      */
     fun run(
         context: ToolInvocationContext,
@@ -227,7 +231,10 @@ class ToolLoopPlugin(
                 request(prepared)
             } catch (failure: Exception) {
                 if (delivered.isNotEmpty()) inbox?.requeue(delivered)
-                if (guidance != null) parentMessages?.settle(guidance, delivered = false)
+                if (guidance != null) {
+                    if (failure is ModelRoundNotDispatched) parentMessages?.release(guidance)
+                    else parentMessages?.settle(guidance, delivered = false)
+                }
                 throw failure
             }
             if (guidance != null) parentMessages?.settle(guidance, delivered = true)

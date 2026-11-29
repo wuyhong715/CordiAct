@@ -22,6 +22,7 @@ import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.ConversationMessage
 import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.MessageRole
+import com.cordiact.core.conversation.PersistedReplyFailure
 import com.cordiact.core.conversation.normalizeSessionTitle
 import com.cordiact.core.conversation.firstUserSentenceTitle
 import com.cordiact.core.conversation.SessionTitleProvider
@@ -629,13 +630,17 @@ class AndroidConversationSessionStore(
             val boundaryFilter = "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE = ?"
             val boundaryArgs = arrayOf(sourceSessionId, MessageRole.ASSISTANT.name)
             val (endId, endTime) = db.query(
-                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_CREATED_AT),
+                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_CREATED_AT, COL_MESSAGE_METADATA),
                 if (throughMessageId == null) boundaryFilter else "$boundaryFilter AND $COL_MESSAGE_ID = ?",
                 if (throughMessageId == null) boundaryArgs else boundaryArgs + throughMessageId,
-                null, null, "$COL_CREATED_AT DESC,$COL_MESSAGE_ID DESC", "1",
+                null, null, "$COL_CREATED_AT DESC,$COL_MESSAGE_ID DESC",
             ).use { cursor ->
-                require(cursor.moveToFirst()) { "会话分支需要一条已保存的助手回复" }
-                cursor.getString(0) to cursor.getLong(1).toString()
+                while (cursor.moveToNext()) {
+                    val metadata = cursor.getString(2)?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    val failure = PersistedReplyFailure.parse(metadata?.optString(PersistedReplyFailure.METADATA_FIELD))
+                    if (failure == null) return@use cursor.getString(0) to cursor.getLong(1).toString()
+                }
+                throw IllegalArgumentException("会话分支需要一条已完成并保存的助手回复")
             }
             val title = "分支 · ${source.title}".take(120).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
             val result = create(id, workspaceId, title, nowMillis)
@@ -683,6 +688,9 @@ class AndroidConversationSessionStore(
         if (role != MessageRole.ASSISTANT.name || raw == null) return null
         val original = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val inherited = JSONObject()
+        PersistedReplyFailure.parse(original.optString(PersistedReplyFailure.METADATA_FIELD))?.let {
+            inherited.put(PersistedReplyFailure.METADATA_FIELD, it.name)
+        }
         for (key in listOf("outputLimitReached", "toolLimitReached")) {
             if (original.optBoolean(key)) inherited.put(key, true)
         }

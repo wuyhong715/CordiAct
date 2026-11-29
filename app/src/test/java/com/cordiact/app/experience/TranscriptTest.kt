@@ -109,6 +109,19 @@ class TranscriptTest {
         assertEquals("", turn.prompt)
         assertEquals("text", turn.answer)
     }
+
+    @Test fun `restored unsuccessful replies keep their phase and cannot anchor a fork`() {
+        val turns = restoreTranscript(listOf(
+            StoredMessage("u1", "USER", "first", 1),
+            StoredMessage("a", "ASSISTANT", "failed", 2, phase = RunPhase.FAILED),
+            StoredMessage("u2", "USER", "second", 3),
+            StoredMessage("b", "ASSISTANT", "cancelled", 4, phase = RunPhase.CANCELLED),
+            StoredMessage("u3", "USER", "third", 5),
+            StoredMessage("c", "ASSISTANT", "partial", 6, phase = RunPhase.PARTIAL),
+        ))
+        assertEquals(listOf(RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.PARTIAL), turns.map { it.phase })
+        assertEquals(listOf(null, null, "c"), turns.map { it.completedReplyId })
+    }
     @Test fun `duration formatting is stable at boundaries`() {
         assertEquals("0 ms", durationLabel(-10)); assertEquals("999 ms", durationLabel(999))
         assertEquals("1.0 s", durationLabel(1000)); assertEquals("1m 0s", durationLabel(60_000))

@@ -42,7 +42,7 @@ class WorkspaceToolLoops : ToolLoopService {
             check(running.get() && entry.active()) { "Tool loop is no longer active" }
         }
         fun guard(round: (List<ModelMessage>) -> ToolLoopRound): (List<ModelMessage>) -> ToolLoopRound = { messages ->
-            requireCurrent()
+            if (!running.get() || !entry.active()) throw ModelRoundNotDispatched("Tool loop is no longer active")
             // The delegate must be able to acknowledge notices delivered by a completed
             // round even if its registration was withdrawn while waiting for the model.
             round(messages)

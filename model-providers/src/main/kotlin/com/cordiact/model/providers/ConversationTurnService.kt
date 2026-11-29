@@ -31,6 +31,7 @@ import com.cordiact.core.conversation.ModelMessage
 import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.conversation.ModelToolSpec
+import com.cordiact.core.conversation.PersistedReplyFailure
 import com.cordiact.core.conversation.ToolHistoryProvenance
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
@@ -38,6 +39,7 @@ import com.cordiact.core.development.CodeReviewInput
 import com.cordiact.core.plugin.PackageAgentContributions.SessionPreset
 import com.cordiact.core.plugin.PackageTurnRejected
 import com.cordiact.core.tool.ToolInvocationContext
+import com.cordiact.core.toolloop.ModelRoundNotDispatched
 import com.cordiact.core.toolloop.ToolDispatcher
 import com.cordiact.core.toolloop.ToolLoopOutcome
 import com.cordiact.core.toolloop.ToolLoopService
@@ -374,24 +376,26 @@ class ConversationTurnService(
                 tools = synchronized(traceLock) { traceTools.toList() },
             )
             if (sessionPreset != null) checkCurrent()
+            val cancelled = terminal.get()
+            val completion = when {
+                cancelled -> ModelEvent.Failed("turn_cancelled", "Turn cancelled")
+                outcome is ToolLoopOutcome.Stopped && outcome.failure != null -> requireNotNull(outcome.failure)
+                outcome is ToolLoopOutcome.Stopped && !outputLimitReached && !(toolLimitReached && finalText.isNotBlank()) ->
+                    ModelEvent.Failed("tool_loop_stopped", "Turn ended early: ${outcome.reason}")
+                else -> ModelEvent.Completed(inputTokens, outputTokens, outputLimitReached, toolLimitReached, finishReason)
+            }
+            val replyFailure = when {
+                cancelled -> PersistedReplyFailure.CANCELLED
+                completion is ModelEvent.Failed -> PersistedReplyFailure.FAILED
+                else -> null
+            }
             val savedReply = finalText.takeIf(String::isNotBlank)?.let {
                 sessions.appendMessage(sessionId, MessageRole.ASSISTANT, it,
-                    completionMetadata(evidence, outputLimitReached, toolLimitReached, turnTrace))
+                    completionMetadata(evidence, outputLimitReached, toolLimitReached, turnTrace, replyFailure))
             }
             run.closeAuthoring()
             if (activeCallsBySession.remove(sessionId, controller)) activeSessions.remove(sessionId)
-            when {
-                terminal.get() -> onEvent(ModelEvent.Failed("turn_cancelled", "Turn cancelled"))
-                outcome is ToolLoopOutcome.Stopped && outcome.failure != null -> onEvent(requireNotNull(outcome.failure))
-                outcome is ToolLoopOutcome.Stopped && !outputLimitReached -> {
-                    if (finalText.isNotBlank() && toolLimitReached) {
-                        onEvent(ModelEvent.Completed(inputTokens, outputTokens, toolLimitReached = true,
-                            finishReason = finishReason, savedReplyId = savedReply?.id))
-                    } else onEvent(ModelEvent.Failed("tool_loop_stopped", "Turn ended early: ${outcome.reason}"))
-                }
-                else -> onEvent(ModelEvent.Completed(inputTokens, outputTokens, outputLimitReached,
-                    finishReason = finishReason, savedReplyId = savedReply?.id))
-            }
+            onEvent(if (completion is ModelEvent.Completed) completion.copy(savedReplyId = savedReply?.id) else completion)
             runCatching { onTurnCompleted?.invoke(sessionId) }
         } catch (error: Exception) {
             run.closeAuthoring()
@@ -476,11 +480,9 @@ class ConversationTurnService(
             val providerTools = tools.map { it.copy(registration = null) }
 
             val outcome = toolLoop.run(effectiveContext, initial, dispatcher, finalizeWithoutTools = { messages ->
-                check(maySendRound?.invoke() != false) { "Child preset was withdrawn" }
-                sendRound(sessionId, model, messages, emptyList(), requestParameters, run, onEvent)
+                sendRound(sessionId, model, messages, emptyList(), requestParameters, run, onEvent, maySendRound)
             }) { messages ->
-                check(maySendRound?.invoke() != false) { "Child preset was withdrawn" }
-                sendRound(sessionId, model, messages, providerTools, requestParameters, run, onEvent)
+                sendRound(sessionId, model, messages, providerTools, requestParameters, run, onEvent, maySendRound)
             }
             val finalText = when (outcome) {
                 is ToolLoopOutcome.Completed -> outcome.text
@@ -519,9 +521,9 @@ class ConversationTurnService(
         parameters: GenerationParameters?,
         run: ToolTurnRun,
         onEvent: (ModelEvent) -> Unit,
+        maySendRound: (() -> Boolean)? = null,
     ): com.cordiact.core.toolloop.ToolLoopRound {
         val terminal = run.terminal
-        check(!terminal.get()) { "Turn cancelled" }
         val roundText = StringBuilder()
         var calls: List<com.cordiact.core.conversation.ModelToolCall> = emptyList()
         val settled = java.util.concurrent.CountDownLatch(1)
@@ -534,27 +536,21 @@ class ConversationTurnService(
             cancelProvider()
         }
         var failure: ModelEvent.Failed? = null
-        val wireMessages = sensitivePayloads?.wireMessages(
-            messages = messages,
-            providerId = model.providerId,
-            modelId = model.modelId,
-        ) ?: messages
-
-        run.round.set(roundController)
-        val call = try {
-            check(!terminal.get()) { "Turn cancelled" }
-            models.generate(
+        fun requireActive() = check(!terminal.get() && !Thread.currentThread().isInterrupted) { "Turn cancelled" }
+        val request = beforeModelDispatch {
+            requireActive()
             ModelGenerationRequest(
                 sessionId = sessionId,
                 model = model,
-                messages = wireMessages,
+                messages = messages,
                 outputBudgetTokens = contextPolicy.createBudget(windowFor(model)).maxOutputTokens,
                 parameters = parameters,
                 tools = tools,
                 workspaceId = sessions.getSession(sessionId)?.workspaceId,
-            ),
-        ) { event ->
-            if (terminal.get() || finished.get() || event.isHostToolLifecycle()) return@generate
+            )
+        }
+        val receive: (ModelEvent) -> Unit = receive@{ event ->
+            if (terminal.get() || finished.get() || event.isHostToolLifecycle()) return@receive
             when (event) {
                 is ModelEvent.Delta -> roundText.append(event.text)
                 is ModelEvent.ToolCallsRequested -> calls = event.calls
@@ -574,6 +570,21 @@ class ConversationTurnService(
             }
         }
 
+        run.round.set(roundController)
+        val call = try {
+            val wireRequest = beforeModelDispatch {
+                check(maySendRound?.invoke() != false) { "Child preset was withdrawn" }
+                requireActive()
+                val wireMessages = sensitivePayloads?.wireMessages(messages, model.providerId, model.modelId)
+                requireActive()
+                if (wireMessages == null) request else request.copy(messages = wireMessages)
+            }
+            try {
+                models.generate(wireRequest, receive)
+            } catch (reported: ModelRoundNotDispatched) {
+                // Only a host check can prove the adapter was never called.
+                throw IllegalStateException(reported.message, reported)
+            }
         } catch (error: Exception) {
             run.round.compareAndSet(roundController, null)
             throw error
@@ -589,6 +600,12 @@ class ConversationTurnService(
             run.round.compareAndSet(roundController, null)
             if (!finished.get() || terminal.get()) cancelProvider()
         }
+    }
+
+    private inline fun <T> beforeModelDispatch(prepare: () -> T): T = try {
+        prepare()
+    } catch (failure: Exception) {
+        throw ModelRoundNotDispatched(failure.message ?: "Model request was not dispatched", failure)
     }
 
     fun submit(
@@ -1004,9 +1021,11 @@ private fun completionMetadata(
     outputLimitReached: Boolean,
     toolLimitReached: Boolean = false,
     trace: PersistedTurnTrace? = null,
+    replyFailure: PersistedReplyFailure? = null,
 ): String? {
-    if (!outputLimitReached && !toolLimitReached && trace == null) return evidence
+    if (!outputLimitReached && !toolLimitReached && trace == null && replyFailure == null) return evidence
     return com.google.gson.JsonObject().apply {
+        replyFailure?.let { addProperty(PersistedReplyFailure.METADATA_FIELD, it.name) }
         if (outputLimitReached) addProperty("outputLimitReached", true)
         if (toolLimitReached) addProperty("toolLimitReached", true)
         if (evidence != null) add("evidence", com.google.gson.JsonParser.parseString(evidence))

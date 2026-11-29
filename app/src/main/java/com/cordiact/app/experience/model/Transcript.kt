@@ -110,6 +110,7 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
                 packageContextSources = message.packageContextSources, subagentPreset = message.subagentPreset)
             "ASSISTANT" -> {
                 val phase = message.phase
+                val completedReplyId = message.id.takeUnless { phase == RunPhase.FAILED || phase == RunPhase.CANCELLED }
                 val trace = message.trace
                 val traceTools = trace?.tools.orEmpty()
                 val traceReasoning = trace?.reasoning.orEmpty()
@@ -130,7 +131,7 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
                         inputTokens = trace?.inputTokens,
                         outputTokens = trace?.outputTokens,
                         process = traceProcess,
-                        completedReplyId = message.id,
+                        completedReplyId = completedReplyId,
                     )
                 } else {
                     result[result.lastIndex] = result.last().let { existing ->
@@ -155,7 +156,7 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
                             inputTokens = trace?.inputTokens ?: existing.inputTokens,
                             outputTokens = trace?.outputTokens ?: existing.outputTokens,
                             process = mergedProcess,
-                            completedReplyId = message.id,
+                            completedReplyId = completedReplyId,
                         )
                     }
                 }

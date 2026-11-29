@@ -92,6 +92,62 @@ class ToolTurnLifecycleTest {
         assertEquals(listOf("first task", "first result", "follow up", "follow-up result"), sessions.stored.map { it.content })
     }
 
+    @Test fun `parent guidance is released only before adapter dispatch`() {
+        for (failure in listOf("preset withdrawn", "turn cancelled", "worker interrupted", "adapter failure")) {
+            val sessions = Sessions()
+            var permitted = true
+            var dispatches = 0
+            val receipts = mutableListOf<String>()
+            lateinit var service: ConversationTurnService
+            val inbox = object : ParentAgentInbox {
+                override fun enqueue(workspaceId: String, senderSessionId: String, childSessionId: String,
+                    message: String, createdAtMillis: Long, maxPending: Int): Long = error("unexpected enqueue")
+                override fun claim(childSessionId: String, turnMessageId: String, limit: Int): ParentMessageClaim {
+                    when (failure) {
+                        "preset withdrawn" -> permitted = false
+                        "turn cancelled" -> assertTrue(service.cancelTurn(childSessionId))
+                        "worker interrupted" -> Thread.currentThread().interrupt()
+                    }
+                    return ParentMessageClaim("claim", listOf(
+                        InboxItem(1L, InboxItemKind.PARENT_MESSAGE, childSessionId, "parent", "Guidance", "check accuracy"),
+                    ))
+                }
+                override fun settle(claim: ParentMessageClaim, delivered: Boolean) {
+                    receipts += if (delivered) "delivered" else "unknown"
+                }
+                override fun release(claim: ParentMessageClaim) { receipts += "released" }
+                override fun delivered(childSessionId: String) = emptyList<DeliveredParentMessage>()
+                override fun recoverInterruptedClaims() = error("unexpected recovery")
+            }
+            val adapter = object : ModelAdapterService {
+                override fun models() = emptyList<ModelDescriptor>()
+                override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                    dispatches++
+                    assertTrue(request.messages.any { "check accuracy" in it.content })
+                    throw ModelRoundNotDispatched("The adapter cannot prove the host did not call it")
+                }
+            }
+            service = ConversationTurnService(sessions, adapter, parentMessages = inbox)
+            val loop = ToolLoopPlugin(parentMessages = inbox).apply { onEnable() }
+            try {
+                assertIs<ToolLoopOutcome.Stopped>(service.runTurnToCompletion(
+                    "s", ModelId("p", "m"), "task", emptyList(), loop,
+                    ToolDispatcher { _, _ -> error("unexpected tool") }, ToolInvocationContext("ws", sessionId = "s"),
+                    maySendRound = { permitted },
+                ))
+            } finally {
+                if (failure == "worker interrupted") Thread.interrupted()
+            }
+            if (failure == "adapter failure") {
+                assertEquals(1, dispatches, failure)
+                assertEquals(listOf("unknown"), receipts, failure)
+            } else {
+                assertEquals(0, dispatches, failure)
+                assertEquals(listOf("released"), receipts, failure)
+            }
+        }
+    }
+
     @Test fun `review sends only the chosen patch and stores the command and result`() {
         val sessions = Sessions().apply { appendMessage("s", MessageRole.USER, "previous private message", null) }
         val requests = mutableListOf<ModelGenerationRequest>()
@@ -562,6 +618,31 @@ class ToolTurnLifecycleTest {
         assertEquals(1, events.filterIsInstance<ModelEvent.Failed>().size)
         assertTrue(events.none { it is ModelEvent.Completed })
         assertFalse(service.isTurnActive("s"))
+    }
+
+    @Test fun `failed tool turn preserves prior text with a durable failed status and no completion event`() {
+        val sessions = Sessions()
+        val events = mutableListOf<ModelEvent>()
+        val adapter = object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                if (request.messages.none { it.role == MessageRole.TOOL }) {
+                    onEvent(ModelEvent.Delta("Checking the file"))
+                    onEvent(ModelEvent.ToolCallsRequested(listOf(ModelToolCall("c", "read", "{}"))))
+                    onEvent(ModelEvent.Completed())
+                } else onEvent(ModelEvent.Failed("offline", "disconnected"))
+                return ModelCall {}
+            }
+        }
+        ConversationTurnService(sessions, adapter).submitWithTools("s", ModelId("p", "m"), "prompt", spec, loop(),
+            ToolDispatcher { _, call -> toolResult(call) }, ToolInvocationContext("ws", sessionId = "s")) { events += it }
+
+        val reply = sessions.stored.last()
+        assertEquals("Checking the file", reply.content)
+        assertEquals(PersistedReplyFailure.FAILED.name,
+            JsonParser.parseString(reply.metadataJson).asJsonObject.get(PersistedReplyFailure.METADATA_FIELD).asString)
+        assertEquals("offline", events.filterIsInstance<ModelEvent.Failed>().single().code)
+        assertTrue(events.none { it is ModelEvent.Completed })
     }
 
     @Test fun `cancel exact controller while dispatcher awaits human approval without a provider round`() {

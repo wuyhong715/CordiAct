@@ -131,6 +131,29 @@ class AndroidConversationSessionStoreTest {
     }
 
     @Test
+    fun forkSkipsFailedAndCancelledReplyBoundariesAfterReopen() {
+        val workspace = DEFAULT_WORKSPACE_ID
+        val source = store.create("source", workspace, "Source", 10)
+        store.append(source.id, MessageRole.USER, "First prompt", 11)
+        val failed = store.append(source.id, MessageRole.ASSISTANT, "Failed reply", 12, """{"replyFailure":"FAILED"}""")
+        store.append(source.id, MessageRole.USER, "Second prompt", 13)
+        val completed = store.append(source.id, MessageRole.ASSISTANT, "Completed reply", 14)
+        store.append(source.id, MessageRole.USER, "Third prompt", 15)
+        val cancelled = store.append(source.id, MessageRole.ASSISTANT, "Cancelled reply", 16, """{"replyFailure":"CANCELLED"}""")
+        store.close()
+        store = AndroidConversationSessionStore(context, TEST_DATABASE)
+
+        for (reply in listOf(failed, cancelled)) {
+            assertThrows(IllegalArgumentException::class.java) { store.fork(source.id, workspace, "invalid", 21, reply.id) }
+        }
+        val fork = store.fork(source.id, workspace, "fork", 22)
+        val messages = store.messages(fork.id)
+        assertEquals(completed.content, messages.last().content)
+        assertEquals(failed.metadataJson, messages.single { it.content == failed.content }.metadataJson)
+        assertTrue(messages.none { it.content == cancelled.content })
+    }
+
+    @Test
     fun workspaceArchiveBlocksNewSessionsAndRestoresActiveWorkspace() {
         val secondary = store.createWorkspace("workspace-archived", "Archive me", workspaceRoot("workspace-archived"), 2L)
         store.selectWorkspace(secondary.id, 3L)
