@@ -8,6 +8,7 @@ import com.cordiact.core.tool.ToolInvocationContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 private val CONTEXT = ToolInvocationContext(workspaceId = "ws-1")
@@ -172,8 +173,8 @@ class ToolLoopPluginTest {
             round("", call("c"))
         }
         val second = loop.run(CONTEXT, emptyList(), dispatcher()) { round("", call("c")) }
-        assertEquals(2, first.rounds)
-        assertEquals(1, second.rounds)
+        assertEquals(2, assertIs<ToolLoopOutcome.Stopped>(first).rounds)
+        assertEquals(1, assertIs<ToolLoopOutcome.Stopped>(second).rounds)
         assertEquals(2, workspaceReads)
     }
 
