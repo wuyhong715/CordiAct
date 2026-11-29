@@ -113,6 +113,7 @@ internal fun WorkspaceDefaultsPage(
                         style = MaterialTheme.typography.bodyMedium)
                 }
             }
+            WorkspaceProjectSettings(workspaceId, app.conversationCatalog.workspaceProjects, busy || scopeBusy)
             SettingsSectionLabel("配置来源")
             SettingsGroup {
                 SettingsRow("刷新工作区文件", ".cordiact/agent.toml · .cordiact/models.toml", enabled = !busy && !scopeBusy) {

@@ -111,6 +111,33 @@ class DevelopmentServiceTest {
         assertEquals(readsBeforeRejection, files.reads.size)
     }
 
+    @Test
+    fun projectRegistrationScopesPatchPathsAndInvalidatesARevokedProjectId() {
+        val files = Fixture(emptyMap())
+        val saved = mutableMapOf<String, WorkspaceProjectBinding?>()
+        val projects = WorkspaceProjectBindings(files, object : WorkspaceProjectStore {
+            override fun get(workspaceId: String) = saved[workspaceId]
+            override fun put(workspaceId: String, binding: WorkspaceProjectBinding?) { saved[workspaceId] = binding }
+        }, projectedDirectory = "notes")
+
+        val project = assertNotNull(projects.replace("one", null, "projects/demo"))
+        assertNull(projects.current("two"))
+        assertEquals(project, projects.replace("one", project, "projects/demo"))
+        assertEquals("projects/demo/src/review.patch", projects.resolvePatch(project, "src/review.patch"))
+        listOf("../review.patch", "/review.patch", "a/../../review.patch", "a/.git/file").forEach {
+            assertFailsWith<IllegalArgumentException> { projects.resolvePatch(project, it) }
+        }
+        listOf("../outside", "/absolute", "memory/project", "notes/project", ".cordiact").forEach {
+            assertFailsWith<IllegalArgumentException> { projects.replace("one", project, it) }
+        }
+        assertFailsWith<IllegalStateException> { projects.replace("one", null, "projects/other") }
+        assertNull(projects.replace("one", project, null))
+        val replacement = assertNotNull(projects.replace("one", null, "projects/demo"))
+        assertTrue(replacement.id != project.id)
+        assertFailsWith<IllegalStateException> { projects.withCurrent(project) { error("Stale review must not dispatch") } }
+        assertEquals("submitted", projects.withCurrent(replacement) { "submitted" })
+    }
+
     private fun assertFailure(code: DevelopmentException.Code, action: () -> Unit) {
         assertEquals(code, assertFailsWith<DevelopmentException> { action() }.code)
     }

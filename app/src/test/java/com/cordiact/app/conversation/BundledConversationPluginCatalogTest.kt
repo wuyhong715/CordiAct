@@ -174,12 +174,15 @@ class BundledConversationPluginCatalogTest {
         val interaction = catalog.interactionService
         val model = ModelId("test", "fixture")
         var submissions = 0
+        var expectedPath = path
+        var expectedProjectId: String? = null
         interaction.attachModelSubmitter(InteractionModelSubmitter { envelope, selectedModel, _, onEvent ->
             submissions++
             val review = requireNotNull(envelope.codeReview)
             assertEquals(model, selectedModel)
             assertEquals(workspace.id, review.workspaceId)
-            assertEquals(path, review.path)
+            assertEquals(expectedPath, review.path)
+            assertEquals(expectedProjectId, review.projectId)
             assertEquals(revision, review.revision)
             onEvent(ModelEvent.Completed())
             ModelCall {}
@@ -193,7 +196,24 @@ class BundledConversationPluginCatalogTest {
         assertThrows(IllegalArgumentException::class.java) {
             interaction.dispatch(interaction.prepare("/review ../outside.patch", context), model) {}
         }
-        assertEquals(1, submissions)
+        catalog.fileManager.write(workspace.id, "projects/example/$path", patch)
+        catalog.fileManager.write(workspace.id, ".cordiact/agent.toml",
+            "[project]\nroot = \"projects/example\"".encodeToByteArray())
+        val projectCommand = interaction.prepare("/review --project $path", context)
+        assertThrows(IllegalStateException::class.java) { interaction.dispatch(projectCommand, model) {} }
+
+        val project = requireNotNull(catalog.workspaceProjects.replace(workspace.id, null, "projects/example"))
+        assertEquals(project, AndroidWorkspaceProjectStore(conversationStore).get(workspace.id))
+        assertEquals(null, catalog.workspaceProjects.current(other.id))
+        expectedPath = "projects/example/$path"
+        expectedProjectId = project.id
+        assertTrue(interaction.dispatch(projectCommand, model) {}.modelTerminalEvent)
+        assertThrows(IllegalArgumentException::class.java) {
+            interaction.dispatch(interaction.prepare("/review --project ../../$path", context), model) {}
+        }
+        catalog.workspaceProjects.replace(workspace.id, project, null)
+        assertThrows(IllegalStateException::class.java) { interaction.dispatch(projectCommand, model) {} }
+        assertEquals(2, submissions)
     }
 
     @Test

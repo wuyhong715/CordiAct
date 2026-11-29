@@ -244,6 +244,9 @@ class BundledConversationPlugins private constructor(
         private set
     val interactionService: InteractionService get() = interactionPlugin.service
     val fileManager: WorkspaceFileService get() = fileManagerPlugin
+    internal val workspaceProjects = com.cordiact.core.development.WorkspaceProjectBindings(
+        fileManager, AndroidWorkspaceProjectStore(conversationStore), fileManagerPlugin.projectedDirectory,
+    )
     lateinit var skillPlugin: SkillPlugin
         private set
     lateinit var toolManagerPlugin: ToolManagerPlugin
@@ -589,7 +592,7 @@ class BundledConversationPlugins private constructor(
                         .execute(envelope, modelId, submitter, onEvent)
                 },
             ),
-            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory),
+            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory, workspaceProjects),
         )
         val memoryCommand = openMemorySettings?.let { showMemorySettings ->
             CommandDescriptor(
