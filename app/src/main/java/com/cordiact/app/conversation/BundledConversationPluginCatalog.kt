@@ -60,6 +60,8 @@ import com.cordiact.core.context.SpillStore
 import com.cordiact.core.context.StandardSpillStore
 import com.cordiact.core.context.registerContextTools
 import com.cordiact.core.development.DevelopmentService
+import com.cordiact.core.development.GitHubPullRequestReviewSource
+import com.cordiact.core.development.PullRequestReviewSource
 import com.cordiact.core.jobs.DefaultJobRegistry
 import com.cordiact.core.jobs.JobRegistry
 import com.cordiact.core.jobs.registerJobTools
@@ -405,6 +407,7 @@ class BundledConversationPlugins private constructor(
         capabilityGate: com.cordiact.core.tool.ToolCapabilityGate = com.cordiact.core.tool.ToolCapabilityGate { _, required -> required.isEmpty() },
         invalidateSessionResources: (com.cordiact.core.conversation.ConversationSession) -> Unit = {},
         mayWriteProject: (com.cordiact.core.security.SecurityContext) -> Boolean = { false },
+        pullRequestReviews: PullRequestReviewSource = GitHubPullRequestReviewSource(),
     ): List<ManagedPlugin> {
         registerContextTools(registry, spillStore)
         registerJobTools(registry, jobRegistry)
@@ -621,7 +624,7 @@ class BundledConversationPlugins private constructor(
                         .execute(envelope, modelId, submitter, onEvent)
                 },
             ),
-            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory, workspaceProjects, sessionProjects),
+            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory, workspaceProjects, sessionProjects, pullRequestReviews),
         )
         val memoryCommand = openMemorySettings?.let { showMemorySettings ->
             CommandDescriptor(

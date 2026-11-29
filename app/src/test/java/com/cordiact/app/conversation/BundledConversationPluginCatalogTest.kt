@@ -44,8 +44,15 @@ import com.cordiact.app.tool.AndroidToolDispatcher
 import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.conversation.ModelCall
 import com.cordiact.core.conversation.ModelEvent
+import com.cordiact.core.conversation.MessageRole
+import com.cordiact.core.conversation.ModelAdapterService
+import com.cordiact.core.conversation.ModelDescriptor
+import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.development.DevelopmentException
+import com.cordiact.core.development.PullRequestReviewEvidence
+import com.cordiact.core.development.PullRequestReviewSource
 import com.cordiact.core.development.ProjectInstructionRevision
+import com.cordiact.core.development.codeReviewPullRequestInput
 import com.cordiact.core.file.WorkspaceFileBackend
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileEntry
@@ -55,9 +62,11 @@ import com.cordiact.core.security.Principal
 import com.cordiact.core.security.SecurityContext
 import com.cordiact.interaction.InteractionContext
 import com.cordiact.interaction.InteractionModelSubmitter
+import com.cordiact.interaction.InMemoryFillValueStore
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.app.plugin.AndroidExtensionPackageStore
+import com.cordiact.model.providers.ConversationTurnService
 import org.junit.Assert.assertThrows
 import com.cordiact.core.sandbox.SandboxLaunchRequest
 import com.cordiact.core.sandbox.SandboxLimits
@@ -67,6 +76,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.json.JSONObject
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -339,6 +349,110 @@ class BundledConversationPluginCatalogTest {
         expectedProjectId = null
         assertTrue(interaction.dispatch(command, model) {}.modelTerminalEvent)
         assertEquals(5, submissions)
+    }
+
+    @Test
+    fun reviewPullRequestUsesPinnedEvidenceInAnIsolatedTurnThroughTheCatalog() {
+        val repository = "octo-org/example"
+        val base = "a".repeat(40)
+        val head = "b".repeat(40)
+        val url = "https://github.com/$repository/pull/42"
+        val patch = """
+            diff --git a/example.kt b/example.kt
+            --- a/example.kt
+            +++ b/example.kt
+            @@ -1 +1 @@
+            -private const val LIMIT = 10
+            +private const val LIMIT = 0
+        """.trimIndent() + "\n"
+        val fetchedTargets = mutableListOf<String>()
+        val source = PullRequestReviewSource { workspaceId, target, maxBytes ->
+            val requestedRepository = "${target.owner}/${target.repository}"
+            fetchedTargets += "$requestedRepository#${target.number}"
+            assertEquals(8192, maxBytes)
+            codeReviewPullRequestInput(workspaceId, requestedRepository, target.number, base, head, patch.encodeToByteArray(),
+                maxBytes, expectedFileCount = 1)
+        }
+        val fills = InMemoryFillValueStore(mapOf("42" to "99", "target" to "--pr $url"))
+        val catalog = BundledConversationPlugins.create(conversationStore, context.noBackupFilesDir, fillValues = fills,
+            providerCredentialFor = { error("GitHub review must not use stored model credentials") })
+        val plugins = catalog.create(stateLookup = { manager.get(it)?.state }, pullRequestReviews = source)
+        plugins.forEach { manager.registerBundledSystem(it); manager.enable(it.spec.id) }
+        val workspace = catalog.workspaceManager.create("PR review workspace").id
+        val otherWorkspace = catalog.workspaceManager.create("Other PR review workspace").id
+        val sessions = plugins.filterIsInstance<SessionManagerService>().single()
+        val session = sessions.createSession(workspace, "PR review").id
+        val interactionContext = InteractionContext(session, workspace)
+        val previous = "private conversation fixture"
+        val instruction = "private project instructions fixture"
+        sessions.appendMessage(session, MessageRole.USER, previous)
+        catalog.fileManager.write(workspace, "project/AGENTS.md", instruction.encodeToByteArray())
+        catalog.fileManager.write(workspace, ".cordiact/agent.toml", "[review]\nmaxPatchBytes = 8192\n".encodeToByteArray())
+        val project = requireNotNull(catalog.workspaceProjects.replace(workspace, null, "project"))
+        val approved = catalog.sessionProjects.previewInstructions(workspace, session, project.id, ".")
+            .map { ProjectInstructionRevision(it.path, it.revision, it.status) }
+        catalog.sessionProjects.bind(workspace, session, null, project.id, ".", true, approved)
+
+        val model = ModelId("fixture", "review")
+        val requests = mutableListOf<ModelGenerationRequest>()
+        val service = ConversationTurnService(sessions, object : ModelAdapterService {
+            override fun models() = emptyList<ModelDescriptor>()
+
+            override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+                requests += request
+                onEvent(ModelEvent.Delta("A finding on line 1"))
+                onEvent(ModelEvent.Completed())
+                return ModelCall {}
+            }
+        })
+        val interaction = catalog.interactionService
+        interaction.attachModelSubmitter(InteractionModelSubmitter { envelope, selected, parameters, onEvent ->
+            service.submitCodeReview(envelope.context.sessionId, selected, envelope.originalText,
+                requireNotNull(envelope.codeReview), parameters, onEvent)
+        })
+
+        for (input in listOf("/review --pr $url", "/审查 --pr $repository#42")) {
+            val command = interaction.prepare(input, interactionContext)
+            assertTrue(command.valid)
+            assertTrue(interaction.dispatch(command, model) {}.modelTerminalEvent)
+            catalog.workspaceProjects.replace(workspace, catalog.workspaceProjects.current(workspace), null)
+        }
+        for (input in listOf("/review --pr https://github.com.example.test/$repository/pull/42", "/review #target")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                interaction.dispatch(interaction.prepare(input, interactionContext), model) {}
+            }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            interaction.dispatch(interaction.prepare("/review --pr $url", InteractionContext(session, otherWorkspace)), model) {}
+        }
+        assertEquals(listOf("$repository#42", "$repository#42"), fetchedTargets)
+        assertEquals(2, requests.size)
+        for (request in requests) {
+            assertTrue(request.tools.isEmpty())
+            assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), request.messages.map { it.role })
+            assertTrue(request.messages.none { previous in it.content || instruction in it.content })
+            val body = JSONObject(request.messages.last().content)
+            assertEquals(patch, body.getString("patch"))
+            assertEquals(url, body.getString("path"))
+            assertEquals(repository, body.getString("repository"))
+            assertEquals(base, body.getString("base_commit"))
+            assertEquals(head, body.getString("head_commit"))
+        }
+        val stored = sessions.messages(session)
+        assertEquals(listOf(previous, "/review --pr $url", "A finding on line 1",
+            "/审查 --pr $repository#42", "A finding on line 1"), stored.map { it.content })
+        for (turn in stored.filter { it.content.startsWith('/') }) {
+            val raw = requireNotNull(turn.metadataJson)
+            val receipt = JSONObject(raw).getJSONObject("code_review")
+            val restored = requireNotNull(PullRequestReviewEvidence.restore(raw))
+            assertFalse(receipt.has("patch"))
+            assertFalse(receipt.has("project_id"))
+            assertEquals(repository, restored.repository)
+            assertEquals(42, restored.number)
+            assertEquals(base, restored.baseCommit)
+            assertEquals(head, restored.headCommit)
+            assertEquals(1, restored.fileCount)
+        }
     }
 
     @Test

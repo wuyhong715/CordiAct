@@ -4,10 +4,12 @@ import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelMessage
 import com.cordiact.core.file.WorkspaceFileService
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import org.eclipse.jgit.patch.FileHeader
 import org.eclipse.jgit.patch.Patch
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.security.MessageDigest
 
 /** A read-only patch snapshot supplied by an explicit workspace review command. */
 class CodeReviewInput internal constructor(
@@ -16,10 +18,19 @@ class CodeReviewInput internal constructor(
     val revision: String,
     private val patch: String,
     val projectId: String?,
+    val pullRequest: PullRequestReviewEvidence? = null,
 ) {
     private fun attribution(): JsonObject = JsonObject().apply {
         addProperty("path", path)
         addProperty("revision", revision)
+        pullRequest?.let { evidence ->
+            addProperty("source", PullRequestReviewEvidence.SOURCE)
+            addProperty("repository", evidence.repository)
+            addProperty("pull_request", evidence.number)
+            addProperty("base_commit", evidence.baseCommit)
+            addProperty("head_commit", evidence.headCommit)
+            addProperty("file_count", evidence.fileCount)
+        }
     }
 
     fun metadata(): String = JsonObject().apply {
@@ -40,18 +51,7 @@ class CodeReviewSource(
         require(isVisibleWorkspacePath(path, projectedDirectory)) { "Choose a visible workspace-relative patch file" }
         require(maxBytes in 1..MAX_PATCH_BYTES)
         val file = files.read(workspaceId, path, maxBytes = maxBytes + 1)
-        require(file.bytes.size <= maxBytes) { "Patch exceeds the review limit of $maxBytes bytes. Split it and review each part." }
-        val patchText = try {
-            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.bytes)).toString()
-        } catch (_: CharacterCodingException) {
-            throw IllegalArgumentException("Patch must be UTF-8 text")
-        }
-        require('\u0000' !in patchText) { "Patch must be UTF-8 text" }
-        val parsed = Patch().apply { parse(file.bytes, 0, file.bytes.size) }
-        require(parsed.errors.isEmpty() && parsed.files.isNotEmpty() &&
-            parsed.files.all { it.patchType == FileHeader.PatchType.UNIFIED } &&
-            parsed.files.any { it.hunks.isNotEmpty() }) { "Choose a valid Git text patch with at least one changed hunk" }
-        return CodeReviewInput(workspaceId, path, file.revision, patchText, projectId)
+        return CodeReviewInput(workspaceId, path, file.revision, validatedReviewPatch(file.bytes, maxBytes), projectId)
     }
 
     companion object {
@@ -59,6 +59,75 @@ class CodeReviewSource(
         const val MAX_PATCH_BYTES = 128 * 1024
     }
 }
+
+data class PullRequestReviewEvidence internal constructor(
+    val repository: String,
+    val number: Int,
+    val baseCommit: String,
+    val headCommit: String,
+    val fileCount: Int,
+    val patchSha256: String,
+) {
+    companion object {
+        internal const val SOURCE = "github_pull_request"
+
+        fun restore(metadataJson: String): PullRequestReviewEvidence? = runCatching {
+            val review = JsonParser.parseString(metadataJson).asJsonObject.getAsJsonObject("code_review")
+            if (review?.get("source")?.asString != SOURCE) return null
+            val number = review.get("pull_request").asString.toInt()
+            val target = GitHubPullRequestTarget.parse("${review.get("repository").asString}#$number")
+            val base = review.get("base_commit").asString
+            val head = review.get("head_commit").asString
+            val files = review.get("file_count").asString.toInt()
+            val digest = review.get("revision").asString
+            if (!GIT_COMMIT_ID.matches(base) || !GIT_COMMIT_ID.matches(head) ||
+                !PATCH_DIGEST.matches(digest) || files <= 0) return null
+            PullRequestReviewEvidence("${target.owner}/${target.repository}", target.number, base, head, files, digest)
+        }.getOrNull()
+    }
+}
+
+/** Builds review input from an explicit GitHub target and its complete, pinned comparison. */
+fun codeReviewPullRequestInput(
+    workspaceId: String,
+    repository: String,
+    number: Int,
+    baseCommit: String,
+    headCommit: String,
+    patch: ByteArray,
+    maxBytes: Int,
+    expectedFileCount: Int,
+): CodeReviewInput {
+    val target = GitHubPullRequestTarget.parse("$repository#$number")
+    require(GIT_COMMIT_ID.matches(baseCommit) && GIT_COMMIT_ID.matches(headCommit)) { "审查需要完整的 Git 提交 ID" }
+    require(expectedFileCount > 0) { "此 PR 没有可审查的文件变更" }
+    require(patch.lastOrNull() == '\n'.code.toByte()) { "GitHub 返回的差异不完整，无法审查" }
+    val text = validatedReviewPatch(patch, maxBytes, expectedFileCount)
+    val canonicalRepository = "${target.owner}/${target.repository}"
+    val digest = MessageDigest.getInstance("SHA-256").digest(patch).toHexString()
+    return CodeReviewInput(workspaceId, "https://github.com/$canonicalRepository/pull/${target.number}",
+        digest, text, null, PullRequestReviewEvidence(canonicalRepository, target.number, baseCommit, headCommit, expectedFileCount, digest))
+}
+
+private fun validatedReviewPatch(bytes: ByteArray, maxBytes: Int, expectedFileCount: Int? = null): String {
+    require(maxBytes in 1..CodeReviewSource.MAX_PATCH_BYTES)
+    require(bytes.size <= maxBytes) { "Patch exceeds the review limit of $maxBytes bytes. Split it and review each part." }
+    val text = try {
+        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (_: CharacterCodingException) {
+        throw IllegalArgumentException("Patch must be UTF-8 text")
+    }
+    require('\u0000' !in text) { "Patch must be UTF-8 text" }
+    val parsed = Patch().apply { parse(bytes, 0, bytes.size) }
+    require(expectedFileCount == null || parsed.files.size == expectedFileCount) { "GitHub 返回的差异文件数与 PR 不符" }
+    require(parsed.errors.isEmpty() && parsed.files.isNotEmpty() &&
+        parsed.files.all { it.patchType == FileHeader.PatchType.UNIFIED } &&
+        parsed.files.any { it.hunks.isNotEmpty() }) { "Choose a valid Git text patch with at least one changed hunk" }
+    return text
+}
+
+private val GIT_COMMIT_ID = Regex("[a-f0-9]{40}")
+private val PATCH_DIGEST = Regex("[a-f0-9]{64}")
 
 private const val REVIEW_PROMPT =
     "Review the supplied Git patch for actionable regressions introduced by the change. " +

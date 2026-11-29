@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.cordiact.app.CordiActApplication
 import com.cordiact.app.experience.model.*
+import com.cordiact.core.development.PullRequestReviewEvidence
 import com.cordiact.core.action.ApprovalDecision
 import com.cordiact.core.action.ApprovalRequest
 import com.cordiact.core.conversation.*
@@ -332,6 +333,10 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                     parsedMeta?.opt("subagent_preset_id") as? String,
                     parsedMeta?.opt("subagent_preset_source") as? String,
                 ) else null,
+                pullRequestReview = if (message.role == com.cordiact.core.conversation.MessageRole.USER &&
+                    parsedMeta?.has("code_review") == true) {
+                    message.metadataJson?.let { PullRequestReviewEvidence.restore(it) }
+                } else null,
             )
         }
 
@@ -605,7 +610,15 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                 else {
                     require(draft.attachments.isEmpty()) { "行为指令不能携带附件，请分开发送" }
                     val result = app.interactionService.dispatch(prepared, selectedModel,
-                        parameters = com.cordiact.core.composer.ComposerRules.parameters(draft.tuning), onEvent = callback)
+                        parameters = com.cordiact.core.composer.ComposerRules.parameters(draft.tuning),
+                        onCodeReviewInput = { review ->
+                            requestContext.ensureActive()
+                            review.pullRequest?.let {
+                                events.trySend(OwnedEvent(session, turnId, TranscriptEvent.PullRequestReview(it)))
+                            }
+                        },
+                        onEvent = callback,
+                    )
                     viewModelScope.launch { composerController.clearSubmittedText(session, draft.text) }
                     if (result.modelCall != null) {
                         owner.attach(requireNotNull(result.modelCall))
