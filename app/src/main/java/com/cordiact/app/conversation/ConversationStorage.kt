@@ -29,6 +29,7 @@ fun interface ConversationStorageProvider {
 interface ConversationStorage : ConversationSessionStore, WorkspaceStore, MutableToolPreferenceStore,
     AgentRunStore, ContextCompactionStore, JobStore {
     val parentAgentInbox: ParentAgentInbox
+    val sessionProjectStore: com.cordiact.core.development.SessionProjectStore
     fun pluginSetting(workspaceId: String, pluginId: String, key: String): String?
     fun putPluginSetting(workspaceId: String, pluginId: String, key: String, value: String?)
     fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage

@@ -81,6 +81,49 @@ class DevelopmentServiceTest {
     }
 
     @Test
+    fun projectToolsUseProjectRelativePathsAndBindPaginationToRegistration() {
+        val files = Fixture(mapOf(
+            "AGENTS.md" to "workspace rules".encodeToByteArray(),
+            "nearby.txt" to "needle in a sibling".encodeToByteArray(),
+            "projects/demo/AGENTS.md" to "project rules".encodeToByteArray(),
+            "projects/demo/src/AGENTS.md" to "nested rules".encodeToByteArray(),
+            "projects/demo/src/a.kt" to "needle first\nneedle second\n".encodeToByteArray(),
+            "projects/demo/src/b.kt" to "needle third\n".encodeToByteArray(),
+            "projects/demo/.git/config" to "needle secret".encodeToByteArray(),
+            "projects/other/src/a.kt" to "needle in a different project".encodeToByteArray(),
+        ))
+        val service = DevelopmentService(files, "memory")
+        val project = WorkspaceProjectBinding("w", "project", "projects/demo")
+        val first = service.search("w", "needle", "src", null, 1, project)
+        val cursor = assertNotNull(first.nextCursor)
+        assertEquals("src/a.kt", first.matches.single().path)
+        val second = service.search("w", "needle", "src", cursor, 2, project)
+        assertEquals(listOf("src/a.kt" to 2, "src/b.kt" to 1), second.matches.map { it.path to it.line })
+        assertNull(second.nextCursor)
+        assertFailure(DevelopmentException.Code.INVALID_ARGUMENT) { service.search("w", "needle", "src", cursor, 1) }
+        assertFailure(DevelopmentException.Code.INVALID_ARGUMENT) {
+            service.search("w", "needle", "src", cursor, 1, project.copy(id = "fresh-registration"))
+        }
+        assertFailure(DevelopmentException.Code.INVALID_ARGUMENT) {
+            service.search("w", "needle", "src", cursor, 1, project.copy(relativeRoot = "projects/other"))
+        }
+        assertEquals(listOf("needle first"), service.readLines("w", "src/a.kt", 1, 1, "revision", project).lines)
+        assertEquals("src/a.kt", service.preview("w", "src/a.kt", "revision", "first", "new", project).path)
+        assertEquals(listOf("AGENTS.md" to "project rules", "src/AGENTS.md" to "nested rules"),
+            service.instructions("w", "src", project).map { it.path to it.text })
+        assertFailure(DevelopmentException.Code.INVALID_ARGUMENT) {
+            service.readLines("w", "../other/src/a.kt", 1, 1, null, project)
+        }
+        assertFailure(DevelopmentException.Code.INVALID_ARGUMENT) {
+            service.readLines("foreign", "src/a.kt", 1, 1, null, project)
+        }
+        assertFailure(DevelopmentException.Code.INVALID_ARGUMENT) {
+            service.instructions("w", "", project.copy(relativeRoot = "memory/project"))
+        }
+        assertTrue(files.reads.all { it.startsWith("projects/demo/") })
+    }
+
+    @Test
     fun codeReviewReadsOneSnapshotAndKeepsPatchTextOutOfThePromptAndMetadata() {
         val patch = """
             diff --git a/example.txt b/example.txt

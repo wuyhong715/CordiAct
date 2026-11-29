@@ -122,6 +122,7 @@ private fun ExperienceContent(
     var manageModels by remember { mutableStateOf(false) }
     var editingLayoutFor by rememberSaveable { mutableStateOf<String?>(null) }
     var sessionPluginsOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
+    var sessionProjectOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
     var openedPublication by remember { mutableStateOf<PublishedTab?>(null) }
     val composer by viewModel.composer.collectAsStateWithLifecycle()
     val settingsApp = LocalContext.current.applicationContext as com.cordiact.app.CordiActApplication
@@ -139,14 +140,16 @@ private fun ExperienceContent(
     }
     val memoryWorkspace = state.workspace
     val memorySession = state.sessionId
-    if (!manageModels && memoryOwner == null && !state.loading && !state.archived && memoryWorkspace != null && memorySession != null) {
+    if (!manageModels && memoryOwner == null && sessionProjectOwner == null && !state.loading && !state.archived && memoryWorkspace != null && memorySession != null) {
         com.cordiact.app.experience.settings.MemoryProposalDialog(settingsApp, memoryWorkspace.id, memoryWorkspace.name, memorySession)
     }
     val prepareLocal = remember(settingsApp) { settingsApp.interactionService::prepareLocalCommand }
     val settingsVm: com.cordiact.app.experience.settings.SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         factory = com.cordiact.app.experience.settings.SettingsViewModel.factory(
             remember(settingsApp) { com.cordiact.app.experience.settings.AndroidSettingsFacade(settingsApp) }))
-    fun openSettings(link: String? = null) { settingsLink = link; inspected = null; sessionPluginsOwner = null; manageModels = true }
+    fun openSettings(link: String? = null) {
+        settingsLink = link; inspected = null; sessionPluginsOwner = null; sessionProjectOwner = null; manageModels = true
+    }
     if (manageModels) {
         com.cordiact.app.experience.settings.SettingsHost(settingsVm, initialLink = settingsLink) { manageModels = false; settingsLink = null; viewModel.refreshSettingsModels() }
         return
@@ -270,6 +273,35 @@ private fun ExperienceContent(
         state.currentApprovals.isEmpty() && tabSession != null && tabWorkspace != null) {
         { replyId -> if (sameLoadedOwner()) viewModel.forkSession(tabSession, tabWorkspace, replyId, ::openSession) }
     } else null
+    sessionProjectOwner?.takeIf { it.sessionId == tabSession && it.workspaceId == tabWorkspace && !state.archived }?.let { owner ->
+        key(owner) {
+            val projects = settingsApp.conversationCatalog.sessionProjects
+            val editable = !ownerPending && !state.running && state.currentApprovals.isEmpty()
+            fun requireEditable() {
+                check(settingsApp.activeSessionId == owner.sessionId && !settingsApp.turnService.isTurnActive(owner.sessionId))
+                val latest = viewModel.state.value
+                check(latest.sessionId == owner.sessionId && latest.workspace?.id == owner.workspaceId &&
+                    !latest.loading && !latest.archived && !latest.running && latest.currentApprovals.isEmpty())
+            }
+            SessionProjectDialog(
+                editable = editable,
+                read = { projects.status(owner.workspaceId, owner.sessionId) },
+                previewInstructions = { projectId, cwd ->
+                    requireEditable()
+                    projects.previewInstructions(owner.workspaceId, owner.sessionId, projectId, cwd)
+                },
+                bind = { expected, projectId, cwd, trust, approved ->
+                    requireEditable()
+                    projects.bind(owner.workspaceId, owner.sessionId, expected, projectId, cwd, trust, approved)
+                },
+                detach = { expected ->
+                    requireEditable()
+                    projects.detach(owner.workspaceId, owner.sessionId, expected)
+                },
+                onDismiss = { sessionProjectOwner = null },
+            )
+        }
+    }
     fun openPublication(publication: PublishedTab): Boolean {
         if (!sameLoadedOwner() || publication !in currentDisplayedTabs ||
             !tabDirectory.isCurrent(publication, tabWorkspace, tabSession)) return false
@@ -632,6 +664,12 @@ private fun ExperienceContent(
                     onSessionMemory = { owner ->
                         closeAfterSelection()
                         memoryOwner = owner
+                    },
+                    onSessionProject = { owner ->
+                        if (sameLoadedOwner() && owner.sessionId == tabSession && owner.workspaceId == tabWorkspace) {
+                            closeAfterSelection()
+                            sessionProjectOwner = owner
+                        }
                     },
                     onSessionPlugins = { owner ->
                         if (overview && owner == pluginOwner && (tabs.active as? WorkTab.Session)?.sessionId == owner.sessionId) {

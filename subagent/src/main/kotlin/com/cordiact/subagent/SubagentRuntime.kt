@@ -4,9 +4,7 @@ import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.SessionManagerService
-import com.cordiact.core.plugin.ManagedPlugin
 import com.cordiact.core.plugin.PackageAgentContributions
-import com.cordiact.core.plugin.PluginSpec
 import com.cordiact.core.subagent.ChildResult
 import com.cordiact.core.subagent.ChildPresetInfo
 import com.cordiact.core.subagent.ChildSessionInfo
@@ -19,7 +17,6 @@ import com.cordiact.core.subagent.SUBAGENT_TOOL_ID
 import com.cordiact.core.subagent.SubagentLimits
 import com.cordiact.core.subagent.SubagentRuntimeService
 import com.cordiact.core.subagent.childContext
-import com.cordiact.core.subagent.subagentPluginSpec
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.toolloop.ToolLoopStop
 import com.google.gson.JsonParser
@@ -44,22 +41,18 @@ class SubagentRuntime(
     private val packagePresets: PackageAgentContributions? = null,
     private val childSessionTools: ((workspaceId: String, model: ModelId, sessionId: String) -> List<com.cordiact.core.conversation.ModelToolSpec>)? = null,
     private val cancelChildTurn: (sessionId: String) -> Unit = {},
-) : ManagedPlugin, SubagentRuntimeService {
-
-    override val spec: PluginSpec = subagentPluginSpec()
+) : SubagentRuntimeService {
 
     @Volatile
     private var enabled = false
 
-    override fun onEnable() {
+    internal fun onEnable() {
         enabled = true
     }
 
-    override fun onDisable() {
+    internal fun onDisable() {
         enabled = false
     }
-
-    override fun onUninstall() = onDisable()
 
     override val maxDepth: Int get() = limits.maxDepth
 
@@ -67,6 +60,7 @@ class SubagentRuntime(
         sessions.getSession(sessionId)?.depth ?: -1
 
     override fun canDelegate(context: ToolInvocationContext): Boolean {
+        if (!enabled || !ownsActiveSession(context)) return false
         val parentId = context.sessionId ?: return false
         val depth = depthOf(parentId)
         return depth >= 0 && depth < limits.maxDepth
@@ -119,6 +113,7 @@ class SubagentRuntime(
      */
     @Synchronized
     fun admit(spec: ChildSpec, parent: ToolInvocationContext): Admission {
+        if (!enabled) return Admission.Refused("Subagent runtime is not enabled")
         val parentSessionId = parent.sessionId
             ?: return Admission.Refused("Delegation requires a calling Session")
         val parentSession = sessions.getSession(parentSessionId)

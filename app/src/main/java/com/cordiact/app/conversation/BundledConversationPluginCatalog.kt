@@ -247,6 +247,12 @@ class BundledConversationPlugins private constructor(
     internal val workspaceProjects = com.cordiact.core.development.WorkspaceProjectBindings(
         fileManager, AndroidWorkspaceProjectStore(conversationStore), fileManagerPlugin.projectedDirectory,
     )
+    internal val workspaceDevelopment = DevelopmentService(fileManager, fileManagerPlugin.projectedDirectory)
+    internal val sessionProjects = com.cordiact.core.development.SessionProjectBindings(
+        workspaceProjects, conversationStore.sessionProjectStore, fileManager, workspaceDevelopment,
+        sessionFor = conversationStore::get,
+        workspaceActive = { workspaceManager.findSessionWorkspace(it) != null },
+    )
     lateinit var skillPlugin: SkillPlugin
         private set
     lateinit var toolManagerPlugin: ToolManagerPlugin
@@ -400,7 +406,7 @@ class BundledConversationPlugins private constructor(
         registerContextTools(registry, spillStore)
         registerJobTools(registry, jobRegistry)
         registerWorkspaceFileTools(registry, fileManager)
-        registerDevelopmentTools(registry, DevelopmentService(fileManager, fileManagerPlugin.projectedDirectory))
+        registerDevelopmentTools(registry, workspaceDevelopment, sessionProjects)
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
         registerSkillTools(registry, skillPlugin)
         toolManagerPlugin = ToolManagerPlugin(

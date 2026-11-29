@@ -60,6 +60,7 @@ internal fun AllSessionsPane(
     onSessionPlugins: (InteractionContext) -> Unit = {},
     onSessionAction: (SessionActionOffer) -> Unit = {},
     onSessionMemory: (InteractionContext) -> Unit = {},
+    onSessionProject: (InteractionContext) -> Unit = {},
     workspaceSidebar: @Composable (String, Boolean) -> Unit = { _, _ -> },
     overviewSegments: @Composable () -> Unit,
 ) {
@@ -123,7 +124,7 @@ internal fun AllSessionsPane(
             onRestore = { viewModel.restoreSession(it.session.id) },
             currentPluginOwner = currentPluginOwner, sessionActions = sessionActions,
             canInsertSessionAction = canInsertSessionAction, onSessionPlugins = onSessionPlugins, onSessionAction = onSessionAction,
-            onSessionMemory = onSessionMemory)
+            onSessionMemory = onSessionMemory, onSessionProject = onSessionProject)
     }
     val configuration = LocalConfiguration.current
     BoxWithConstraints(modifier.padding(horizontal = 16.dp).testTag("all-sessions-pane")) {
@@ -386,6 +387,7 @@ private fun SessionResults(
     currentPluginOwner: InteractionContext?, sessionActions: List<SessionActionOffer>,
     canInsertSessionAction: Boolean, onSessionPlugins: (InteractionContext) -> Unit, onSessionAction: (SessionActionOffer) -> Unit,
     onSessionMemory: (InteractionContext) -> Unit,
+    onSessionProject: (InteractionContext) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val haze = remember { HazeState() }
@@ -435,6 +437,9 @@ private fun SessionResults(
                                 onFork = { onFork(row) }, onArchive = { onArchive(row) }, onRestore = { onRestore(row) },
                                 onSessionPlugins = pluginOwner?.let { owner -> { onSessionPlugins(owner) } },
                                 onSessionMemory = { onSessionMemory(InteractionContext(row.session.id, row.workspace.id)) },
+                                onSessionProject = if (!archived && row.session.id == current) ({
+                                    onSessionProject(InteractionContext(row.session.id, row.workspace.id))
+                                }) else null,
                                 sessionActions = if (pluginOwner == null) emptyList() else sessionActions,
                                 canInsertSessionAction = canInsertSessionAction, onSessionAction = onSessionAction)
                         }
@@ -452,6 +457,7 @@ private fun OverviewSessionRow(
     row: OverviewSession, current: Boolean, archived: Boolean, busy: Boolean, time: String,
     onOpen: () -> Unit, onRename: () -> Unit, onPin: () -> Unit, onFork: () -> Unit, onArchive: () -> Unit, onRestore: () -> Unit,
     onSessionPlugins: (() -> Unit)?, onSessionMemory: () -> Unit, sessionActions: List<SessionActionOffer>,
+    onSessionProject: (() -> Unit)?,
     canInsertSessionAction: Boolean, onSessionAction: (SessionActionOffer) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -483,7 +489,7 @@ private fun OverviewSessionRow(
             }
             SessionRowPopover(open, { open = false }, row.session.isPinned,
                 onRename, onPin, onArchive, onSessionPlugins, sessionActions, canInsertSessionAction, onSessionAction,
-                onSessionMemory, onFork = onFork, canFork = !row.running && !row.pending)
+                onSessionMemory, onFork = onFork, canFork = !row.running && !row.pending, onSessionProject = onSessionProject)
         }
     }
 }
@@ -497,8 +503,9 @@ internal fun SessionRowPopover(
     onSessionMemory: (() -> Unit)? = null,
     onFork: (() -> Unit)? = null,
     canFork: Boolean = true,
+    onSessionProject: (() -> Unit)? = null,
 ) {
-    val hasExtensions = onSessionPlugins != null || onSessionMemory != null
+    val hasExtensions = onSessionPlugins != null || onSessionMemory != null || onSessionProject != null
     AnchoredPopover(open, onDismiss, width = if (hasExtensions) 258.dp else 160.dp,
         maxHeight = if (hasExtensions) 320.dp else 156.dp, alignEnd = true, preferBelow = true) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -513,6 +520,10 @@ internal fun SessionRowPopover(
             }
             DropdownMenuItem(text = { Text("归档") }, leadingIcon = { AppGlyph(GlyphName.Archive, size = GlyphSize.Small) },
                 contentPadding = PaddingValues(horizontal = 8.dp), onClick = { onDismiss(); onArchive() })
+            if (onSessionProject != null) {
+                DropdownMenuItem(text = { Text("会话项目") }, leadingIcon = { AppGlyph(GlyphName.Folder, size = GlyphSize.Small) },
+                    contentPadding = PaddingValues(horizontal = 8.dp), onClick = { onDismiss(); onSessionProject() })
+            }
             if (onSessionMemory != null) {
                 DropdownMenuItem(text = { Text("会话记忆") }, contentPadding = PaddingValues(horizontal = 8.dp),
                     onClick = { onDismiss(); onSessionMemory() })

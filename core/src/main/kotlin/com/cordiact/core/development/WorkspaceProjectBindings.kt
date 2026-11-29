@@ -14,6 +14,8 @@ interface WorkspaceProjectStore {
     fun put(workspaceId: String, binding: WorkspaceProjectBinding?)
 }
 
+internal class ProjectRegistrationChanged : IllegalStateException("Project registration changed. Reopen the project settings.")
+
 /** Settings is the only writer. Project files and model instructions cannot register themselves. */
 class WorkspaceProjectBindings(
     private val files: WorkspaceFileService,
@@ -53,7 +55,7 @@ class WorkspaceProjectBindings(
     /** Linearizes dispatch with registration changes. Operations already submitted may settle. */
     @Synchronized
     fun <T> withCurrent(binding: WorkspaceProjectBinding, dispatch: () -> T): T {
-        check(current(binding.workspaceId) == binding) { "Project registration changed. Start the review again." }
+        if (current(binding.workspaceId) != binding) throw ProjectRegistrationChanged()
         return dispatch()
     }
 

@@ -70,6 +70,7 @@ internal fun WorkspaceProjectSettings(workspaceId: String, projects: WorkspacePr
             draft = current?.relativeRoot.orEmpty()
         }
     }
+    Text("在当前会话的操作菜单打开「会话项目」，即可绑定已登记的目录和选择工作目录。")
     if (draft == null) error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     val path = draft
     if (path != null) {

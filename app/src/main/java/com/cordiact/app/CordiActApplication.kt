@@ -73,7 +73,7 @@ import com.cordiact.subagent.SubagentRuntime
 import com.cordiact.subagent.BackgroundSubagentRuntime
 import com.cordiact.subagent.OrchestrationPlugin
 import com.cordiact.app.render.registerPreviewTools
-import com.cordiact.subagent.registerSubagentTools
+import com.cordiact.subagent.SubagentPlugin
 import com.cordiact.subagent.BackgroundSubagentPlugin
 import com.cordiact.subagent.registerOrchestrationTools
 import com.cordiact.core.tool.GrantedScope
@@ -310,6 +310,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
      * the user to open. The only difference is that the outcome is returned rather than streamed.
      */
     private val childTurnRunner = ChildTurnRunner { request ->
+        val projects = conversationCatalog.sessionProjects
+        val project = request.context.projectSelection?.let {
+            projects.captureTurn(request.context.workspaceId, request.sessionId, it)
+        } ?: projects.withExpected(request.context.workspaceId, request.sessionId, null) { null }
         val outcome = turnService.runTurnToCompletion(
             sessionId = request.sessionId,
             model = request.model,
@@ -317,13 +321,16 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             tools = request.tools,
             toolLoop = toolLoops,
             dispatcher = toolDispatcher,
-            toolContext = request.context,
-            systemContext = request.systemContext,
+            toolContext = request.context.copy(projectSelection = project?.selection),
+            systemContext = listOfNotNull(request.systemContext, project?.modelContext()).joinToString("\n\n").takeIf(String::isNotBlank),
             sourceMetadataJson = request.preset?.let { preset -> org.json.JSONObject().apply {
                 put("subagent_preset_id", preset.id)
                 put("subagent_preset_source", preset.source)
             }.toString() },
-            maySendRound = request.maySendRound,
+            maySendRound = {
+                projects.withExpected(request.context.workspaceId, request.sessionId, project?.selection) {}
+                request.maySendRound?.invoke() != false
+            },
         )
         when (outcome) {
             is ToolLoopOutcome.Completed -> ChildTurnOutcome(outcome.text, ToolLoopStop.COMPLETED)
@@ -440,10 +447,15 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             return false
         }
         return runCatching {
+            val session = checkNotNull(sessions.getSession(sessionId))
+            val projects = conversationCatalog.sessionProjects
+            val project = projects.captureTurn(session.workspaceId, sessionId)
             turnService.submitWoken(
                 sessionId = sessionId,
                 model = model,
-                systemContext = null,
+                systemContext = project?.modelContext(),
+                projectBound = project != null,
+                checkProject = { projects.withExpected(session.workspaceId, sessionId, project?.selection) {} },
             ) { }
         }.onFailure { Log.e(TAG, "Woken turn for $sessionId failed to start", it) }.isSuccess
     }
@@ -664,7 +676,6 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         registerPreviewTools(conversationCatalog.toolRegistry)
         memoryTools.register(conversationCatalog.toolRegistry)
         com.cordiact.app.image.registerImageGenerationTools(this, conversationCatalog.toolRegistry)
-        registerSubagentTools(conversationCatalog.toolRegistry, subagentRuntime)
         registerOrchestrationTools(conversationCatalog.toolRegistry, orchestrationPlugin)
         credentialVaultRuntime.registerTools(conversationCatalog.toolRegistry)
         interactionPlugin = conversationCatalog.interactionPlugin
@@ -675,6 +686,8 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     envelope.context.sessionId, modelId, envelope.originalText, review, parameters, onEvent,
                 )
             }
+            val projects = conversationCatalog.sessionProjects
+            val project = projects.captureTurn(envelope.context.workspaceId, envelope.context.sessionId)
             // `@` is an authorization, not an attachment. Nothing is read here: the reference
             // opens a range, the model then decides what to fetch through tools, and the grant
             // travels with those calls. Pre-reading would decide the model's research for it and
@@ -718,6 +731,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 allowsPluginAuthoring = authoring != null && credentialVaultRuntime.permitsAuthoredPluginChanges(security),
                 authoredPluginTurn = authoring,
                 securityContext = security,
+                projectSelection = project?.selection,
             )
             val selectedPreset = conversationCatalog.sessionPackagePresets.selection(envelope.context.workspaceId, envelope.context.sessionId)
             val sessionPreset = selectedPreset?.let {
@@ -739,6 +753,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     "Verify consequential facts and use workspace.memory.read for sources."
             val systemContext = listOfNotNull(
                 skillIndexFor(envelope.context.workspaceId, useMemory), packageContext?.text, presetInstructions, memoryInstruction,
+                project?.modelContext(),
             )
                 .joinToString("\n\n").takeIf(String::isNotEmpty)
             turnService.submitWithTools(
@@ -757,6 +772,15 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     put("original_input", envelope.originalText)
                     put("expanded_input", envelope.submittedText)
                     packageContext?.let { put("plugin_context_sources", org.json.JSONArray(it.sources)) }
+                    project?.let { selected -> put("project_context", org.json.JSONObject().apply {
+                        put("project_id", selected.selection.projectId)
+                        put("cwd", selected.selection.cwd)
+                        put("instructions", org.json.JSONArray().apply {
+                            selected.instructions.forEach { source -> put(org.json.JSONObject()
+                                .put("path", source.path).put("revision", source.revision ?: org.json.JSONObject.NULL)
+                                .put("status", source.status.name)) }
+                        })
+                    }) }
                     sessionPreset?.ref?.let { put("session_preset", it.id); put("session_preset_version", it.version); put("session_preset_sha256", it.sha256) }
                 }.toString(),
                 onUserMessagePersisted = {
@@ -768,6 +792,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 onModelCallStarted = envelope.onModelCallStarted,
                 referenceContext = memoryReference,
                 sessionPreset = sessionPreset,
+                checkProject = { projects.withExpected(envelope.context.workspaceId, envelope.context.sessionId, project?.selection) {} },
                 onEvent = onEvent,
             )
         })
@@ -788,9 +813,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             }
         })
         loopRuntime.onRegister()
+        val subagentPlugin = SubagentPlugin(kernel, conversationCatalog.toolContributions, subagentRuntime)
         val backgroundSubagentPlugin = BackgroundSubagentPlugin(kernel, conversationCatalog.toolContributions, backgroundSubagents)
         val systemPlugins = plugins + loopRuntime + automationRuntime.plugins() + sandboxManagerPlugin +
-            subagentRuntime + orchestrationPlugin + backgroundSubagentPlugin + pluginManagerPlugin + authoredPluginHost
+            subagentPlugin + orchestrationPlugin + backgroundSubagentPlugin + pluginManagerPlugin + authoredPluginHost
         bundledDiagnosticPlugins = systemPlugins.filter { BundledConversationPluginCatalog.verifier.isTrustedBundled(it.spec) }
         systemPlugins.forEach(::registerAndEnableSystemPlugin)
         com.cordiact.app.automation.tasks.registerAutomationTaskTools(

@@ -18,6 +18,7 @@ import com.cordiact.core.attachment.MessageParts
 import com.cordiact.core.attachment.MessagePartsJson
 import com.cordiact.core.context.CompactionRecord
 import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
+import com.cordiact.core.conversation.AGENT_PRESET_ONLY_SYSTEM_METADATA
 import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.ConversationMessage
 import com.cordiact.core.conversation.ConversationSession
@@ -44,6 +45,7 @@ class AndroidConversationSessionStore(
     ConversationStorage {
 
     override val parentAgentInbox: com.cordiact.core.inbox.ParentAgentInbox = AndroidParentAgentInbox { writableDatabase }
+    override val sessionProjectStore: com.cordiact.core.development.SessionProjectStore = AndroidSessionProjectStore { writableDatabase }
 
     override fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage =
         AndroidAttachmentCatalog(this, blobs, audit)
@@ -65,6 +67,7 @@ class AndroidConversationSessionStore(
         createPluginSettingsSchema(db)
         createAgentRunSchema(db)
         AndroidParentAgentInbox.create(db)
+        AndroidSessionProjectStore.create(db)
         createContextCompactionSchema(db)
         createJobSchema(db)
         AttachmentDatabaseSchema.create(db)
@@ -86,6 +89,7 @@ class AndroidConversationSessionStore(
             if (!db.hasColumn(TABLE_SESSIONS, COL_TITLE_MANUAL)) db.execSQL("ALTER TABLE $TABLE_SESSIONS ADD COLUMN $COL_TITLE_MANUAL INTEGER NOT NULL DEFAULT 0")
         }
         if (oldVersion < 12 && newVersion >= 12) AndroidParentAgentInbox.create(db)
+        if (oldVersion < 13 && newVersion >= 13) AndroidSessionProjectStore.create(db)
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
     }
 
@@ -644,6 +648,9 @@ class AndroidConversationSessionStore(
             }
             val title = "分支 · ${source.title}".take(120).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
             val result = create(id, workspaceId, title, nowMillis)
+            sessionProjectStore.selection(sourceSessionId)?.let { selection ->
+                sessionProjectStore.save(selection.copy(sessionId = id, selectionId = UUID.randomUUID().toString()))
+            }
             db.query(
                 TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_ROLE, COL_MESSAGE_METADATA),
                 "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE IN (?, ?, ?) " +
@@ -683,7 +690,8 @@ class AndroidConversationSessionStore(
 
     /** Preserve how an inherited reply ended without publishing source execution evidence in the fork. */
     private fun forkMessageMetadata(role: String, raw: String?): String? {
-        if (role == MessageRole.SYSTEM.name && raw == AGENT_PRESET_SYSTEM_METADATA) return raw
+        if (role == MessageRole.SYSTEM.name && (raw == AGENT_PRESET_SYSTEM_METADATA || raw == AGENT_PRESET_ONLY_SYSTEM_METADATA ||
+                raw == com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA)) return raw
         if (role == MessageRole.USER.name) return FORK_INHERITED_USER_METADATA
         if (role != MessageRole.ASSISTANT.name || raw == null) return null
         val original = runCatching { JSONObject(raw) }.getOrNull() ?: return null
@@ -1330,7 +1338,7 @@ class AndroidConversationSessionStore(
 
     private companion object {
         const val DATABASE_NAME = "cordiact-conversations.db"
-        const val DATABASE_VERSION = 12
+        const val DATABASE_VERSION = 13
         const val TABLE_WORKSPACES = "workspaces"
         const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
         const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"

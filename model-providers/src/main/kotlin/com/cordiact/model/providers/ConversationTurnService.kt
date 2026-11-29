@@ -1,5 +1,7 @@
 package com.cordiact.model.providers
 
+import com.cordiact.core.conversation.AGENT_PRESET_ONLY_SYSTEM_METADATA
+import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
 import com.cordiact.core.context.CompactionPlanner
 import com.cordiact.core.context.CompactionReason
 import com.cordiact.core.context.CompactionRecord
@@ -37,6 +39,8 @@ import com.cordiact.core.conversation.PromptCacheMode
 import com.cordiact.core.conversation.ToolHistoryProvenance
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
+import com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_PREFIX
+import com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA
 import com.cordiact.core.development.CodeReviewInput
 import com.cordiact.core.plugin.PackageAgentContributions.SessionPreset
 import com.cordiact.core.plugin.PackageTurnRejected
@@ -199,11 +203,17 @@ class ConversationTurnService(
     }
 
     private fun ConversationMessage.isAgentPresetPrefix(): Boolean =
-        role == MessageRole.SYSTEM && metadataJson == com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
+        role == MessageRole.SYSTEM && (metadataJson == AGENT_PRESET_SYSTEM_METADATA || metadataJson == AGENT_PRESET_ONLY_SYSTEM_METADATA)
+
+    private fun ConversationMessage.isWorkspaceInstructionPrefix(): Boolean =
+        role == MessageRole.SYSTEM && metadataJson == WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA
+
+    private fun ConversationMessage.isHistoryMessage(): Boolean =
+        !isAgentPresetPrefix() && !isWorkspaceInstructionPrefix() &&
+            (role == MessageRole.SYSTEM || role == MessageRole.USER || role == MessageRole.ASSISTANT)
 
     private fun rawHistoryOf(sessionId: String): List<ConversationMessage> =
-        sessions.messages(sessionId)
-            .filter { !it.isAgentPresetPrefix() && (it.role == MessageRole.SYSTEM || it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) }
+        sessions.messages(sessionId).filter { it.isHistoryMessage() }
 
     private fun generationFor(workspaceId: String, model: ModelId, overrides: GenerationParameters?): GenerationParameters? {
         val defaults = workspaceGeneration(workspaceId) ?: return overrides
@@ -235,6 +245,7 @@ class ConversationTurnService(
         onModelCallStarted: ((ModelCall) -> Unit)? = null,
         referenceContext: String? = null,
         sessionPreset: SessionPreset? = null,
+        checkProject: (() -> Unit)? = null,
         onEvent: (ModelEvent) -> Unit,
     ): ModelCall {
         require(text.isNotBlank() || parts.isNotEmpty()) { "Message must not be blank" }
@@ -243,7 +254,8 @@ class ConversationTurnService(
         if (offeredTools.isEmpty()) {
             toolContext.authoredPluginTurn?.close()
             return runTurn(sessionId, model, text.trim(), listOfNotNull(referenceContext), parameters, systemContext, onEvent,
-                parts, onUserMessagePersisted, userMetadataJson, sessionPreset, onModelCallStarted.takeIf { sessionPreset != null })
+                parts, onUserMessagePersisted, userMetadataJson, sessionPreset, onModelCallStarted.takeIf { sessionPreset != null },
+                projectBound = toolContext.projectSelection != null, checkProject = checkProject)
         }
         val session = requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
         check(sessionPreset == null || (sessionPreset.profile.workspaceId == session.workspaceId && session.kind == SessionKind.USER)) {
@@ -259,6 +271,7 @@ class ConversationTurnService(
         fun checkCurrent() {
             check(sessionPreset?.isCurrent() != false) { PRESET_WITHDRAWN }
             check(!terminal.get()) { "Turn cancelled" }
+            checkProject?.invoke()
         }
         var inputTokens: Long? = null
         var outputTokens: Long? = null
@@ -345,7 +358,7 @@ class ConversationTurnService(
             appendUserMessage(sessionId, text, parts, userMetadataJson)
             onUserMessagePersisted?.invoke()
             val history = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent,
-                requestParameters, offeredTools, referenceContext)
+                requestParameters, offeredTools, referenceContext, projectBound = toolContext.projectSelection != null)
             val initial = if (referenceContext == null) history else {
                 val beforeUser = history.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
                 history.toMutableList().apply { add(beforeUser, ModelMessage(MessageRole.USER, referenceContext)) }
@@ -684,13 +697,16 @@ class ConversationTurnService(
         model: ModelId,
         systemContext: String? = null,
         parameters: GenerationParameters? = null,
+        projectBound: Boolean = false,
+        checkProject: (() -> Unit)? = null,
         onEvent: (ModelEvent) -> Unit,
     ): ModelCall {
         requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
         require(notices?.pending(sessionId).orEmpty().isNotEmpty()) {
             "A woken turn needs at least one pending report"
         }
-        return runTurn(sessionId, model, userText = null, emptyList(), parameters, systemContext, onEvent)
+        return runTurn(sessionId, model, userText = null, emptyList(), parameters, systemContext, onEvent,
+            projectBound = projectBound, checkProject = checkProject)
     }
 
     /**
@@ -735,7 +751,10 @@ class ConversationTurnService(
         sessionPreset: SessionPreset? = null,
         onModelCallStarted: ((ModelCall) -> Unit)? = null,
         codeReview: CodeReviewInput? = null,
+        projectBound: Boolean = false,
+        checkProject: (() -> Unit)? = null,
     ): ModelCall {
+        checkProject?.invoke()
         check(sessionPreset?.isCurrent() != false) { PRESET_WITHDRAWN }
         val session = requireNotNull(sessions.getSession(sessionId)) { "Session does not exist" }
         check(codeReview == null || (session.workspaceId == codeReview.workspaceId &&
@@ -817,7 +836,8 @@ class ConversationTurnService(
                 onUserMessagePersisted?.invoke()
             }
             reviewHistory ?: withTransientContext(buildProjectedHistory(sessionId, model, systemContext, pending, onEvent,
-                requestParameters, transientText = transientContext.joinToString("\n\n").takeIf { it.isNotEmpty() }))
+                requestParameters, transientText = transientContext.joinToString("\n\n").takeIf { it.isNotEmpty() },
+                projectBound = projectBound))
         } catch (failure: Exception) {
             synchronized(callbackLock) { finish() }
             throw failure
@@ -833,6 +853,7 @@ class ConversationTurnService(
                 return
             }
             val call = try {
+                checkProject?.invoke()
                 models.generate(
                     ModelGenerationRequest(
                         sessionId = sessionId,
@@ -905,7 +926,7 @@ class ConversationTurnService(
                                     event.message, model.providerId,
                                 )
                                 if (codeReview == null && failure is ModelFailure.ContextOverflow && attempt < MAX_OVERFLOW_RETRIES) {
-                                    val recovered = recoverFromOverflow(sessionId, model, systemContext, pending)
+                                    val recovered = recoverFromOverflow(sessionId, model, systemContext, pending, projectBound)
                                     if (recovered != null) {
                                         // The prompt was too long, not the turn: compact and try once
                                         // more rather than making the user resend the message.
@@ -963,6 +984,7 @@ class ConversationTurnService(
         model: ModelId,
         systemContext: String?,
         pending: List<TurnNotice>,
+        projectBound: Boolean,
     ): List<ModelMessage>? {
         val raw = rawHistoryOf(sessionId)
         val result = withCompactionModel(model) { compactor.emergencyCompact(sessionId, windowFor(model), raw) } ?: return null
@@ -971,7 +993,7 @@ class ConversationTurnService(
             "Context overflow recovered for $sessionId: ${result.tokensBefore} -> ${result.tokensAfter} tokens " +
                 "(level ${result.fallbackLevel})",
         )
-        return buildProjectedHistory(sessionId, model, systemContext, pending, autoCompact = false)
+        return buildProjectedHistory(sessionId, model, systemContext, pending, autoCompact = false, projectBound = projectBound)
     }
 
     private fun toolOutputAllowance(
@@ -1010,22 +1032,28 @@ class ConversationTurnService(
         transientText: String? = null,
         autoCompact: Boolean = true,
         messagesAfter: Map<String, ModelMessage> = emptyMap(),
+        projectBound: Boolean = false,
     ): List<ModelMessage> {
         val history = sessions.messages(sessionId)
-        val preset = history.firstOrNull { it.isAgentPresetPrefix() }
-        val rawMessages = history.filter {
-            !it.isAgentPresetPrefix() && (it.role == MessageRole.SYSTEM || it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT)
+        val preset = history.firstOrNull { it.isAgentPresetPrefix() }?.let { message ->
+            val text = message.content
+            if (!projectBound || message.metadataJson == AGENT_PRESET_ONLY_SYSTEM_METADATA) text
+            else if (text.startsWith(WORKSPACE_INSTRUCTIONS_PREFIX)) null
+            else text.substringBefore("\n\n$WORKSPACE_INSTRUCTIONS_PREFIX")
         }
+        val workspaceInstructions = if (projectBound) null else history.firstOrNull { it.isWorkspaceInstructionPrefix() }?.content
+        val prefixes = listOfNotNull(systemContext?.takeIf(String::isNotBlank), preset, workspaceInstructions)
+        val rawMessages = history.filter { it.isHistoryMessage() }
 
         val notice = noticeBlock(pending)
         if (autoCompact && compactionStore != null && contextPolicy.enabled) {
-            val additional = listOfNotNull(systemContext, preset?.content, transientText, notice)
+            val additional = (prefixes + listOfNotNull(transientText, notice))
                 .sumOf { tokenEstimator.estimate(it) + 4 } + messagesAfter.values.sumOf { tokenEstimator.estimate(it.content) + 4 } +
                 tools.sumOf { tokenEstimator.estimate(it.name) + tokenEstimator.estimate(it.description) +
                     tokenEstimator.estimate(it.parametersJson) + 16 }
             val outputReserve = parameters?.maxOutputTokens
                 ?: models.models().firstOrNull { it.id == model }?.defaultOutputTokens
-            val stableInputs = listOfNotNull(systemContext, preset?.content).map { ModelMessage(MessageRole.SYSTEM, it) } +
+            val stableInputs = prefixes.map { ModelMessage(MessageRole.SYSTEM, it) } +
                 rawMessages.takeWhile { it.role == MessageRole.SYSTEM }.map { ModelMessage(it.role, it.content) }
             val cache = promptCacheContext(sessionId, stableInputs, tools)
             val identity = "${model.providerId}:${model.modelId}:${cache.prefixDigest}:${outputReserve}"
@@ -1047,9 +1075,7 @@ class ConversationTurnService(
             if (noticeMsg != null) projected + noticeMsg else projected
         }
 
-        val presetPrefix = preset?.let { listOf(ModelMessage(MessageRole.SYSTEM, it.content)) }.orEmpty()
-        return if (systemContext.isNullOrBlank()) presetPrefix + withNotices
-        else listOf(ModelMessage(MessageRole.SYSTEM, systemContext)) + presetPrefix + withNotices
+        return prefixes.map { ModelMessage(MessageRole.SYSTEM, it) } + withNotices
     }
 
     private fun maybeCompact(

@@ -10,6 +10,9 @@ import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
 import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.SessionKind
+import com.cordiact.core.development.ProjectInstructionRevision
+import com.cordiact.core.development.RepositoryInstruction
+import com.cordiact.core.development.SessionProjectSelection
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_NAME
 import org.junit.After
@@ -151,6 +154,34 @@ class AndroidConversationSessionStoreTest {
         assertEquals(completed.content, messages.last().content)
         assertEquals(failed.metadataJson, messages.single { it.content == failed.content }.metadataJson)
         assertTrue(messages.none { it.content == cancelled.content })
+    }
+
+    @Test
+    fun sessionProjectUpgradesPersistsAndForksWithIndependentSelection() {
+        val source = store.create("source", DEFAULT_WORKSPACE_ID, "Source", 10)
+        store.append(source.id, MessageRole.USER, "Prompt", 11)
+        store.append(source.id, MessageRole.ASSISTANT, "Answer", 12)
+        store.writableDatabase.execSQL("DROP TABLE conversation_session_projects")
+        store.writableDatabase.version = 12
+        store.close()
+        store = AndroidConversationSessionStore(context, TEST_DATABASE)
+        assertNull(store.sessionProjectStore.selection(source.id))
+        assertEquals("Answer", store.messages(source.id).last().content)
+        val binding = SessionProjectSelection(DEFAULT_WORKSPACE_ID, source.id, "project", "src", true, listOf(
+            ProjectInstructionRevision("AGENTS.md", "revision", RepositoryInstruction.Status.AVAILABLE),
+        ))
+        store.sessionProjectStore.save(binding)
+        val fork = store.fork(source.id, DEFAULT_WORKSPACE_ID, "fork", 20)
+        store.close()
+        store = AndroidConversationSessionStore(context, TEST_DATABASE)
+
+        assertEquals(binding, store.sessionProjectStore.selection(source.id))
+        val inherited = requireNotNull(store.sessionProjectStore.selection(fork.id))
+        assertNotEquals(binding.selectionId, inherited.selectionId)
+        assertEquals(binding.copy(sessionId = fork.id, selectionId = inherited.selectionId), inherited)
+        store.sessionProjectStore.remove(fork.id)
+        assertEquals(binding, store.sessionProjectStore.selection(source.id))
+        assertNull(store.sessionProjectStore.selection(fork.id))
     }
 
     @Test

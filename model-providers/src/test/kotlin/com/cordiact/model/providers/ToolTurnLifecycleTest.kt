@@ -8,6 +8,7 @@ import com.cordiact.core.attachment.MessagePart
 import com.cordiact.core.context.ContextPolicy
 import com.cordiact.core.conversation.*
 import com.cordiact.core.development.CodeReviewSource
+import com.cordiact.core.development.SessionProjectSelection
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.inbox.DeliveredParentMessage
@@ -52,6 +53,27 @@ class ToolTurnLifecycleTest {
     private val spec = listOf(ModelToolSpec("read", "read", "{}"))
     private fun loop() = ToolLoopPlugin().apply { onEnable() }
     private fun toolResult(call: ModelToolCall) = ModelMessage(MessageRole.TOOL, "ok", toolCallId = call.id, toolName = call.name)
+
+    @Test fun `bound text turns replace legacy and split workspace instructions but retain the preset`() {
+        for (legacy in listOf(true, false)) {
+            val sessions = Sessions()
+            val workspaceRules = WORKSPACE_INSTRUCTIONS_PREFIX + "workspace rules"
+            sessions.appendMessage("s", MessageRole.SYSTEM,
+                if (legacy) "preset\n\n$workspaceRules" else "preset",
+                if (legacy) AGENT_PRESET_SYSTEM_METADATA else AGENT_PRESET_ONLY_SYSTEM_METADATA)
+            if (!legacy) sessions.appendMessage("s", MessageRole.SYSTEM, workspaceRules, WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA)
+            val requests = mutableListOf<ModelGenerationRequest>()
+            val service = ConversationTurnService(sessions, twoRounds(emptyList(), requests))
+            val model = ModelId("p", "m")
+            service.submit("s", model, "Unbound") {}
+            assertTrue(requests.last().messages.any { "workspace rules" in it.content })
+            val project = SessionProjectSelection("ws", "s", "project", ".", false)
+            service.submitWithTools("s", model, "Bound", emptyList(), loop(), ToolDispatcher { _, _ -> error("Unexpected tool") },
+                ToolInvocationContext("ws", sessionId = "s", projectSelection = project), systemContext = "Project scope") {}
+            assertEquals(listOf("Project scope", "preset"), requests.last().messages.filter { it.role == MessageRole.SYSTEM }.map { it.content })
+            assertTrue(sessions.stored.any { "workspace rules" in it.content })
+        }
+    }
 
     @Test fun `delivered parent guidance is projected by input without a synthetic transcript entry`() {
         val sessions = Sessions()

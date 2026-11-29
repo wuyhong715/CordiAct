@@ -29,6 +29,8 @@ import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolManagerException
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.app.file.DEVELOPMENT_SEARCH_TOOL_ID
+import com.cordiact.app.file.DEVELOPMENT_READ_TOOL_ID
+import com.cordiact.app.file.DEVELOPMENT_INSTRUCTIONS_TOOL_ID
 import com.cordiact.app.tool.AndroidToolDispatcher
 import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.conversation.ModelCall
@@ -149,6 +151,46 @@ class BundledConversationPluginCatalogTest {
             assertTrue(message.content.orEmpty().startsWith("<untrusted_external_content"))
             assertTrue(message.content.orEmpty().contains("provided.txt"))
         }
+    }
+
+    @Test
+    fun developmentToolsUseTheSelectedDirectoryAndRejectRevokedRegistrations() {
+        val catalog = BundledConversationPlugins.create(conversationStore, context.noBackupFilesDir)
+        val plugins = catalog.create(stateLookup = object : ToolPluginStateLookup {
+            override fun state(pluginId: String) = manager.get(pluginId)?.state
+        })
+        plugins.forEach { manager.registerBundledSystem(it); manager.enable(it.spec.id) }
+        val workspace = catalog.workspaceManager.create("Development project workspace").id
+        val sessions = plugins.filterIsInstance<SessionManagerService>().single()
+        val session = sessions.createSession(workspace, "Project").id
+        catalog.fileManager.write(workspace, "outside.txt", "needle outside".encodeToByteArray())
+        catalog.fileManager.write(workspace, "p/root.kt", "needle at root".encodeToByteArray())
+        catalog.fileManager.write(workspace, "p/src/item.kt", "needle here".encodeToByteArray())
+        catalog.fileManager.write(workspace, "AGENTS.md", "workspace instruction".encodeToByteArray())
+        catalog.fileManager.write(workspace, "p/AGENTS.md", "root instruction".encodeToByteArray())
+        catalog.fileManager.write(workspace, "p/src/AGENTS.md", "nested instruction".encodeToByteArray())
+        val project = requireNotNull(catalog.workspaceProjects.replace(workspace, null, "p"))
+        val selection = catalog.sessionProjects.bind(workspace, session, null, project.id, "src", trustInstructions = false)
+        val security = SecurityContext(workspace, session, "run", "turn", "call", listOf(Principal("main")),
+            EffectiveSecurityProfile.fullAccess(workspace))
+        val invocation = ToolInvocationContext(workspace, sessionId = session, securityContext = security, projectSelection = selection)
+        fun call(id: String, vararg args: Pair<String, String>) =
+            catalog.toolManagerService.invoke(invocation, id, ToolArguments(args.toMap().mapValues { ToolValue.StringValue(it.value) })).values
+        fun paths(result: Map<String, ToolValue>, key: String) = (result.getValue(key) as ToolValue.ArrayValue).values.map {
+            ((it as ToolValue.ObjectValue).values.getValue("path") as ToolValue.StringValue).value
+        }
+        assertEquals(listOf("src/item.kt"), paths(call(DEVELOPMENT_SEARCH_TOOL_ID, "query" to "needle"), "matches"))
+        assertEquals(listOf("root.kt", "src/item.kt"),
+            paths(call(DEVELOPMENT_SEARCH_TOOL_ID, "query" to "needle", "directory" to "."), "matches"))
+        assertEquals(listOf("AGENTS.md", "src/AGENTS.md"), paths(call(DEVELOPMENT_INSTRUCTIONS_TOOL_ID), "instructions"))
+        assertEquals(ToolValue.ArrayValue(listOf(ToolValue.StringValue("needle at root"))),
+            call(DEVELOPMENT_READ_TOOL_ID, "path" to "root.kt").getValue("lines"))
+        val outside = call(DEVELOPMENT_READ_TOOL_ID, "path" to "../outside.txt").getValue("error") as ToolValue.ObjectValue
+        assertEquals(ToolValue.StringValue("INVALID_ARGUMENT"), outside.values["code"])
+
+        catalog.workspaceProjects.replace(workspace, project, null)
+        val revoked = call(DEVELOPMENT_SEARCH_TOOL_ID, "query" to "needle").getValue("error") as ToolValue.ObjectValue
+        assertEquals(ToolValue.StringValue("STALE"), revoked.values["code"])
     }
 
     @Test

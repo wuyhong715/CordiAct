@@ -207,6 +207,8 @@ data class ToolInvocationContext(
     @Transient val fitsModelInput: ((messages: List<ModelMessage>, includeTools: Boolean) -> Boolean)? = null,
     /** Remaining model input allocated to new tool output in this turn. */
     @Transient val toolOutputContextTokens: Int? = null,
+    /** Host-selected developer tool scope, frozen for this turn. */
+    @Transient val projectSelection: com.cordiact.core.development.SessionProjectSelection? = null,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =

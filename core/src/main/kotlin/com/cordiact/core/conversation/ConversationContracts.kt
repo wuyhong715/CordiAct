@@ -431,6 +431,9 @@ data class ConversationSession(
 )
 
 const val AGENT_PRESET_SYSTEM_METADATA = "{\"cordiactAgentPresetSystem\":true}"
+const val AGENT_PRESET_ONLY_SYSTEM_METADATA = "{\"cordiactAgentPresetSystem\":2}"
+const val WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA = "{\"cordiactWorkspaceInstructions\":true}"
+const val WORKSPACE_INSTRUCTIONS_PREFIX = "工作区项目指令（AGENTS.md）：\n"
 
 /** An inherited user message has already been subject to the source session's contribution settings. */
 const val FORK_INHERITED_USER_METADATA = "{\"cordiactForkedUserMessage\":true}"
