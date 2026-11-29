@@ -14,6 +14,7 @@ import com.cordiact.app.experience.GlyphName
 import com.cordiact.app.experience.settings.components.SettingsGroup
 import com.cordiact.app.experience.settings.components.SettingsRow
 import com.cordiact.app.experience.settings.components.SettingsSectionLabel
+import com.cordiact.app.file.AndroidProjectDirectorySource
 import com.cordiact.core.conversation.ReasoningEffort
 import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.settings.WorkspaceDefaults
@@ -46,12 +47,14 @@ internal fun WorkspaceDefaultsPage(
         var data by remember { mutableStateOf<WorkspaceDefaults.Snapshot?>(null) }
         var revision by remember { mutableIntStateOf(0) }
         var busy by remember { mutableStateOf(false) }
+        var projectBusy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         var editing by rememberSaveable { mutableStateOf<DefaultField?>(null) }
         LaunchedEffect(store, revision) { data = withContext(Dispatchers.IO) { store.read(workspaceId) } }
         val workspace = state.workspaces.firstOrNull { it.id == workspaceId }
         SettingsSectionLabel("工作区默认 · ${workspace?.name ?: workspaceId}")
-        if (state.workspaces.size > 1) WorkspaceScopePicker(state, busy || scopeBusy, selectWorkspace)
+        val pageBusy = busy || projectBusy || scopeBusy
+        if (state.workspaces.size > 1) WorkspaceScopePicker(state, pageBusy, selectWorkspace)
         Text("预设、模型和推理强度适用于新对话。生成参数在当前工作区的每轮开始时读取。文件只能引用现有授权路由。",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
@@ -94,14 +97,14 @@ internal fun WorkspaceDefaultsPage(
             }
             SettingsGroup {
                 SettingsRow("Agent 预设", presetLabel, GlyphName.AgentPreset,
-                    !busy && !scopeBusy && DefaultField.PRESET.document !in snapshot.errors) { editing = DefaultField.PRESET }
+                    !pageBusy && DefaultField.PRESET.document !in snapshot.errors) { editing = DefaultField.PRESET }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsRow("默认模型", "$modelLabel · ${effective?.id?.modelId ?: "尚未配置"}", GlyphName.Link,
-                    !busy && !scopeBusy && DefaultField.MODEL.document !in snapshot.errors) { editing = DefaultField.MODEL }
+                    !pageBusy && DefaultField.MODEL.document !in snapshot.errors) { editing = DefaultField.MODEL }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 val effortLabel = if (shownEffort != wantedEffort) "模型不支持，回退" else if (snapshot.effort != null) "工作区覆盖" else "继承预设"
                 SettingsRow("推理强度", "$effortLabel · ${shownEffort.displayName()}", GlyphName.Sparkle,
-                    !busy && !scopeBusy && DefaultField.EFFORT.document !in snapshot.errors) { editing = DefaultField.EFFORT }
+                    !pageBusy && DefaultField.EFFORT.document !in snapshot.errors) { editing = DefaultField.EFFORT }
                 snapshot.generation?.let { generation ->
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     val values = listOfNotNull(
@@ -113,10 +116,16 @@ internal fun WorkspaceDefaultsPage(
                         style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            WorkspaceProjectSettings(workspaceId, app.conversationCatalog.workspaceProjects, busy || scopeBusy)
+            WorkspaceProjectSettings(
+                workspaceId, app.conversationCatalog.workspaceProjects, busy || scopeBusy,
+                importDirectory = { owner, expected, uri ->
+                    app.conversationCatalog.projectImports.importDirectory(owner, expected, AndroidProjectDirectorySource(app.contentResolver, uri))
+                },
+                onBusy = { projectBusy = it },
+            )
             SettingsSectionLabel("配置来源")
             SettingsGroup {
-                SettingsRow("刷新工作区文件", ".cordiact/agent.toml · .cordiact/models.toml", enabled = !busy && !scopeBusy) {
+                SettingsRow("刷新工作区文件", ".cordiact/agent.toml · .cordiact/models.toml", enabled = !pageBusy) {
                     error = null; revision++
                 }
             }

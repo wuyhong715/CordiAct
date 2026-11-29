@@ -43,6 +43,17 @@ class WorkspaceProjectBindings(
         return WorkspaceProjectBinding(workspaceId, UUID.randomUUID().toString(), relativeRoot).also { store.put(workspaceId, it) }
     }
 
+    /** Publishes an already prepared copy under the same registration lock used by replace. */
+    @Synchronized
+    internal fun publishImported(
+        workspaceId: String, expected: WorkspaceProjectBinding?, relativeRoot: String, publish: () -> Unit,
+    ): WorkspaceProjectBinding {
+        if (current(workspaceId) != expected) throw ProjectRegistrationChanged()
+        require(isProjectRoot(relativeRoot))
+        publish()
+        return checkNotNull(replace(workspaceId, expected, relativeRoot))
+    }
+
     fun resolvePatch(binding: WorkspaceProjectBinding, relativePath: String): String {
         require(isProjectRoot(binding.relativeRoot) && isVisibleWorkspacePath(relativePath)) {
             "Choose a visible patch inside the registered project"

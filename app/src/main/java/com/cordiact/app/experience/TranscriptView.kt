@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import com.cordiact.app.experience.composer.Motion
 import com.cordiact.app.experience.composer.motionDuration
 import com.cordiact.app.experience.model.*
+import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.ImportedProjectReviewEvidence
 import com.cordiact.core.development.PullRequestReviewEvidence
 import com.cordiact.core.plugin.ExtensionPackageMessageEvent
 import com.cordiact.interaction.WorkspaceClientContributions.MessageNode
@@ -267,7 +269,7 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
             Text("子 Agent 预设 · ${preset.id} · ${preset.source}", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        turn.pullRequestReview?.let { PullRequestReviewDetails(it) }
+        turn.reviewSnapshot?.let { ReviewSnapshotDetails(it) }
         if (turn.packageContextSources.isNotEmpty()) {
             TextButton(onClick = { contextSourcesOpen = true }) { Text("插件上下文 · ${turn.packageContextSources.size} 项") }
         }
@@ -332,21 +334,25 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
 }
 
 @Composable
-private fun PullRequestReviewDetails(evidence: PullRequestReviewEvidence) {
+private fun ReviewSnapshotDetails(evidence: CodeReviewSnapshot) {
     var open by remember(evidence) { mutableStateOf(false) }
+    val target = when (evidence) {
+        is PullRequestReviewEvidence -> "${evidence.repository} #${evidence.number}"
+        is ImportedProjectReviewEvidence -> evidence.path
+    }
     TextButton(onClick = { open = true }) {
-        Text("审查快照 · ${evidence.repository} #${evidence.number}")
+        Text("审查快照 · $target")
     }
     if (open) AlertDialog(
         onDismissRequest = { open = false },
-        title = { Text("GitHub PR 审查快照") },
+        title = { Text(if (evidence is PullRequestReviewEvidence) "GitHub PR 审查快照" else "项目改动审查快照") },
         text = {
             SelectionContainer {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("${evidence.repository} #${evidence.number} · ${evidence.fileCount} 个文件")
+                    Text("$target · ${evidence.fileCount} 个文件")
                     Text("基准提交\n${evidence.baseCommit}")
-                    Text("变更提交\n${evidence.headCommit}")
+                    if (evidence is PullRequestReviewEvidence) Text("变更提交\n${evidence.headCommit}")
                     Text("差异 SHA-256\n${evidence.patchSha256}")
                 }
             }

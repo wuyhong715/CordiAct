@@ -42,7 +42,7 @@ class PullRequestReviewDetailsTest {
             CodeReviewSource.DEFAULT_PATCH_BYTES, expectedFileCount = 1, expectedAdditions = 1, expectedDeletions = 1).metadata()
         val receipt = requireNotNull(PullRequestReviewEvidence.restore(metadata))
         val turn = restoreTranscript(listOf(
-            StoredMessage("request", "USER", "/review --pr $repository#$number", 1, pullRequestReview = receipt),
+            StoredMessage("request", "USER", "/review --pr $repository#$number", 1, reviewSnapshot = receipt),
             StoredMessage("reply", "ASSISTANT", "No actionable findings.", 2),
         )).single()
 

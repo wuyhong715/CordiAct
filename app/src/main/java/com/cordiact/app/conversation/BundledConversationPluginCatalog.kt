@@ -249,6 +249,7 @@ class BundledConversationPlugins private constructor(
     internal val workspaceProjects = com.cordiact.core.development.WorkspaceProjectBindings(
         fileManager, AndroidWorkspaceProjectStore(conversationStore), fileManagerPlugin.projectedDirectory,
     )
+    internal val projectImports = com.cordiact.core.development.ProjectImportService(workspaceManager::resolveRoot, workspaceProjects)
     internal val workspaceDevelopment = DevelopmentService(fileManager, fileManagerPlugin.projectedDirectory)
     internal val sessionProjects = com.cordiact.core.development.SessionProjectBindings(
         workspaceProjects, conversationStore.sessionProjectStore, fileManager, workspaceDevelopment,
@@ -624,7 +625,8 @@ class BundledConversationPlugins private constructor(
                         .execute(envelope, modelId, submitter, onEvent)
                 },
             ),
-            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory, workspaceProjects, sessionProjects, pullRequestReviews),
+            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory, workspaceProjects, sessionProjects, pullRequestReviews,
+                projectImports::reviewChanges),
         )
         val memoryCommand = openMemorySettings?.let { showMemorySettings ->
             CommandDescriptor(

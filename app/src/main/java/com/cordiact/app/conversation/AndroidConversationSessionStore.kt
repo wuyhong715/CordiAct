@@ -476,32 +476,34 @@ class AndroidConversationSessionStore(
 
     override fun putPluginSetting(workspaceId: String, pluginId: String, key: String, value: String?) {
         val db = writableDatabase
-        val workspaceIsActive = db.query(
-            TABLE_WORKSPACES,
-            arrayOf(COL_WORKSPACE_ID),
-            "$COL_WORKSPACE_ID = ? AND $COL_WORKSPACE_ARCHIVED IS NULL",
-            arrayOf(workspaceId),
-            null,
-            null,
-            null,
-        ).use { it.moveToFirst() }
-        check(workspaceIsActive) { "Workspace does not exist or is archived" }
-        if (value == null) {
-            db.delete(
-                TABLE_PLUGIN_SETTINGS,
-                "$COL_WORKSPACE_ID = ? AND $COL_PLUGIN_ID = ? AND $COL_SETTING_KEY = ?",
+        db.beginTransaction()
+        try {
+            val workspaceIsActive = db.query(
+                TABLE_WORKSPACES, arrayOf(COL_WORKSPACE_ID),
+                "$COL_WORKSPACE_ID = ? AND $COL_WORKSPACE_ARCHIVED IS NULL", arrayOf(workspaceId),
+                null, null, null,
+            ).use { it.moveToFirst() }
+            check(workspaceIsActive) { "Workspace does not exist or is archived" }
+            if (value == null) db.delete(
+                TABLE_PLUGIN_SETTINGS, "$COL_WORKSPACE_ID = ? AND $COL_PLUGIN_ID = ? AND $COL_SETTING_KEY = ?",
                 arrayOf(workspaceId, pluginId, key),
             )
-            return
+            else {
+                val values = ContentValues().apply {
+                    put(COL_WORKSPACE_ID, workspaceId)
+                    put(COL_PLUGIN_ID, pluginId)
+                    put(COL_SETTING_KEY, key)
+                    put(COL_SETTING_VALUE, value)
+                    put(COL_UPDATED_AT, System.currentTimeMillis())
+                }
+                check(db.insertWithOnConflict(TABLE_PLUGIN_SETTINGS, null, values, SQLiteDatabase.CONFLICT_REPLACE) >= 0) {
+                    "Could not save workspace setting"
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        val values = ContentValues().apply {
-            put(COL_WORKSPACE_ID, workspaceId)
-            put(COL_PLUGIN_ID, pluginId)
-            put(COL_SETTING_KEY, key)
-            put(COL_SETTING_VALUE, value)
-            put(COL_UPDATED_AT, System.currentTimeMillis())
-        }
-        db.insertWithOnConflict(TABLE_PLUGIN_SETTINGS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     override fun findSessionWorkspace(id: String): Workspace? = readableDatabase.query(

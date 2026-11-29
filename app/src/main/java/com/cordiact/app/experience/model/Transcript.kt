@@ -1,7 +1,7 @@
 package com.cordiact.app.experience.model
 
 import com.cordiact.core.conversation.ToolHistoryProvenance
-import com.cordiact.core.development.PullRequestReviewEvidence
+import com.cordiact.core.development.CodeReviewSnapshot
 
 /** Immutable presentation data. No Android or provider dependency: reducers are JVM-testable. */
 data class TranscriptTurn(
@@ -21,7 +21,7 @@ data class TranscriptTurn(
     val packageContextSources: List<String> = emptyList(),
     val subagentPreset: TranscriptSubagentPreset? = null,
     val completedReplyId: String? = null,
-    val pullRequestReview: PullRequestReviewEvidence? = null,
+    val reviewSnapshot: CodeReviewSnapshot? = null,
 ) {
     val isRunning: Boolean get() = phase == RunPhase.RUNNING
 }
@@ -50,7 +50,7 @@ sealed interface TranscriptEvent {
     data class Answer(val text: String) : TranscriptEvent
     data class Reasoning(val text: String) : TranscriptEvent
     data class PackageContext(val sources: List<String>) : TranscriptEvent
-    data class PullRequestReview(val evidence: PullRequestReviewEvidence) : TranscriptEvent
+    data class ReviewSnapshot(val evidence: CodeReviewSnapshot) : TranscriptEvent
     data class ToolStarted(val id: String, val name: String, val arguments: String, val at: Long) : TranscriptEvent
     data class ToolFinished(
         val id: String, val name: String, val success: Boolean, val summary: String?, val duration: Long, val at: Long,
@@ -66,7 +66,7 @@ fun TranscriptTurn.reduce(event: TranscriptEvent): TranscriptTurn {
     return when (event) {
         is TranscriptEvent.Answer -> copy(answer = answer + event.text)
         is TranscriptEvent.PackageContext -> copy(packageContextSources = event.sources)
-        is TranscriptEvent.PullRequestReview -> copy(pullRequestReview = event.evidence)
+        is TranscriptEvent.ReviewSnapshot -> copy(reviewSnapshot = event.evidence)
         is TranscriptEvent.Reasoning -> {
             if (event.text.isEmpty()) return this
             val end = reasoning.length + event.text.length
@@ -112,7 +112,7 @@ fun restoreTranscript(messages: List<StoredMessage>): List<TranscriptTurn> {
         when (message.role) {
             "USER" -> result += TranscriptTurn(message.id, message.content, startedAt = message.at, attachments = message.attachments,
                 packageContextSources = message.packageContextSources, subagentPreset = message.subagentPreset,
-                pullRequestReview = message.pullRequestReview)
+                reviewSnapshot = message.reviewSnapshot)
             "ASSISTANT" -> {
                 val phase = message.phase
                 val completedReplyId = message.id.takeUnless { phase == RunPhase.FAILED || phase == RunPhase.CANCELLED }
@@ -194,7 +194,7 @@ data class StoredMessage(
     val trace: StoredTurnTrace? = null,
     val packageContextSources: List<String> = emptyList(),
     val subagentPreset: TranscriptSubagentPreset? = null,
-    val pullRequestReview: PullRequestReviewEvidence? = null,
+    val reviewSnapshot: CodeReviewSnapshot? = null,
 )
 
 @ConsistentCopyVisibility

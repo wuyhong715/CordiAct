@@ -1,6 +1,7 @@
 package com.cordiact.app.conversation
 
 import com.cordiact.core.conversation.ModelCall
+import com.cordiact.core.development.CodeReviewInput
 import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.development.GitHubPullRequestTarget
 import com.cordiact.core.development.PullRequestReviewSource
@@ -22,6 +23,7 @@ internal fun codeReviewCommand(
     projects: WorkspaceProjectBindings,
     sessionProjects: SessionProjectBindings,
     pullRequestReviews: PullRequestReviewSource,
+    reviewProjectChanges: (WorkspaceProjectBinding, Int) -> CodeReviewInput,
 ): CommandDescriptor {
     val defaults = WorkspaceDefaults(files)
     val source = CodeReviewSource(files, projectedDirectory)
@@ -41,22 +43,30 @@ internal fun codeReviewCommand(
                 "--project", "--pr" -> input.removePrefix(flag).trimStart()
                 else -> input
             }
-            require(argument.isNotEmpty()) {
-                if (flag == "--pr") "请输入公开 GitHub PR 地址或 OWNER/REPO#N"
-                else "请输入补丁路径，或使用 /review --pr OWNER/REPO#N 审查公开 GitHub PR"
-            }
             val workspaceId = envelope.context.workspaceId
+            val limit = defaults.reviewMaxPatchBytes(workspaceId)
             if (flag == "--pr") {
+                require(argument.isNotEmpty()) { "请输入公开 GitHub PR 地址或 OWNER/REPO#N" }
                 val target = GitHubPullRequestTarget.parse(argument)
-                val review = pullRequestReviews.read(workspaceId, target, defaults.reviewMaxPatchBytes(workspaceId))
+                val review = pullRequestReviews.read(workspaceId, target, limit)
                 val call = submitter.submit(envelope.copy(codeReview = review), model, null, onEvent)
                 return@InteractionCommandExecutor CommandExecutionResult(completed = false, modelCall = call)
             }
-            require(envelope.submittedText == envelope.originalText) { "代码审查需要直接指定补丁路径" }
+            require(envelope.submittedText == envelope.originalText) { "代码审查需要直接指定目标" }
+            if (flag == "--changes") {
+                require(input == "--changes") { "请直接使用 /review --changes 审查当前项目改动" }
+                val call = sessionProjects.withCurrentScope(workspaceId, envelope.context.sessionId) { project ->
+                    val bound = checkNotNull(project) { "请先在「会话项目」中绑定已导入的项目。" }
+                    val review = reviewProjectChanges(bound, limit)
+                    submitter.submit(envelope.copy(codeReview = review), model, null, onEvent)
+                }
+                return@InteractionCommandExecutor CommandExecutionResult(completed = false, modelCall = call)
+            }
+            require(argument.isNotEmpty()) { "请输入补丁路径，或使用 /review --pr 或 /review --changes" }
 
             fun review(project: WorkspaceProjectBinding?): ModelCall {
                 val path = project?.let { projects.resolvePatch(it, argument) } ?: argument
-                val review = source.read(workspaceId, path, defaults.reviewMaxPatchBytes(workspaceId), project?.id)
+                val review = source.read(workspaceId, path, limit, project?.id)
                 return submitter.submit(envelope.copy(codeReview = review), model, null, onEvent)
             }
 

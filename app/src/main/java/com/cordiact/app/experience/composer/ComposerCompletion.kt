@@ -45,6 +45,8 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
                             if (target.kind == '/' && registry.find(candidate.label.removePrefix("/"), context)?.id == CODE_REVIEW_COMMAND_ID) {
                                 sequenceOf(
                                     candidate.copy(detail = "审查补丁文件"),
+                                    InputCompletionCandidate("${candidate.label} --changes", "${candidate.insertText}--changes",
+                                        "审查已导入项目的改动"),
                                     InputCompletionCandidate("${candidate.label} --pr", "${candidate.insertText}--pr ",
                                         "公开 GitHub PR 地址或 OWNER/REPO#N"),
                                 )
