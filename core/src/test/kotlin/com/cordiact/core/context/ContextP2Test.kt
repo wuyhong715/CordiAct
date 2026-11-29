@@ -23,6 +23,29 @@ class ContextP2Test {
     // --- G2: folding -------------------------------------------------------------------------
 
     @Test
+    fun `emergency compaction accounts for attachment only history`() {
+        val document = com.cordiact.core.attachment.MessagePart.Attachment(
+            com.cordiact.core.attachment.AttachmentId("older-document"),
+            com.cordiact.core.attachment.Interpretation.NATIVE_DOCUMENT,
+        )
+        val history = listOf(
+            message("first", MessageRole.USER, "Task", 1),
+            message("answer", MessageRole.ASSISTANT, "OK", 2),
+            message("document", MessageRole.USER, "", 3).copy(parts = listOf(document)),
+            message("recent", MessageRole.ASSISTANT, "OK", 4),
+            message("latest", MessageRole.USER, "Go", 5),
+        )
+        val store = InMemoryContextCompactionStore()
+        val compactor = DefaultContextCompactor(store, estimator)
+        val result = requireNotNull(compactor.emergencyCompact("s1", 128_000, history))
+        assertTrue(result.tokensBefore >= 8000)
+        assertTrue(result.tokensAfter < result.tokensBefore)
+        assertTrue(DefaultContextProjector().project("s1", history, store.listActive("s1")).none {
+            document in it.parts
+        })
+    }
+
+    @Test
     fun `folding keeps the recent results verbatim and stubs the older ones`() {
         val big = "x".repeat(1_000)
         val messages = listOf(

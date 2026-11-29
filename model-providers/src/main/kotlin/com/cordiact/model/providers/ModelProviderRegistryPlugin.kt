@@ -64,6 +64,7 @@ class ModelProviderRegistryPlugin(
     private val discovery: ModelDiscoveryService = HttpModelDiscoveryService(),
     private val saveCredential: ((String, String) -> Unit)? = null,
     private val attachmentPolicy: com.cordiact.core.attachment.AttachmentPolicyProvider? = null,
+    private val promptCacheResources: PromptCacheResourceStore? = null,
 ) : ManagedPlugin, ModelProviderRegistryService {
     override val spec = modelProviderRegistryPluginSpec()
     private val configs = linkedMapOf<String, ModelProviderConfig>().apply {
@@ -226,6 +227,7 @@ class ModelProviderRegistryPlugin(
             attachmentReader = attachmentReader,
             attachmentAudit = attachmentAudit,
             attachmentPolicy = attachmentPolicy,
+            promptCacheResources = promptCacheResources,
         )
         try {
             val registration = adapter.attachBackend(spec.id, backend)

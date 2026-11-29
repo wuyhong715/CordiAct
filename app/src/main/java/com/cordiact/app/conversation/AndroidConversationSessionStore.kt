@@ -1066,22 +1066,36 @@ class AndroidConversationSessionStore(
     }
 
     override fun insert(record: CompactionRecord) {
-        val values = ContentValues().apply {
-            put(COL_COMPACTION_ID, record.id)
-            put(COL_COMPACTION_SESSION_ID, record.sessionId)
-            put(COL_COMPACTION_START_MESSAGE_ID, record.startMessageId)
-            put(COL_COMPACTION_END_MESSAGE_ID, record.endMessageId)
-            put(COL_COMPACTION_SUMMARY, record.summary)
-            put(COL_COMPACTION_TOKENS_BEFORE, record.tokensBefore)
-            put(COL_COMPACTION_TOKENS_AFTER, record.tokensAfter)
-            put(COL_COMPACTION_FALLBACK_LEVEL, record.fallbackLevel)
-            put(COL_COMPACTION_CREATED_AT, record.createdAt)
-            put(COL_COMPACTION_SUPERSEDED_BY, record.supersededBy)
-            put(COL_COMPACTION_ACTIVE, if (record.active) 1 else 0)
+        writableDatabase.insertOrThrow(TABLE_CONTEXT_COMPACTIONS, null, compactionValues(record))
+    }
+
+    override fun replaceActive(record: CompactionRecord, expectedIds: Set<String>): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = listActive(record.sessionId).mapTo(hashSetOf()) { it.id }
+            if (current != expectedIds) return false
+            db.insertOrThrow(TABLE_CONTEXT_COMPACTIONS, null, compactionValues(record))
+            current.forEach { supersede(it, record.id) }
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
         }
-        writableDatabase.insertWithOnConflict(
-            TABLE_CONTEXT_COMPACTIONS, null, values, SQLiteDatabase.CONFLICT_REPLACE,
-        )
+    }
+
+    private fun compactionValues(record: CompactionRecord) = ContentValues().apply {
+        put(COL_COMPACTION_ID, record.id)
+        put(COL_COMPACTION_SESSION_ID, record.sessionId)
+        put(COL_COMPACTION_START_MESSAGE_ID, record.startMessageId)
+        put(COL_COMPACTION_END_MESSAGE_ID, record.endMessageId)
+        put(COL_COMPACTION_SUMMARY, record.summary)
+        put(COL_COMPACTION_TOKENS_BEFORE, record.tokensBefore)
+        put(COL_COMPACTION_TOKENS_AFTER, record.tokensAfter)
+        put(COL_COMPACTION_FALLBACK_LEVEL, record.fallbackLevel)
+        put(COL_COMPACTION_CREATED_AT, record.createdAt)
+        put(COL_COMPACTION_SUPERSEDED_BY, record.supersededBy)
+        put(COL_COMPACTION_ACTIVE, if (record.active) 1 else 0)
     }
 
     override fun listActive(sessionId: String): List<CompactionRecord> = readableDatabase.query(

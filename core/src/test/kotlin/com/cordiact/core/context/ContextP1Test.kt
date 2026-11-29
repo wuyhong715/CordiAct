@@ -147,6 +147,11 @@ class ContextP1Test {
         assertTrue(projected[2].content.contains("Summary of steps 1 to 3"))
         assertEquals("Recent user command", projected[3].content)
         assertEquals("Recent assistant reply", projected[4].content)
+
+        val earlierReport = com.cordiact.core.conversation.ModelMessage(MessageRole.USER, "Older parent guidance")
+        val recentReport = earlierReport.copy(content = "Recent parent guidance")
+        val withGuidance = projector.project("sess-1", history, listOf(record), mapOf("m4" to earlierReport, "m6" to recentReport))
+        assertEquals(projected.take(3) + earlierReport + projected[3] + recentReport + projected[4], withGuidance)
     }
 
     @Test

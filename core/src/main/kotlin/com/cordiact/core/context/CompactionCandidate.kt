@@ -17,6 +17,9 @@ data class CompactionCandidate(
     val tokensAfter: Int,
     val fallbackLevel: Int,
     val generatedAtMillis: Long,
+    val activeRecordIds: Set<String> = emptySet(),
+    val windowTokens: Int? = null,
+    val requestIdentity: String? = null,
 )
 
 /**

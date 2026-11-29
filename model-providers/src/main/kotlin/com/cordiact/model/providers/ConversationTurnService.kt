@@ -32,6 +32,7 @@ import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.conversation.ModelToolSpec
 import com.cordiact.core.conversation.PersistedReplyFailure
+import com.cordiact.core.conversation.PromptCacheContext
 import com.cordiact.core.conversation.ToolHistoryProvenance
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
@@ -46,6 +47,7 @@ import com.cordiact.core.toolloop.ToolLoopService
 import com.cordiact.core.toolloop.ToolLoopStop
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.security.MessageDigest
 
 /** Persists one user turn, streams a model reply and stores only successfully completed replies. */
 class ConversationTurnService(
@@ -103,6 +105,8 @@ class ConversationTurnService(
             }
         },
     )
+    private data class CompactionInput(val model: ModelId, val identity: String, val additionalTokens: Int)
+    private val compactionInputs = linkedMapOf<String, CompactionInput>()
     private val activeSessions = ConcurrentHashMap.newKeySet<String>()
     private val activeCallsBySession = ConcurrentHashMap<String, ModelCall>()
 
@@ -185,8 +189,12 @@ class ConversationTurnService(
         }
     }
 
-    fun prepareCompactionCandidate(sessionId: String, model: ModelId) = withCompactionModel(model) {
-        compactor.prepareCandidate(sessionId, windowFor(model), rawHistoryOf(sessionId))
+    fun prepareCompactionCandidate(sessionId: String, model: ModelId): com.cordiact.core.context.CompactionCandidate? {
+        val input = synchronized(compactionInputs) { compactionInputs[sessionId] }
+        return withCompactionModel(input?.model ?: model) {
+            compactor.prepareCandidate(sessionId, windowFor(input?.model ?: model), rawHistoryOf(sessionId),
+                input?.identity, input?.additionalTokens)
+        }
     }
 
     private fun ConversationMessage.isAgentPresetPrefix(): Boolean =
@@ -253,6 +261,9 @@ class ConversationTurnService(
         }
         var inputTokens: Long? = null
         var outputTokens: Long? = null
+        var cacheReadTokens: Long? = null
+        var cacheWriteTokens: Long? = null
+        var cacheMissTokens: Long? = null
         var outputLimitReached = false
         var finishReason: String? = null
         val turnStartedAt = System.currentTimeMillis()
@@ -265,6 +276,9 @@ class ConversationTurnService(
                 is ModelEvent.Completed -> {
                     event.inputTokens?.let { inputTokens = (inputTokens ?: 0) + it }
                     event.outputTokens?.let { outputTokens = (outputTokens ?: 0) + it }
+                    event.cacheReadTokens?.let { cacheReadTokens = (cacheReadTokens ?: 0) + it }
+                    event.cacheWriteTokens?.let { cacheWriteTokens = (cacheWriteTokens ?: 0) + it }
+                    event.cacheMissTokens?.let { cacheMissTokens = (cacheMissTokens ?: 0) + it }
                     outputLimitReached = event.outputLimitReached
                     finishReason = event.finishReason
                 }
@@ -329,17 +343,21 @@ class ConversationTurnService(
             checkCurrent()
             appendUserMessage(sessionId, text, parts, userMetadataJson)
             onUserMessagePersisted?.invoke()
-            val history = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent)
+            val history = buildProjectedHistory(sessionId, model, systemContext, pending, onEvent,
+                requestParameters, offeredTools, referenceContext)
             val initial = if (referenceContext == null) history else {
                 val beforeUser = history.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
                 history.toMutableList().apply { add(beforeUser, ModelMessage(MessageRole.USER, referenceContext)) }
             }
             var noticesAcknowledged = false
-            val effectiveContext = bindToolRegistrations(toolContext, offeredTools).copy(onEvent = { event ->
-                roundEvents(event)
-                if (!terminal.get()) toolContext.onEvent?.invoke(event)
-            })
-            val providerTools = offeredTools.map { it.copy(registration = null) }
+            val effectiveContext = bindToolRegistrations(toolContext, offeredTools).copy(
+                toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, offeredTools),
+                onEvent = { event ->
+                    roundEvents(event)
+                    if (!terminal.get()) toolContext.onEvent?.invoke(event)
+                },
+            )
+            val providerTools = offeredTools.sortedBy { it.name }.map { it.copy(registration = null) }
             val allowedToolNames = offeredTools.mapTo(hashSetOf()) { it.name }
             val guardedDispatcher = ToolDispatcher { context, call ->
                 checkCurrent()
@@ -382,7 +400,10 @@ class ConversationTurnService(
                 outcome is ToolLoopOutcome.Stopped && outcome.failure != null -> requireNotNull(outcome.failure)
                 outcome is ToolLoopOutcome.Stopped && !outputLimitReached && !(toolLimitReached && finalText.isNotBlank()) ->
                     ModelEvent.Failed("tool_loop_stopped", "Turn ended early: ${outcome.reason}")
-                else -> ModelEvent.Completed(inputTokens, outputTokens, outputLimitReached, toolLimitReached, finishReason)
+                else -> ModelEvent.Completed(
+                    inputTokens, outputTokens, outputLimitReached, toolLimitReached, finishReason,
+                    cacheReadTokens = cacheReadTokens, cacheWriteTokens = cacheWriteTokens, cacheMissTokens = cacheMissTokens,
+                )
             }
             val replyFailure = when {
                 cancelled -> PersistedReplyFailure.CANCELLED
@@ -459,25 +480,21 @@ class ConversationTurnService(
             val input = sessions.appendMessage(sessionId, MessageRole.USER, text.trim(), sourceMetadataJson)
             // The user message was just persisted, so the history read below already contains it.
             // Appending it again would send every delegated / child turn a duplicated prompt.
-            val priorGuidance = parentMessages?.delivered(sessionId).orEmpty().groupBy { it.turnMessageId }
-            val initial = buildList {
-                if (!systemContext.isNullOrBlank()) add(ModelMessage(MessageRole.SYSTEM, systemContext))
-                sessions.messages(sessionId)
-                    .filter { it.role == MessageRole.SYSTEM || it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
-                    .forEach { message ->
-                        add(ModelMessage(message.role, message.content))
-                        com.cordiact.core.inbox.ChildReportRenderer.render(priorGuidance[message.id].orEmpty().map { it.item })?.let {
-                            add(ModelMessage(MessageRole.USER, it))
-                        }
-                    }
+            val priorGuidance = parentMessages?.delivered(sessionId).orEmpty().groupBy { it.turnMessageId }.mapValues { (_, entries) ->
+                val guidance = requireNotNull(com.cordiact.core.inbox.ChildReportRenderer.render(entries.map { it.item }))
+                ModelMessage(MessageRole.USER, guidance)
             }
+            val initial = buildProjectedHistory(sessionId, model, systemContext, emptyList(), onEvent, requestParameters, tools,
+                messagesAfter = priorGuidance)
 
             val effectiveContext = bindToolRegistrations(
-                toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null, delegatedInputMessageId = input.id), tools,
+                toolContext.copy(allowsPluginAuthoring = false, authoredPluginTurn = null,
+                    delegatedInputMessageId = input.id,
+                    toolOutputContextTokens = toolOutputAllowance(model, requestParameters, initial, tools)), tools,
             ).let {
                 if (it.onEvent == null) it.copy(onEvent = onEvent) else it
             }
-            val providerTools = tools.map { it.copy(registration = null) }
+            val providerTools = tools.sortedBy { it.name }.map { it.copy(registration = null) }
 
             val outcome = toolLoop.run(effectiveContext, initial, dispatcher, finalizeWithoutTools = { messages ->
                 sendRound(sessionId, model, messages, emptyList(), requestParameters, run, onEvent, maySendRound)
@@ -526,6 +543,7 @@ class ConversationTurnService(
         val terminal = run.terminal
         val roundText = StringBuilder()
         var calls: List<com.cordiact.core.conversation.ModelToolCall> = emptyList()
+        var continuation: com.cordiact.core.conversation.ModelContinuation? = null
         val settled = java.util.concurrent.CountDownLatch(1)
         val finished = AtomicBoolean(false)
         val delegate = java.util.concurrent.atomic.AtomicReference<ModelCall?>(null)
@@ -547,13 +565,17 @@ class ConversationTurnService(
                 parameters = parameters,
                 tools = tools,
                 workspaceId = sessions.getSession(sessionId)?.workspaceId,
+                promptCache = promptCacheContext(sessionId, messages, tools),
             )
         }
         val receive: (ModelEvent) -> Unit = receive@{ event ->
             if (terminal.get() || finished.get() || event.isHostToolLifecycle()) return@receive
             when (event) {
                 is ModelEvent.Delta -> roundText.append(event.text)
-                is ModelEvent.ToolCallsRequested -> calls = event.calls
+                is ModelEvent.ToolCallsRequested -> {
+                    calls = event.calls
+                    continuation = event.continuation
+                }
                 is ModelEvent.Completed -> {
                     event.inputTokens?.let { actual ->
                         val estimated = tokenEstimator.estimateMessages(messages)
@@ -595,7 +617,7 @@ class ConversationTurnService(
             check(settled.await(ROUND_TIMEOUT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS)) { "Model round timed out" }
             check(!terminal.get()) { "Turn cancelled" }
             failure?.let { throw com.cordiact.core.toolloop.ModelRoundFailure(it) }
-            return com.cordiact.core.toolloop.ToolLoopRound(roundText.toString(), calls, emptyList())
+            return com.cordiact.core.toolloop.ToolLoopRound(roundText.toString(), calls, emptyList(), continuation)
         } finally {
             run.round.compareAndSet(roundController, null)
             if (!finished.get() || terminal.get()) cancelProvider()
@@ -787,7 +809,8 @@ class ConversationTurnService(
                 appendUserMessage(sessionId, userText, userParts, userMetadataJson)
                 onUserMessagePersisted?.invoke()
             }
-            reviewHistory ?: withTransientContext(buildProjectedHistory(sessionId, model, systemContext, pending, onEvent))
+            reviewHistory ?: withTransientContext(buildProjectedHistory(sessionId, model, systemContext, pending, onEvent,
+                requestParameters, transientText = transientContext.joinToString("\n\n").takeIf { it.isNotEmpty() }))
         } catch (failure: Exception) {
             synchronized(callbackLock) { finish() }
             throw failure
@@ -811,6 +834,7 @@ class ConversationTurnService(
                         outputBudgetTokens = contextPolicy.createBudget(windowFor(model)).maxOutputTokens,
                         parameters = requestParameters,
                         workspaceId = session.workspaceId,
+                        promptCache = promptCacheContext(sessionId, historyToSend, emptyList()),
                     ),
                 ) { event ->
                     synchronized(callbackLock) {
@@ -939,7 +963,22 @@ class ConversationTurnService(
             "Context overflow recovered for $sessionId: ${result.tokensBefore} -> ${result.tokensAfter} tokens " +
                 "(level ${result.fallbackLevel})",
         )
-        return buildProjectedHistory(sessionId, model, systemContext, pending)
+        return buildProjectedHistory(sessionId, model, systemContext, pending, autoCompact = false)
+    }
+
+    private fun toolOutputAllowance(
+        model: ModelId,
+        parameters: GenerationParameters?,
+        initial: List<ModelMessage>,
+        tools: List<ModelToolSpec>,
+    ): Int {
+        val budget = contextPolicy.createBudget(windowFor(model))
+        val output = parameters?.maxOutputTokens ?: models.models().firstOrNull { it.id == model }?.defaultOutputTokens
+            ?: budget.maxOutputTokens
+        val definitions = tools.sumOf { tokenEstimator.estimate(it.parametersJson) +
+            tokenEstimator.estimate(it.name) + tokenEstimator.estimate(it.description) + 16 }
+        return (budget.contextWindowTokens - budget.safetyMarginTokens - output -
+            tokenEstimator.estimateForModel(initial, model.modelId) - definitions).coerceAtLeast(0)
     }
 
     private fun windowFor(model: ModelId): Int {
@@ -954,6 +993,11 @@ class ConversationTurnService(
         systemContext: String?,
         pending: List<TurnNotice>,
         onEvent: ((ModelEvent) -> Unit)? = null,
+        parameters: GenerationParameters? = null,
+        tools: List<ModelToolSpec> = emptyList(),
+        transientText: String? = null,
+        autoCompact: Boolean = true,
+        messagesAfter: Map<String, ModelMessage> = emptyMap(),
     ): List<ModelMessage> {
         val history = sessions.messages(sessionId)
         val preset = history.firstOrNull { it.isAgentPresetPrefix() }
@@ -961,18 +1005,33 @@ class ConversationTurnService(
             !it.isAgentPresetPrefix() && (it.role == MessageRole.SYSTEM || it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT)
         }
 
-        // Perform auto-compaction check if compactionStore is available and policy is enabled
-        if (compactionStore != null && contextPolicy.enabled) {
-            maybeCompact(sessionId, model, rawMessages, onEvent)
+        val notice = noticeBlock(pending)
+        if (autoCompact && compactionStore != null && contextPolicy.enabled) {
+            val additional = listOfNotNull(systemContext, preset?.content, transientText, notice)
+                .sumOf { tokenEstimator.estimate(it) + 4 } + messagesAfter.values.sumOf { tokenEstimator.estimate(it.content) + 4 } +
+                tools.sumOf { tokenEstimator.estimate(it.name) + tokenEstimator.estimate(it.description) +
+                    tokenEstimator.estimate(it.parametersJson) + 16 }
+            val outputReserve = parameters?.maxOutputTokens
+                ?: models.models().firstOrNull { it.id == model }?.defaultOutputTokens
+            val stableInputs = listOfNotNull(systemContext, preset?.content).map { ModelMessage(MessageRole.SYSTEM, it) } +
+                rawMessages.takeWhile { it.role == MessageRole.SYSTEM }.map { ModelMessage(it.role, it.content) }
+            val cache = promptCacheContext(sessionId, stableInputs, tools)
+            val identity = "${model.providerId}:${model.modelId}:${cache.prefixDigest}:${outputReserve}"
+            synchronized(compactionInputs) {
+                compactionInputs.remove(sessionId)
+                compactionInputs[sessionId] = CompactionInput(model, identity, additional)
+                if (compactionInputs.size > 64) compactionInputs.remove(compactionInputs.keys.first())
+            }
+            maybeCompact(sessionId, model, rawMessages, additional, outputReserve, identity, onEvent)
         }
 
         val activeCompactions = compactionStore?.listActive(sessionId).orEmpty()
-        val projected = contextProjector.project(sessionId, rawMessages, activeCompactions)
+        val projected = contextProjector.project(sessionId, rawMessages, activeCompactions, messagesAfter)
 
         val withNotices = if (pending.isEmpty()) {
             projected
         } else {
-            val noticeMsg = noticeBlock(pending)?.let { ModelMessage(MessageRole.USER, it) }
+            val noticeMsg = notice?.let { ModelMessage(MessageRole.USER, it) }
             if (noticeMsg != null) projected + noticeMsg else projected
         }
 
@@ -981,12 +1040,44 @@ class ConversationTurnService(
         else listOf(ModelMessage(MessageRole.SYSTEM, systemContext)) + presetPrefix + withNotices
     }
 
-    private fun maybeCompact(sessionId: String, model: ModelId, rawMessages: List<ConversationMessage>, onEvent: ((ModelEvent) -> Unit)? = null) {
-        val result = withCompactionModel(model) { compactor.compactIfNeeded(sessionId, windowFor(model), rawMessages, modelId = model.modelId) }
+    private fun maybeCompact(
+        sessionId: String,
+        model: ModelId,
+        rawMessages: List<ConversationMessage>,
+        additionalTokens: Int,
+        outputReserve: Int?,
+        identity: String,
+        onEvent: ((ModelEvent) -> Unit)?,
+    ) {
+        val result = withCompactionModel(model) {
+            compactor.compactIfNeeded(sessionId, windowFor(model), rawMessages, modelId = model.modelId,
+                additionalPromptTokens = additionalTokens, outputReserve = outputReserve, requestIdentity = identity)
+        }
         if (result != null && onEvent != null) {
             val saved = (result.tokensBefore - result.tokensAfter).toLong()
             onEvent(ModelEvent.ContextCompacted(saved, result.summary))
         }
+    }
+
+    /** Stable prompt-cache identity. The key survives turns and compaction, while the digest changes
+     * only when the provider-visible prefix or tool catalog changes. */
+    private fun promptCacheContext(sessionId: String, messages: List<ModelMessage>, tools: List<ModelToolSpec>): PromptCacheContext {
+        val prefix = buildString {
+            fun field(value: String) { append(value.length).append(':').append(value) }
+            messages.takeWhile { it.role == MessageRole.SYSTEM }.forEach { append('s'); field(it.content) }
+            tools.sortedBy { it.name }.forEach { tool ->
+                append('t')
+                field(tool.name)
+                field(tool.description)
+                field(tool.parametersJson)
+            }
+        }
+        fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        return PromptCacheContext(
+            key = "ca-session-${digest(sessionId).take(32)}",
+            prefixDigest = digest(prefix),
+        )
     }
 }
 

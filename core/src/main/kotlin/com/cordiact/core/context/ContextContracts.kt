@@ -59,7 +59,7 @@ data class ContextPolicy(
     val maxInlineToolChars: Int = 8_192,
     val toolHeadChars: Int = 4_096,
     val toolTailChars: Int = 2_048,
-    val foldAfterRounds: Int = 2,
+    val foldAfterRounds: Int = 0,
     val summaryTimeoutMs: Long = 20_000,
     val spillRetentionDays: Int = 7,
 ) {
@@ -212,6 +212,7 @@ interface ContextProjector {
         sessionId: String,
         history: List<ConversationMessage>,
         records: List<CompactionRecord>,
+        messagesAfter: Map<String, ModelMessage> = emptyMap(),
     ): List<ModelMessage>
 }
 
@@ -223,5 +224,7 @@ interface ContextCompactionStore {
     fun listActive(sessionId: String): List<CompactionRecord>
     fun getCompaction(id: String): CompactionRecord?
     fun supersede(id: String, supersededBy: String)
+
+    fun replaceActive(record: CompactionRecord, expectedIds: Set<String>): Boolean
 }
 

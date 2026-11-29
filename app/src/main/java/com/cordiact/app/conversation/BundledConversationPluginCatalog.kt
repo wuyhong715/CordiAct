@@ -542,6 +542,7 @@ class BundledConversationPlugins private constructor(
             attachmentPolicy = attachmentImportService.attachmentPolicy,
             attachmentAudit = attachmentAudit,
             saveCredential = saveProviderCredential,
+            promptCacheResources = providerConfigStore as? com.cordiact.model.providers.PromptCacheResourceStore,
         )
         val sessionManager = SessionManagerPlugin(conversationStore, workspaceManager,
             invalidateSessionResources = invalidateSessionResources)

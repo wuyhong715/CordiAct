@@ -42,23 +42,37 @@ class DefaultContextCompactor(
         reason: CompactionReason = CompactionReason.AUTO,
         force: Boolean = false,
         modelId: String? = null,
+        additionalPromptTokens: Int = 0,
+        outputReserve: Int? = null,
+        requestIdentity: String? = null,
     ): CompactionResult? {
         val compactionStore = store ?: return null
         if (!policy.enabled) return null
 
-        val budget = policy.createBudget(windowTokens)
+        val defaultBudget = policy.createBudget(windowTokens)
+        val budget = outputReserve?.let {
+            defaultBudget.copy(maxOutputTokens = it.coerceIn(1, defaultBudget.contextWindowTokens - 1))
+        } ?: defaultBudget
         val active = compactionStore.listActive(sessionId)
         val projected = projector.project(sessionId, rawMessages, active)
         val projectedTokens = if (modelId == null) estimator.estimateMessages(projected)
             else estimator.estimateForModel(projected, modelId)
 
-        if (!force && projectedTokens < budget.compactAtTokens) return null
+        val carried = projected.takeWhile { it.role == MessageRole.SYSTEM }
+        val prefixTokens = estimator.estimateMessages(carried)
+        val total = projectedTokens.toLong() + additionalPromptTokens
+        val growth = (projectedTokens - prefixTokens).coerceAtLeast(0)
+        val growthCapacity = (budget.usableInputTokens - prefixTokens - additionalPromptTokens).coerceAtLeast(1)
+        val growthThreshold = (growthCapacity * budget.thresholdRatio).toInt().coerceAtLeast(1)
+        if (!force && total < budget.usableInputTokens && growth < growthThreshold) return null
 
         // Prefer a candidate prepared off the turn's critical path. It is only used when the range
         // it describes is still the range that needs compressing.
-        installCandidate(sessionId, windowTokens, rawMessages)?.let { return it }
+        val minimumGrowth = if (force || total >= budget.usableInputTokens) 0 else
+            (budget.usableInputTokens / 20).coerceAtLeast(256)
+        if (!requireSummary) installCandidate(sessionId, windowTokens, rawMessages, requestIdentity, minimumGrowth)?.let { return it }
 
-        return compactWith(sessionId, rawMessages, budget, reason)
+        return compactWith(sessionId, rawMessages, budget, reason, force, minimumGrowth)
     }
 
     /**
@@ -72,10 +86,18 @@ class DefaultContextCompactor(
         sessionId: String,
         windowTokens: Int,
         rawMessages: List<ConversationMessage>,
+        requestIdentity: String? = null,
+        additionalTokens: Int? = null,
     ): CompactionCandidate? {
         if (store == null || !policy.enabled) return null
 
         val budget = policy.createBudget(windowTokens)
+        val active = store.listActive(sessionId)
+        if (additionalTokens != null) {
+            val projected = projector.project(sessionId, rawMessages, active)
+            val total = estimator.estimateMessages(projected).toLong() + additionalTokens
+            if (total < budget.compactAtTokens * 0.8) return null
+        }
         val plan = CompactionPlanner.plan(
             messages = rawMessages,
             estimator = estimator,
@@ -88,7 +110,14 @@ class DefaultContextCompactor(
             return null
         }
 
+        if (active.any { it.startMessageId == plan.startMessageId && it.endMessageId == plan.endMessageId }) return null
+        val revision = active.mapTo(hashSetOf()) { it.id }
+        val existing = candidates.get(sessionId)
+        if (existing != null && existing.startMessageId == plan.startMessageId && existing.endMessageId == plan.endMessageId &&
+            existing.activeRecordIds == revision && existing.windowTokens == windowTokens &&
+            existing.requestIdentity == requestIdentity) return existing
         val result = SummaryCompactor.compact(plan, estimator, summarizer)
+        if (result.tokensAfter >= result.tokensBefore) return null
         val candidate = CompactionCandidate(
             sessionId = sessionId,
             startMessageId = result.startMessageId,
@@ -98,6 +127,9 @@ class DefaultContextCompactor(
             tokensAfter = result.tokensAfter,
             fallbackLevel = result.fallbackLevel,
             generatedAtMillis = clockMillis(),
+            activeRecordIds = revision,
+            windowTokens = windowTokens,
+            requestIdentity = requestIdentity,
         )
         candidates.put(candidate)
         return candidate
@@ -108,9 +140,18 @@ class DefaultContextCompactor(
         sessionId: String,
         windowTokens: Int,
         rawMessages: List<ConversationMessage>,
+        requestIdentity: String? = null,
+        minimumGrowth: Int = 0,
     ): CompactionResult? {
         val compactionStore = store ?: return null
         val candidate = candidates.get(sessionId) ?: return null
+        val active = compactionStore.listActive(sessionId)
+        if (candidate.activeRecordIds != active.mapTo(hashSetOf()) { it.id } || candidate.windowTokens != windowTokens ||
+            candidate.requestIdentity != requestIdentity ||
+            active.any { it.startMessageId == candidate.startMessageId && it.endMessageId == candidate.endMessageId }) {
+            candidates.remove(sessionId)
+            return null
+        }
 
         val plan = CompactionPlanner.plan(
             messages = rawMessages,
@@ -124,6 +165,7 @@ class DefaultContextCompactor(
             candidates.remove(sessionId)
             return null
         }
+        if (newlyCoveredTokens(rawMessages, active, candidate.endMessageId) < minimumGrowth) return null
 
         candidates.remove(sessionId)
         return record(
@@ -138,6 +180,7 @@ class DefaultContextCompactor(
                 summary = candidate.summary,
             ),
             compactionStore = compactionStore,
+            expected = active,
         )
     }
 
@@ -178,11 +221,18 @@ class DefaultContextCompactor(
         )
 
         val plan = planned ?: forcedPlan(rawMessages) ?: return null
-        val result = SummaryCompactor.compact(plan, estimator, summarizer)
+        val active = compactionStore.listActive(sessionId)
+        val result = SummaryCompactor.compact(plan, estimator, summarizer).let { summary ->
+            if (requireSummary || summary.tokensAfter + 20 < summary.tokensBefore) summary
+            else {
+                val marker = "较早的对话原文保留在会话记录中。"
+                summary.copy(summary = marker, tokensAfter = estimator.estimate(marker), fallbackLevel = 2)
+            }
+        }
         if (requireSummary) {
             check(result.fallbackLevel == 0 && result.tokensBefore > result.tokensAfter) { "摘要生成失败或未节省上下文，原上下文未改变" }
         }
-        return record(sessionId, result, compactionStore)
+        return record(sessionId, result, compactionStore, active)
     }
 
     /**
@@ -212,8 +262,8 @@ class DefaultContextCompactor(
             head = head,
             body = body,
             tail = tail,
-            bodyTokens = body.sumOf { estimator.estimate(it.content) + 4 },
-            tailTokens = tail.sumOf { estimator.estimate(it.content) + 4 },
+            bodyTokens = body.sumOf { estimator.estimateStoredMessage(it) },
+            tailTokens = tail.sumOf { estimator.estimateStoredMessage(it) },
             reason = CompactionReason.OVERFLOW,
         )
     }
@@ -223,6 +273,8 @@ class DefaultContextCompactor(
         rawMessages: List<ConversationMessage>,
         budget: ContextBudget,
         reason: CompactionReason,
+        force: Boolean,
+        minimumGrowth: Int,
     ): CompactionResult? {
         val compactionStore = store ?: return null
         val plan = CompactionPlanner.plan(
@@ -233,11 +285,29 @@ class DefaultContextCompactor(
             reason = reason,
         ) ?: return null
 
+        val active = compactionStore.listActive(sessionId)
+        if (!force && active.any { it.startMessageId == plan.startMessageId && it.endMessageId == plan.endMessageId }) return null
+        if (newlyCoveredTokens(rawMessages, active, plan.endMessageId) < minimumGrowth) return null
         val result = SummaryCompactor.compact(plan, estimator, summarizer)
         if (requireSummary) {
             check(result.fallbackLevel == 0 && result.tokensBefore > result.tokensAfter) { "摘要生成失败或未节省上下文，原上下文未改变" }
         }
-        return record(sessionId, result, compactionStore)
+        return record(sessionId, result, compactionStore, active)
+    }
+
+    /** Below the hard cap, wait until a replacement will cover enough additional history. */
+    private fun newlyCoveredTokens(
+        history: List<ConversationMessage>,
+        active: List<CompactionRecord>,
+        endMessageId: String,
+    ): Int {
+        if (active.isEmpty()) return Int.MAX_VALUE
+        val oldEndIds = active.mapTo(hashSetOf()) { it.endMessageId }
+        val previousEnd = history.indexOfLast { it.id in oldEndIds }
+        if (previousEnd < 0) return Int.MAX_VALUE
+        val nextEnd = history.indexOfFirst { it.id == endMessageId }
+        if (nextEnd <= previousEnd) return 0
+        return history.subList(previousEnd + 1, nextEnd + 1).sumOf { estimator.estimateStoredMessage(it) }
     }
 
     private fun newRecordId(): String = "cmp-${java.util.UUID.randomUUID().toString().take(8)}"
@@ -246,7 +316,8 @@ class DefaultContextCompactor(
         sessionId: String,
         result: CompactionResult,
         compactionStore: ContextCompactionStore,
-    ): CompactionResult {
+        expected: List<CompactionRecord>,
+    ): CompactionResult? {
         val record = CompactionRecord(
             id = result.recordId,
             sessionId = sessionId,
@@ -260,10 +331,8 @@ class DefaultContextCompactor(
             supersededBy = null,
             active = true,
         )
-        // Supersede first: the projection must never see two active summaries, even briefly.
-        compactionStore.listActive(sessionId).forEach { compactionStore.supersede(it.id, record.id) }
-        compactionStore.insert(record)
-        return result
+        if (result.tokensAfter >= result.tokensBefore) return null
+        return result.takeIf { compactionStore.replaceActive(record, expected.mapTo(hashSetOf()) { it.id }) }
     }
 
     private companion object {

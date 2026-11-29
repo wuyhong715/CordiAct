@@ -202,6 +202,8 @@ data class ToolInvocationContext(
     @Transient val delegatedToolAdmission: ((String) -> Boolean)? = null,
     /** Persisted input ID used by the delegated loop to bind parent guidance receipts. */
     @Transient val delegatedInputMessageId: String? = null,
+    /** Remaining model input allocated to new tool output in this turn. */
+    @Transient val toolOutputContextTokens: Int? = null,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =

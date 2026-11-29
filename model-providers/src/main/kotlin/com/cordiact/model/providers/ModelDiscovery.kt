@@ -6,17 +6,35 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 
-/** Exact, documented model/protocol pairs; a compatible gateway is not the official API. */
-internal fun documentedParameters(protocol: ModelProtocol, endpoint: String, models: List<String>): Map<String, ModelParameterCapabilities> {
-    if (protocol !in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES) ||
-        !URI(endpoint).host.equals("api.openai.com", ignoreCase = true)
-    ) return emptyMap()
-    val effort = ModelParameterCapabilities.openAi(
-        setOf(ReasoningEffort.MINIMAL, ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH),
-        supportsFast = false,
-    )
-    // GPT-5 mini: the documented alias and its pinned snapshot. Never infer from a name prefix.
-    return models.filter { it == "gpt-5-mini" || it == "gpt-5-mini-2025-08-07" }.associateWith { effort }
+/** Preset capabilities for documented official endpoint/model pairs. */
+internal fun documentedParameters(
+    protocol: ModelProtocol,
+    endpoint: String,
+    models: List<String>,
+): Map<String, ModelParameterCapabilities> {
+    val host = URI(endpoint.replace("{model}", "model")).host.lowercase()
+    return models.mapNotNull { model ->
+        val efforts = when {
+            host == "api.openai.com" && protocol in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES) &&
+                model in setOf("gpt-5-mini", "gpt-5-mini-2025-08-07") ->
+                mapOf(ReasoningEffort.MINIMAL to "minimal", ReasoningEffort.LOW to "low",
+                    ReasoningEffort.MEDIUM to "medium", ReasoningEffort.HIGH to "high")
+            host == "api.deepseek.com" && model in setOf("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro") &&
+                protocol in setOf(ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.ANTHROPIC_MESSAGES) ->
+                mapOf(ReasoningEffort.NONE to "off", ReasoningEffort.LOW to "low",
+                    ReasoningEffort.HIGH to "high", ReasoningEffort.MAX to "max")
+            host == "api.anthropic.com" && protocol == ModelProtocol.ANTHROPIC_MESSAGES &&
+                model in setOf("claude-sonnet-4-5", "claude-sonnet-4-5-20250929") ->
+                mapOf(ReasoningEffort.NONE to "off", ReasoningEffort.LOW to "1024",
+                    ReasoningEffort.MEDIUM to "4096", ReasoningEffort.HIGH to "6144")
+            host == "generativelanguage.googleapis.com" && protocol == ModelProtocol.GEMINI_GENERATE_CONTENT &&
+                model == "gemini-2.5-flash" ->
+                mapOf(ReasoningEffort.NONE to "0", ReasoningEffort.LOW to "1024",
+                    ReasoningEffort.MEDIUM to "4096", ReasoningEffort.HIGH to "8192")
+            else -> return@mapNotNull null
+        }
+        model to ModelParameterCapabilities(reasoningEffortValues = efforts)
+    }.toMap()
 }
 
 /** Provider-first input; URL may be a base URL or an existing generation endpoint. */
