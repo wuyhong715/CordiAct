@@ -14,6 +14,6 @@ CordiAct 已有后台 run、结束通知、回合边界注入和续跑。首个�
 
 Codex 的工作区状态探测在同一个 Git 调用里观测 HEAD 和变更，并处理受仓库配置影响的执行面。联接 worktree 通过共享 Git 管理目录标识同一仓库，并验证登记和反向链接。独立基线可把执行环境内的改动归属到一个明确起点。 [状态探测](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/git-utils/src/status.rs#L42-L97) · [worktree 身份](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/git-utils/src/worktree.rs#L14-L90) · [基线](https://github.com/openai/codex/blob/065e18b04021008e2e7d504db8dc50275f589f73/codex-rs/git-utils/src/baseline.rs#L180-L255)
 
-CordiAct 的「Git 树」已有提交和分支。此次增加受管理 `memory/` 的本地状态，显示观测 HEAD、暂存、未暂存、未跟踪、冲突和路径。状态读取前后比较 HEAD。读取失败、HEAD 改变或 Git 配置带内容过滤器时显示状态未知。列表有上限，也显示总路径数。客户端用 JGit 只读查询并跳过子模块，索引与文件保持原样。
+CordiAct 的「Git 树」已有提交和分支。此次增加受管理 `memory/` 的本地状态，显示观测 HEAD、暂存、未暂存、未跟踪、冲突和路径。状态读取前后比较 HEAD。读取失败、HEAD 改变或文件比较需要 Git clean filter 时显示状态未知。列表有上限，也显示总路径数。客户端用 JGit 只读查询并跳过子模块，索引与文件保持原样。
 
 项目级 Git 管理由显式项目绑定和独立 worktree 承载。后续先验证宿主与项目身份、记录完整基线 SHA，随后在同一 worktree 观测 Git 状态、补丁及验证回执。把此状态投影到 Android 时复用现有会话与 Job；命令和文件写入的权限由项目宿主负责。现有记忆仓库范围保持为 `memory/`。 [开发路线图](../roadmap.md)

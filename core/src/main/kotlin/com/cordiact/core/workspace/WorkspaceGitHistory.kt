@@ -9,8 +9,11 @@ import org.eclipse.jgit.revwalk.RevSort
 import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.submodule.SubmoduleWalk.IgnoreSubmoduleMode
+import org.eclipse.jgit.treewalk.AbstractTreeIterator
+import org.eclipse.jgit.treewalk.FileTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.filter.TreeFilter
+import org.eclipse.jgit.util.FS
 
 /** A read-only snapshot of local branches and HEAD, scoped to the managed workspace root. */
 data class WorkspaceGitCommit(
@@ -46,11 +49,13 @@ data class WorkspaceGitMemoryStatus(
 object WorkspaceGitHistory {
     /** Reads the managed memory subtree. A moving HEAD leaves the observation unknown. */
     fun memoryStatus(root: File, limit: Int = 60): WorkspaceGitMemoryStatus? = open(root)?.use { repo ->
-        // JGit status may run a configured clean filter when it compares working tree content.
-        if (repo.config.getSubsections("filter").isNotEmpty()) return@use null
         val before = repo.headIdentity()
-        val status = Git.wrap(repo).status().addPath(MEMORY_DIRECTORY.trimEnd('/'))
-            .setIgnoreSubmodules(IgnoreSubmoduleMode.ALL).call()
+        val status = try {
+            Git.wrap(repo).status().addPath(MEMORY_DIRECTORY.trimEnd('/'))
+                .setIgnoreSubmodules(IgnoreSubmoduleMode.ALL).setWorkingTreeIt(StatusTreeIterator(repo)).call()
+        } catch (_: CleanFilterRequired) {
+            return@use null
+        }
         if (repo.headIdentity() != before) return@use null
         val changes = sortedMapOf<String, MutableSet<WorkspaceGitChangeKind>>()
         fun add(paths: Set<String>, kind: WorkspaceGitChangeKind) {
@@ -73,6 +78,22 @@ object WorkspaceGitHistory {
     }
 
     private data class HeadIdentity(val commit: String?, val branch: String?)
+
+    private class CleanFilterRequired : RuntimeException()
+
+    private class StatusTreeIterator : FileTreeIterator {
+        constructor(repository: Repository) : super(repository)
+        private constructor(parent: StatusTreeIterator, root: File, fs: FS) : super(parent, root, fs)
+
+        override fun enterSubtree(): AbstractTreeIterator = StatusTreeIterator(this, (current() as FileEntry).file, fs)
+
+        override fun getCleanFilterCommand(): String? {
+            // JGit invokes this before comparing file contents, including inside subdirectories.
+            // An IOException here could be treated as a changed blob ID, so abort the observation.
+            if (super.getCleanFilterCommand() != null) throw CleanFilterRequired()
+            return null
+        }
+    }
 
     private fun Repository.headIdentity(): HeadIdentity {
         val head = exactRef(Constants.HEAD)

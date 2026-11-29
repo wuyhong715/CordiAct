@@ -45,6 +45,8 @@ class WorkspaceGitHistoryTest {
                     setString("filter", "fixture", "clean", "cat")
                     save()
                 }
+                assertNotNull(WorkspaceGitHistory.memoryStatus(root))
+                File(memory, ".gitattributes").writeText("note.md filter=fixture\n")
                 assertNull(WorkspaceGitHistory.memoryStatus(root))
             }
         } finally { root.deleteRecursively() }
