@@ -1131,7 +1131,7 @@ class ConfigurableModelBackend(
         }
         val stored = runCatching { promptCacheResources?.get(key) }.getOrNull()
         if (stored != null && stored.expiresAtMillis > now && stored.name.matches(geminiResourceName)) {
-            return@synchronized stored.name
+            return stored.name
         }
         val base = URI(requestUrl(request.model.modelId))
         val marker = "/models/"
