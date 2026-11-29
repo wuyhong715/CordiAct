@@ -292,9 +292,11 @@ fun interface ToolCapabilityGate {
 /** One global definition and its optional per-turn policy, installed together by the host. */
 data class GlobalToolPublication(
     val definition: ToolDefinition,
-    val visibility: ToolVisibilityGate? = null,
-    val hostEffect: com.cordiact.core.security.ToolEffectClass? = null,
-)
+    val visibility: ToolVisibilityGate?,
+    val hostEffect: com.cordiact.core.security.ToolEffectClass?,
+) {
+    constructor(definition: ToolDefinition, visibility: ToolVisibilityGate? = null) : this(definition, visibility, null)
+}
 
 interface ToolDefinitionRegistry {
     fun register(definition: ToolDefinition)
