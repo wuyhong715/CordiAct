@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.update
 internal class AndroidModelUsageStore(
     context: Context,
     private val workspaceOf: (sessionId: String) -> String? = { null },
-) : SQLiteOpenHelper(context, "model-usage.db", null, 1) {
+) : SQLiteOpenHelper(context, "model-usage.db", null, 2) {
     data class Tokens(val total: Long, val reported: Long) {
         fun display(calls: Long): String = when {
             reported == 0L -> "未知"
@@ -48,6 +48,9 @@ internal class AndroidModelUsageStore(
                         put("status", usage.status.name)
                         put("input", usage.inputTokens)
                         put("output", usage.outputTokens)
+                        put("cache_read", usage.cacheReadTokens)
+                        put("cache_write", usage.cacheWriteTokens)
+                        put("cache_miss", usage.cacheMissTokens)
                     }, SQLiteDatabase.CONFLICT_IGNORE)
                 }.isSuccess
                 changes.update { Health(it.revision + 1, it.writeFailed || !written) }
@@ -61,14 +64,17 @@ internal class AndroidModelUsageStore(
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE calls(id TEXT PRIMARY KEY NOT NULL, workspace TEXT NOT NULL, provider TEXT NOT NULL, " +
-            "model TEXT NOT NULL, started INTEGER NOT NULL, status TEXT NOT NULL, input INTEGER, output INTEGER)")
+            "model TEXT NOT NULL, started INTEGER NOT NULL, status TEXT NOT NULL, input INTEGER, output INTEGER, " +
+                "cache_read INTEGER, cache_write INTEGER, cache_miss INTEGER)")
         db.execSQL("CREATE INDEX calls_scope ON calls(workspace, started DESC, id DESC)")
     }
 
-    // Version 1 is the initial schema. A missing migration must never crash startup, so an
-    // unknown older version falls back to recreating the table and reporting the loss as a gap.
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 1) onCreate(db)
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE calls ADD COLUMN cache_read INTEGER")
+            db.execSQL("ALTER TABLE calls ADD COLUMN cache_write INTEGER")
+            db.execSQL("ALTER TABLE calls ADD COLUMN cache_miss INTEGER")
+        }
     }
 
     fun report(workspace: String, from: Long, until: Long, limit: Int): Report {

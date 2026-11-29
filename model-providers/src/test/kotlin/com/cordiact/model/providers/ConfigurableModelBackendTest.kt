@@ -7,8 +7,11 @@ import com.cordiact.core.conversation.ModelAdapterPlugin
 import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelGenerationRequest
 import com.cordiact.core.conversation.ModelId
+import com.cordiact.core.conversation.PromptCacheContext
+import com.cordiact.core.conversation.ProviderGenerationOptions
 import com.cordiact.core.conversation.ReasoningEffort
 import com.cordiact.core.conversation.ResponseSpeed
+import com.cordiact.core.conversation.StructuredOutput
 import com.google.gson.JsonParser
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
@@ -23,6 +26,65 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 class ConfigurableModelBackendTest {
+    @Test
+    fun mapsStablePromptCacheAndVendorOptionsForAllProtocols() {
+        val cache = PromptCacheContext(key = "session-cache", prefixDigest = "prefix-1")
+        val openAi = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("openai-options", "OpenAI", ModelProtocol.OPENAI_RESPONSES,
+                "http://127.0.0.1:12345/v1/responses", listOf("gpt-test")), ApiKeyProvider { "test" })
+        openAi.use {
+            val body = it.requestBody(request("openai-options", "gpt-test").copy(
+                promptCache = cache,
+                providerOptions = ProviderGenerationOptions.OpenAi(
+                    responseFormat = StructuredOutput(schemaJson = "{\"type\":\"object\"}"),
+                    parallelToolCalls = true,
+                    verbosity = "low",
+                ),
+            ))
+            assertEquals("session-cache", body["prompt_cache_key"].asString)
+            assertEquals("low", body["text"].asJsonObject["verbosity"].asString)
+            assertTrue(body["parallel_tool_calls"].asBoolean)
+            assertEquals("json_schema", body["text"].asJsonObject["format"].asJsonObject["type"].asString)
+        }
+
+        val anthropic = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("anthropic-options", "Claude", ModelProtocol.ANTHROPIC_MESSAGES,
+                "http://127.0.0.1:12345/v1/messages", listOf("claude-test")), ApiKeyProvider { "test" })
+        anthropic.use {
+            val body = it.requestBody(request("anthropic-options", "claude-test").copy(
+                parameters = GenerationParameters(maxOutputTokens = 2048),
+                providerOptions = ProviderGenerationOptions.Anthropic(thinkingBudgetTokens = 1024),
+            ))
+            assertEquals("ephemeral", body["system"].asJsonArray[0].asJsonObject["cache_control"].asJsonObject["type"].asString)
+            assertEquals(1024, body["thinking"].asJsonObject["budget_tokens"].asInt)
+        }
+
+        val deepSeek = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("deepseek-options", "DeepSeek", ModelProtocol.ANTHROPIC_MESSAGES,
+                "http://127.0.0.1:12345/v1/messages", listOf("deepseek-reasoner")), ApiKeyProvider { "test" })
+        deepSeek.use {
+            val body = it.requestBody(request("deepseek-options", "deepseek-reasoner").copy(
+                providerOptions = ProviderGenerationOptions.DeepSeek(thinking = true, outputEffort = "high"),
+            ))
+            assertEquals("enabled", body["thinking"].asJsonObject["type"].asString)
+            assertEquals("high", body["output_config"].asJsonObject["effort"].asString)
+        }
+
+        val gemini = ConfigurableModelBackend(
+            ModelProviderConfig.forLoopbackTest("gemini-options", "Gemini", ModelProtocol.GEMINI_GENERATE_CONTENT,
+                "http://127.0.0.1:12345/v1beta/models/{model}:streamGenerateContent", listOf("gemini-test")), ApiKeyProvider { "test" })
+        gemini.use {
+            val body = it.requestBody(request("gemini-options", "gemini-test").copy(
+                providerOptions = ProviderGenerationOptions.Gemini(thinkingBudgetTokens = 512, includeThoughts = true,
+                    responseMimeType = "application/json", responseSchemaJson = "{\"type\":\"object\"}"),
+            ))
+            assertEquals(512, body["generationConfig"].asJsonObject["thinkingConfig"].asJsonObject["thinkingBudget"].asInt)
+            assertTrue(body["generationConfig"].asJsonObject["thinkingConfig"].asJsonObject["includeThoughts"].asBoolean)
+            assertEquals("application/json", body["generationConfig"].asJsonObject["responseMimeType"].asString)
+            assertEquals("object", body["generationConfig"].asJsonObject["responseSchema"].asJsonObject["type"].asString)
+        }
+    }
+
     @Test
     fun modelDescriptorPublishesOnlyDeclaredCapabilitiesAndMaxLabelDoesNotChangeWire() {
         val cap = ModelParameterCapabilities.openAi(setOf(ReasoningEffort.NONE, ReasoningEffort.MINIMAL, ReasoningEffort.MAX), supportsFast = true)

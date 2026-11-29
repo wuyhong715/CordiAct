@@ -88,7 +88,7 @@ class AndroidSettingsFacade(private val app: CordiActApplication) : SettingsFaca
     override suspend fun snapshot() = withContext(Dispatchers.IO) {
         val providers = registry.providers().map { config ->
             ProviderSummary(config.providerId, config.displayName, config.protocol, config.endpoint,
-                config.discoveredModels, config.models.toSet(), credentials.has("model", config.providerId), config.parameterCapabilities, config.modelDefaults, config.contextWindows, config.attachmentCapabilities)
+                config.discoveredModels, config.models.toSet(), credentials.has("model", config.providerId), config.discoveredModels.mapNotNull { model -> config.effectiveParameterCapabilities(model)?.let { model to it } }.toMap(), config.modelDefaults, config.contextWindows, config.attachmentCapabilities)
         }
         val available = app.modelAdapter.models()
         val roles = mapOf(SettingsModelRole.SUMMARY to summary.selection(), SettingsModelRole.EXTRACTION to extraction.selection())
@@ -246,7 +246,7 @@ class AndroidSettingsFacade(private val app: CordiActApplication) : SettingsFaca
         }
         require(context == null || context > 0)
         require(output == null || output > 0 && (context == null || output <= context))
-        require(effort == null || effort in parameters[model]?.reasoningEffortValues?.keys.orEmpty())
+        require(effort == null || effort in (parameters[model] ?: old.effectiveParameterCapabilities(model))?.reasoningEffortValues?.keys.orEmpty())
         val generation = (old.modelDefaults[model] ?: com.cordiact.core.conversation.GenerationParameters.NONE)
             .copy(reasoningEffort = effort, maxOutputTokens = output)
         val defaults = if (generation == com.cordiact.core.conversation.GenerationParameters.NONE) old.modelDefaults - model

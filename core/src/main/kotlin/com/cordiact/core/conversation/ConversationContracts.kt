@@ -34,6 +34,7 @@ data class ModelDescriptor(
     val contextWindowTokens: Int? = null,
     /** What this model declares it accepts; empty means "nothing adjustable / no attachments". */
     val capabilities: ModelCapabilities = ModelCapabilities.NONE,
+    val defaultOutputTokens: Int? = null,
 )
 
 /**
@@ -45,6 +46,11 @@ data class ModelCapabilities(
     val responseSpeeds: Set<ResponseSpeed> = emptySet(),
     val attachments: com.cordiact.core.attachment.AttachmentInputCapability =
         com.cordiact.core.attachment.AttachmentInputCapability.UNSUPPORTED,
+    val supportsStructuredOutput: Boolean = false,
+    val supportsToolChoice: Boolean = false,
+    val supportsParallelToolCalls: Boolean = false,
+    val supportsThinkingControls: Boolean = false,
+    val supportsPromptCaching: Boolean = false,
 ) {
     init {
         require(ReasoningEffort.AUTO !in reasoningEfforts) { "AUTO is implicit and must not be declared" }
@@ -158,12 +164,20 @@ data class GenerationParameters(
     val topP: Double? = null,
     val reasoningEffort: ReasoningEffort? = null,
     val responseSpeed: ResponseSpeed? = null,
+    /** Provider-neutral stop sequences. Providers may reject them when unsupported. */
+    val stopSequences: List<String> = emptyList(),
+    /** Provider-neutral top-k sampling, supported by Gemini and selected gateways. */
+    val topK: Int? = null,
 ) {
     init {
         require(temperature == null || temperature in 0.0..MAX_TEMPERATURE) {
             "temperature must be within 0..$MAX_TEMPERATURE"
         }
         require(topP == null || topP in 0.0..1.0) { "topP must be within 0..1" }
+        require(topK == null || topK > 0) { "topK must be positive" }
+        require(stopSequences.size <= 16 && stopSequences.all { it.isNotEmpty() && it.length <= 256 }) {
+            "stopSequences must contain at most 16 non-empty values of 256 characters or fewer"
+        }
         require(maxOutputTokens == null || maxOutputTokens in 1..MAX_OUTPUT_TOKENS) {
             "maxOutputTokens must be within 1..$MAX_OUTPUT_TOKENS"
         }
@@ -177,6 +191,8 @@ data class GenerationParameters(
             topP = overrides.topP ?: topP,
             reasoningEffort = overrides.reasoningEffort ?: reasoningEffort,
             responseSpeed = overrides.responseSpeed ?: responseSpeed,
+            stopSequences = if (overrides.stopSequences.isEmpty()) stopSequences else overrides.stopSequences,
+            topK = overrides.topK ?: topK,
         )
 
     companion object {
@@ -185,6 +201,76 @@ data class GenerationParameters(
         val NONE = GenerationParameters()
     }
 }
+
+/** Structured output request shared by OpenAI and Gemini wire adapters. */
+data class StructuredOutput(
+    val name: String = "response",
+    val schemaJson: String,
+    val strict: Boolean = true,
+) {
+    init {
+        require(name.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) { "Invalid structured output name" }
+        require(schemaJson.isNotBlank() && schemaJson.length <= 256 * 1024) { "Structured output schema is invalid" }
+    }
+}
+
+/** Optional provider-specific knobs. Unknown knobs are rejected by the selected backend. */
+sealed interface ProviderGenerationOptions {
+    data object None : ProviderGenerationOptions
+
+    data class OpenAi(
+        val responseFormat: StructuredOutput? = null,
+        val toolChoice: String? = null,
+        val parallelToolCalls: Boolean? = null,
+        val verbosity: String? = null,
+        val promptCacheRetention: String? = null,
+    ) : ProviderGenerationOptions
+
+    data class Anthropic(
+        val thinkingBudgetTokens: Int? = null,
+        val toolChoice: String? = null,
+        val cacheStablePrefix: Boolean = true,
+    ) : ProviderGenerationOptions {
+        init { require(thinkingBudgetTokens == null || thinkingBudgetTokens > 0) }
+    }
+
+    data class DeepSeek(
+        val thinking: Boolean? = null,
+        val toolChoice: String? = null,
+        val outputEffort: String? = null,
+    ) : ProviderGenerationOptions
+
+    data class Gemini(
+        val thinkingBudgetTokens: Int? = null,
+        val includeThoughts: Boolean? = null,
+        val responseMimeType: String? = null,
+        val responseSchemaJson: String? = null,
+        val cachedContent: String? = null,
+    ) : ProviderGenerationOptions {
+        init { require(thinkingBudgetTokens == null || thinkingBudgetTokens > 0) }
+    }
+}
+
+enum class PromptCacheMode { AUTO, DISABLED, REQUIRE }
+
+enum class PromptCacheRetention {
+    DEFAULT,
+    FIVE_MINUTES,
+    ONE_HOUR,
+    TWELVE_HOURS,
+    TWENTY_FOUR_HOURS,
+}
+
+/** Stable identity supplied by context management to provider adapters. */
+data class PromptCacheContext(
+    val key: String? = null,
+    val prefixDigest: String? = null,
+    val prefixRevision: Long = 0,
+    val windowId: String? = null,
+    val mode: PromptCacheMode = PromptCacheMode.AUTO,
+    val retention: PromptCacheRetention = PromptCacheRetention.DEFAULT,
+    val cachedContentName: String? = null,
+)
 
 data class ModelGenerationRequest(
     val sessionId: String,
@@ -203,6 +289,10 @@ data class ModelGenerationRequest(
     val workspaceId: String? = null,
     /** Budget fallback for protocols requiring a maximum; does not override model defaults. */
     val outputBudgetTokens: Int? = null,
+    /** Provider-specific options validated by the selected protocol adapter. */
+    val providerOptions: ProviderGenerationOptions = ProviderGenerationOptions.None,
+    /** Stable prompt-cache identity. Null preserves legacy provider behavior. */
+    val promptCache: PromptCacheContext? = null,
 )
 
 /** Durable attribution of a host-observed tool result, never an authorization or a payload claim. */
@@ -240,6 +330,10 @@ sealed interface ModelEvent {
         val outputLimitReached: Boolean = false,
         val toolLimitReached: Boolean = false,
         val finishReason: String? = null,
+        val cacheReadTokens: Long? = null,
+        val cacheWriteTokens: Long? = null,
+        val cacheMissTokens: Long? = null,
+        val cacheResource: String? = null,
     ) : ModelEvent
     data class Failed(
         val code: String,
@@ -691,7 +785,9 @@ class ModelAdapterPlugin(kernel: PluginKernel? = null) : ManagedPlugin, ModelAda
             val completed = event as? ModelEvent.Completed
             if (observer != null) runCatching {
                 observer(ModelUsage(id, request.workspaceId, request.sessionId, request.model, startedAt, status,
-                    completed?.inputTokens?.takeIf { it >= 0 }, completed?.outputTokens?.takeIf { it >= 0 }))
+                    completed?.inputTokens?.takeIf { it >= 0 }, completed?.outputTokens?.takeIf { it >= 0 },
+                    completed?.cacheReadTokens?.takeIf { it >= 0 }, completed?.cacheWriteTokens?.takeIf { it >= 0 },
+                    completed?.cacheMissTokens?.takeIf { it >= 0 }))
             }
             event?.let { runCatching { onEvent(it) } }
             return call
