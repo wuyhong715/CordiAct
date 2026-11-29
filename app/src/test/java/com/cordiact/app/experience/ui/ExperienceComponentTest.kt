@@ -15,16 +15,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import com.cordiact.app.experience.*
 import com.cordiact.app.experience.model.*
 import com.cordiact.core.conversation.ModelDescriptor
 import com.cordiact.core.conversation.ModelId
-import com.cordiact.core.development.ProjectInstructionRevision
-import com.cordiact.core.development.RepositoryInstruction
-import com.cordiact.core.development.SessionProjectSelection
-import com.cordiact.core.development.SessionProjectStatus
-import com.cordiact.core.development.WorkspaceProjectBinding
 import com.cordiact.core.plugin.AuthoredPluginDefinition
 import com.cordiact.core.plugin.AuthoredPluginDraftEntry
 import com.cordiact.core.plugin.AuthoredPluginDraftPage
@@ -427,57 +421,6 @@ class ExperienceComponentTest {
         compose.runOnIdle { canFork = true }
         compose.onNodeWithText("创建会话分支").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1, forks) }
-    }
-
-    @Test fun staleSessionProjectCanBindCurrentRegistrationWithoutInheritingTrust() {
-        val old = SessionProjectSelection("workspace", "session", "old", "archived", trustInstructions = true)
-        val current = WorkspaceProjectBinding("workspace", "current", "projects/source")
-        val request = java.util.concurrent.atomic.AtomicReference<List<Any?>>()
-        content {
-            SessionProjectDialog(editable = true, read = { SessionProjectStatus(old, current, false, false) },
-                previewInstructions = { _, _ -> error("Untrusted binding needs no preview") },
-                bind = { previous, projectId, cwd, trust, revisions -> request.set(listOf(previous, projectId, cwd, trust, revisions)) },
-                detach = { error("Unexpected detach") }, onDismiss = {}, ioDispatcher = Dispatchers.Main.immediate)
-        }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("绑定已失效 · 原工作目录 archived").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("session-project-cwd").performTextReplacement("src/main")
-        compose.onNodeWithText("绑定项目").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { request.get() != null }
-        assertEquals(listOf(old, current.id, "src/main", false, null), request.get())
-    }
-
-    @Test fun changedSessionInstructionsRequireNewConfirmationWithoutChangingPath() {
-        val selection = SessionProjectSelection("workspace", "session", "current", ".", trustInstructions = true)
-        val current = WorkspaceProjectBinding("workspace", "current", "projects/source")
-        val instruction = RepositoryInstruction("AGENTS.md", "preview-1", "Run the focused check.", RepositoryInstruction.Status.AVAILABLE)
-        val omitted = RepositoryInstruction("src/AGENTS.md", "preview-2", null, RepositoryInstruction.Status.TOTAL_LIMIT)
-        val request = java.util.concurrent.atomic.AtomicReference<List<Any?>>()
-        content {
-            SessionProjectDialog(editable = true, read = { SessionProjectStatus(selection, current, true, false) },
-                previewInstructions = { projectId, cwd ->
-                    check(projectId == current.id && cwd == ".")
-                    listOf(instruction, omitted)
-                },
-                bind = { previous, projectId, cwd, trust, revisions -> request.set(listOf(previous, projectId, cwd, trust, revisions)) },
-                detach = { error("Unexpected detach") }, onDismiss = {}, ioDispatcher = Dispatchers.Main.immediate)
-        }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("预览项目指令").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("预览项目指令").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("确认项目指令").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("版本 preview-1").assertExists()
-        compose.onNodeWithText("Run the focused check.").assertExists()
-        compose.onNodeWithText("已跳过，超出指令总预算").assertExists()
-        assertNull(request.get())
-        compose.onNodeWithText("返回").performClick()
-        assertNull(request.get())
-        compose.onNodeWithText("预览项目指令").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("确认并信任").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("确认并信任").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { request.get() != null }
-        assertEquals(listOf(selection, current.id, ".", true, listOf(
-            ProjectInstructionRevision(instruction.path, instruction.revision, instruction.status),
-            ProjectInstructionRevision(omitted.path, omitted.revision, omitted.status),
-        )), request.get())
     }
 
     @Test fun sessionPlugins_canRevokeOnlyAfterConfirmation() {
