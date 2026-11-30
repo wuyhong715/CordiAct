@@ -99,6 +99,7 @@ class RemoteSessionBackendTest {
                 assertEquals("/api/$method", path)
                 assertEquals("client-request", frame.text("type"))
                 val args = assertNotNull(frame.record("payload")?.record("args"))
+                if (method == "session/list") assertEquals(json("_request" to json()), args)
                 calls.trySend(method to args)
                 val value = when (method) {
                     "session/list" -> json("items" to listOf(json(

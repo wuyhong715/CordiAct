@@ -50,12 +50,16 @@ function codexStream(body) {
 function harnessStream(body) {
   const fixture = body.includes('CordiAct protocol fixture') && !body.includes('tool_result')
   const content = fixture
-    ? { type: 'tool_use', id: 'fixture-question', name: 'ask_user_question', input: { questions: [question] } }
-    : { type: 'text', text: 'fixture completed' }
+    ? { type: 'tool_use', id: 'fixture-question', name: 'ask_user_question', input: {} }
+    : { type: 'text', text: '' }
+  const delta = fixture
+    ? { type: 'input_json_delta', partial_json: JSON.stringify({ questions: [question] }) }
+    : { type: 'text_delta', text: 'fixture completed' }
   return sse([
     { type: 'message_start', message: { id: 'fixture-response', model: 'deepseek-v4-pro',
       usage: { input_tokens: 1, output_tokens: 0 } } },
     { type: 'content_block_start', index: 0, content_block: content },
+    { type: 'content_block_delta', index: 0, delta },
     { type: 'content_block_stop', index: 0 },
     { type: 'message_delta', delta: { stop_reason: fixture ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 1 } },
     { type: 'message_stop' },

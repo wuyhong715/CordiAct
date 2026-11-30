@@ -68,7 +68,7 @@ internal class DshSessionBackend(
     override suspend fun list(): List<RemoteSession> {
         connect()
         val active = requireConnection()
-        return active.call("session/list", requestArgs(json())).items("items").mapNotNull { row ->
+        return active.call("session/list", json("_request" to json())).items("items").mapNotNull { row ->
             val item = row.obj() ?: return@mapNotNull null
             val id = item.text("sessionId") ?: return@mapNotNull null
             RemoteSession(id, projectionTitle(item) ?: id, item.text("cwd"), active = item.flag("running") == true)
