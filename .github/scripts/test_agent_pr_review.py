@@ -24,6 +24,7 @@ FINDING = {
     "title": "The renamed job breaks the status check",
     "detail": "The required check still points at the old job.",
 }
+MODEL_BASE = "https://review.example.test:8443/v1"
 
 
 def pr(head=HEAD, head_repo=REPO, draft=False):
@@ -52,6 +53,7 @@ class ReviewTests(unittest.TestCase):
             "GITHUB_OUTPUT": str(self.output),
             "RUNNER_TEMP": str(self.root),
             "CORDIACT_REVIEW_API_KEY": "",
+            "CORDIACT_REVIEW_BASE_URL": MODEL_BASE,
             "CORDIACT_REVIEW_MODEL": "",
         }))
 
@@ -96,9 +98,9 @@ class ReviewTests(unittest.TestCase):
             "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps({"findings": [FINDING]})}]}],
         }
         with patch.object(review, "api_json", return_value=output) as api:
-            self.assertEqual(review.model_findings(files, "fixture-key", "fixture-model"), [FINDING])
+            self.assertEqual(review.model_findings(files, review.responses_endpoint(MODEL_BASE), "fixture-key", "fixture-model"), [FINDING])
         url, token, service, payload = api.call_args.args
-        self.assertEqual((url, token, service), (review.MODEL_API, "fixture-key", "OpenAI"))
+        self.assertEqual((url, token, service), (MODEL_BASE + "/responses", "fixture-key", "Review model"))
         self.assertEqual(json.loads(payload["input"]), {"files": files})
         self.assertIn("untrusted data", payload["instructions"])
         self.assertFalse(payload["store"])
@@ -112,7 +114,27 @@ class ReviewTests(unittest.TestCase):
         for response in responses:
             with self.subTest(response=response), patch.object(review, "api_json", return_value=response):
                 with self.assertRaises(review.ReviewError):
-                    review.model_findings([], "fixture-key", "fixture-model")
+                    review.model_findings([], review.responses_endpoint(MODEL_BASE), "fixture-key", "fixture-model")
+
+    def test_endpoint_requires_https_without_embedded_credentials_or_url_suffixes(self):
+        self.assertEqual(review.responses_endpoint(MODEL_BASE + "/"), MODEL_BASE + "/responses")
+        for invalid in (
+            "", "http://review.example.test/v1", "https://user:pass@review.example.test/v1",
+            MODEL_BASE + "?key=fixture", MODEL_BASE + "#part", MODEL_BASE + "/responses",
+            "https://review.example.test:99999/v1", "https://review.example.test:0/v1",
+            "https://review.example.test\\other/v1", "\n" + MODEL_BASE,
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(review.ReviewError):
+                review.responses_endpoint(invalid)
+
+    def test_missing_endpoint_does_not_send_the_key_to_a_default_host(self):
+        with (
+            patch.dict(os.environ, {"CORDIACT_REVIEW_API_KEY": "fixture", "CORDIACT_REVIEW_BASE_URL": ""}),
+            patch.object(review, "api_json") as api,
+        ):
+            with self.assertRaises(review.ReviewError):
+                review.analyze()
+            api.assert_not_called()
 
     def test_rejects_unanchored_duplicate_and_credential_bearing_findings(self):
         findings = [

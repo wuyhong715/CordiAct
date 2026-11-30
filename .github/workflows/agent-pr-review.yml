@@ -59,6 +59,7 @@ jobs:
         id: review
         env:
           CORDIACT_REVIEW_API_KEY: ${{ secrets.CORDIACT_REVIEW_API_KEY }}
+          CORDIACT_REVIEW_BASE_URL: ${{ vars.CORDIACT_REVIEW_BASE_URL }}
           CORDIACT_REVIEW_MODEL: ${{ vars.CORDIACT_REVIEW_MODEL }}
         run: python3 -B .github/scripts/agent_pr_review.py analyze
 

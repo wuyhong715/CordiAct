@@ -6,12 +6,12 @@ import re
 import sys
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 GITHUB_API = "https://api.github.com"
-MODEL_API = "https://api.openai.com/v1/responses"
 DEFAULT_MODEL = "gpt-5-mini"
 BOT = "github-actions[bot]"
 MARKER = "<!-- cordiact-agent-pr-review:v1 -->"
@@ -92,7 +92,7 @@ def api_json(url, token, service, payload=None, limit=4_000_000):
         body = compact_json(payload).encode()
     request = Request(url, data=body, headers=headers)
     try:
-        with build_opener(NoRedirects).open(request, timeout=120 if service == "OpenAI" else 30) as response:
+        with build_opener(NoRedirects).open(request, timeout=30 if service == "GitHub" else 120) as response:
             raw = response.read(limit + 1)
     except (URLError, OSError) as error:
         status = getattr(error, "code", None)
@@ -249,9 +249,25 @@ def review_input(snapshot):
     return selected, anchors
 
 
-def model_findings(files, key, model):
+def responses_endpoint(base):
+    try:
+        parts = urlsplit(base)
+        port = parts.port
+    except ValueError:
+        raise ReviewError("CORDIACT_REVIEW_BASE_URL must be an HTTPS URL ending in /v1.") from None
+    if (
+        parts.scheme != "https" or not parts.hostname or port == 0
+        or parts.username is not None or parts.password is not None
+        or parts.path.rstrip("/") != "/v1" or "?" in base or "#" in base or "\\" in base
+        or any(not 33 <= ord(character) <= 126 for character in base)
+    ):
+        raise ReviewError("CORDIACT_REVIEW_BASE_URL must be an HTTPS URL ending in /v1.")
+    return f"https://{parts.netloc}/v1/responses"
+
+
+def model_findings(files, endpoint, key, model):
     response = api_json(
-        MODEL_API, key, "OpenAI",
+        endpoint, key, "Review model",
         {
             "model": model,
             "instructions": INSTRUCTIONS,
@@ -337,10 +353,11 @@ def analyze():
     if not key:
         summary("Agent review skipped because CORDIACT_REVIEW_API_KEY is not configured.")
         return
+    endpoint = responses_endpoint(os.environ.get("CORDIACT_REVIEW_BASE_URL", ""))
     model = os.environ.get("CORDIACT_REVIEW_MODEL") or DEFAULT_MODEL
     prepared = json.loads(prepared_path().read_bytes())
     files = prepared["files"]
-    findings = model_findings(files, key, model)
+    findings = model_findings(files, endpoint, key, model)
     anchors = {file["path"]: changed_lines(file["patch"]) for file in files}
     accepted = validated_findings(findings, anchors)
     mode = " (dry run)" if prepared["dry_run"] else ""
