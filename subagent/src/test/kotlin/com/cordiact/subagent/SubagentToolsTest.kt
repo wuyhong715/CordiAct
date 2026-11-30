@@ -7,6 +7,9 @@ import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelToolSpec
 import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.SessionManagerPlugin
+import com.cordiact.core.plugin.PluginInstanceState
+import com.cordiact.core.plugin.PluginKernel
+import com.cordiact.core.plugin.PluginToolContributions
 import com.cordiact.core.subagent.ChildToolPlanner
 import com.cordiact.core.subagent.ChildTurnRunner
 import com.cordiact.core.subagent.SUBAGENT_DELEGATE_CAPABILITY
@@ -14,13 +17,19 @@ import com.cordiact.core.subagent.SUBAGENT_LIST_TOOL_ID
 import com.cordiact.core.subagent.SUBAGENT_PLUGIN_ID
 import com.cordiact.core.subagent.SUBAGENT_TOOL_ID
 import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
+import com.cordiact.core.tool.ToolActivationContext
+import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.workspace.Workspace
 import com.cordiact.core.workspace.WorkspaceSessionResolver
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 private const val WS = "ws-1"
@@ -46,7 +55,9 @@ private class Store : ConversationSessionStore {
 
 class SubagentToolsTest {
 
-    private fun registryWithRuntime(): Pair<InMemoryToolDefinitionRegistry, SessionManagerPlugin> {
+    private data class Fixture(val registry: InMemoryToolDefinitionRegistry, val sessions: SessionManagerPlugin, val plugin: SubagentPlugin)
+
+    private fun registryWithRuntime(enable: Boolean = true): Fixture {
         val store = Store()
         val sessions = SessionManagerPlugin(
             store,
@@ -56,10 +67,11 @@ class SubagentToolsTest {
             sessions = sessions,
             runner = ChildTurnRunner { com.cordiact.core.subagent.ChildTurnOutcome("ok", com.cordiact.core.toolloop.ToolLoopStop.COMPLETED) },
             toolPlanner = ChildToolPlanner { _, _ -> emptyList() },
-        ).apply { onEnable() }
+        )
         val registry = InMemoryToolDefinitionRegistry()
-        registerSubagentTools(registry, runtime)
-        return registry to sessions
+        val plugin = SubagentPlugin(PluginKernel(), PluginToolContributions(registry), runtime)
+        if (enable) plugin.onEnable()
+        return Fixture(registry, sessions, plugin)
     }
 
     @Test
@@ -68,6 +80,51 @@ class SubagentToolsTest {
         assertNotNull(registry.get(SUBAGENT_TOOL_ID))
         assertNotNull(registry.get(SUBAGENT_LIST_TOOL_ID))
         assertEquals(SUBAGENT_PLUGIN_ID, registry.get(SUBAGENT_TOOL_ID)!!.descriptor.ownerPluginId)
+    }
+
+    @Test
+    fun `activation publishes the exact tool generation and withdrawal retires it`() {
+        val (registry, sessions, plugin) = registryWithRuntime(enable = false)
+        val parent = sessions.createSession(WS, "root")
+        val activation = ToolActivationContext(WS, sessionId = parent.id)
+        val context = ToolInvocationContext(WS, sessionId = parent.id, modelProviderId = "p", modelId = "m")
+        val arguments = ToolArguments(mapOf("label" to ToolValue.StringValue("child"), "prompt" to ToolValue.StringValue("task")))
+        plugin.onRegister()
+        assertTrue(registry.all().isEmpty())
+        plugin.onEnable()
+        assertEquals(PluginInstanceState.ACTIVE, plugin.runtimeStatus()?.state)
+        val first = assertNotNull(registry.get(SUBAGENT_TOOL_ID))
+        assertTrue(registry.isVisible(first, activation))
+
+        plugin.onDisable()
+        assertTrue(registry.all().isEmpty())
+        plugin.onEnable()
+        val current = assertNotNull(registry.get(SUBAGENT_TOOL_ID))
+        assertNotSame(first.registration, current.registration)
+        assertFalse(registry.isVisible(first, activation))
+        assertFailsWith<IllegalStateException> { first.executor.invoke(context, arguments) }
+        assertTrue(sessions.listChildSessions(parent.id).isEmpty())
+        assertEquals(ToolValue.BooleanValue(true), current.executor.invoke(context, arguments).values["ok"])
+
+        assertTrue(registry.unregister(SUBAGENT_TOOL_ID))
+        registry.register(current)
+        val replacement = assertNotNull(registry.get(SUBAGENT_TOOL_ID))
+        plugin.onUninstall()
+        assertSame(replacement.registration, registry.all().single().registration)
+        assertEquals(1, sessions.listChildSessions(parent.id).size)
+    }
+
+    @Test
+    fun `failed publication withdraws the partial activation without touching another registration`() {
+        val (registry, _, plugin) = registryWithRuntime()
+        val occupied = assertNotNull(registry.get(SUBAGENT_LIST_TOOL_ID))
+        plugin.onDisable()
+        registry.register(occupied)
+        val replacement = assertNotNull(registry.get(SUBAGENT_LIST_TOOL_ID))
+
+        assertFailsWith<IllegalStateException> { plugin.onEnable() }
+
+        assertSame(replacement.registration, registry.all().single().registration)
     }
 
     @Test
@@ -173,5 +230,8 @@ class SubagentToolsTest {
         assertEquals(1, children.size)
         val entry = children.single() as ToolValue.ObjectValue
         assertEquals("task", (entry.values["label"] as ToolValue.StringValue).value)
+        val foreign = registry.get(SUBAGENT_LIST_TOOL_ID)!!.executor.invoke(context.copy(workspaceId = "foreign"), ToolArguments())
+        assertEquals(ToolValue.StringValue("no_session"), foreign.values["error"])
+        assertFalse("children" in foreign.values)
     }
 }

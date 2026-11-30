@@ -54,12 +54,3 @@ data class ExecutionResult(
         }
     }
 }
-
-/**
- * Identification of backend kinds.
- */
-enum class BackendKind {
-    SSH,
-    TERMUX,
-    LOCAL_SHELL,
-}

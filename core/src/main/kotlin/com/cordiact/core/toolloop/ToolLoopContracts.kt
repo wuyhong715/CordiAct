@@ -96,6 +96,9 @@ data class ToolLoopRound(
 
 class ModelRoundFailure(val failure: com.cordiact.core.conversation.ModelEvent.Failed) : Exception(failure.message)
 
+/** The host refused or failed to prepare a round before handing it to the model adapter. */
+class ModelRoundNotDispatched(message: String, cause: Exception? = null) : IllegalStateException(message, cause)
+
 sealed interface ToolLoopOutcome {
     /** Final answer reached after [rounds] round trips. */
     data class Completed(val text: String, val rounds: Int, val evidence: List<ToolEvidence> = emptyList()) : ToolLoopOutcome
@@ -129,6 +132,7 @@ interface ToolLoopService {
      * produced. The loop owns the message list from then on, because appending assistant tool
      * requests and their results in the right shape is the part that must be identical for
      * every provider.
+     * A host may throw [ModelRoundNotDispatched] only before attempting adapter dispatch.
      */
     fun run(
         context: ToolInvocationContext,
@@ -159,20 +163,21 @@ class ToolLoopPlugin(
     private val limits: ToolLoopLimits = ToolLoopLimits(),
     private val gate: com.cordiact.core.context.ToolOutputGate? = null,
     /**
-     * Reports from children and background jobs, delivered at round boundaries.
+     * Agent messages and background reports, delivered at round boundaries.
      *
      * Null in tests and in compositions without background work. The loop is the only place a
      * turn can be extended mid-flight: the model request itself is never interrupted.
      */
     private val inbox: com.cordiact.core.inbox.AgentInbox? = null,
+    private val parentMessages: com.cordiact.core.inbox.ParentAgentInbox? = null,
     private val maxReportsPerRound: Int = 8,
     /**
      * Called once reports have actually been handed to a model request.
      *
-     * The durable notice queue must be told, or the same report would be delivered again at the
-     * head of the next turn. Deliberately not called when the request never left.
+     * A corresponding start-of-turn notice can be retired here once the provider returns.
      */
     private val onReportsDelivered: ((List<com.cordiact.core.inbox.InboxItem>) -> Unit)? = null,
+    private val limitsForWorkspace: ((String, ToolLoopLimits) -> ToolLoopLimits)? = null,
 ) : ManagedPlugin, ToolLoopService {
 
     override val spec: PluginSpec = toolLoopPluginSpec()
@@ -197,6 +202,7 @@ class ToolLoopPlugin(
     ): ToolLoopOutcome {
         check(enabled) { "Tool loop plugin is not enabled" }
 
+        val turnLimits = limitsForWorkspace?.invoke(context.workspaceId, limits) ?: limits
         val messages = initialMessages.toMutableList()
         var rounds = 0
         var calls = 0
@@ -204,36 +210,66 @@ class ToolLoopPlugin(
         val evidence = mutableListOf<ToolEvidence>()
         val lifecycleIds = hashSetOf<String>()
 
-        // Admit fewer calls in small windows so each admitted result can carry useful content.
-        // The remainder covers framing and spill notices. Cap the preview before its first send.
+        // Keep the workspace's call and result limits within the turn's context allowance.
         val resultBudget = context.toolOutputContextTokens
         val effectiveCallLimit = when {
-            resultBudget == null -> limits.maxToolCalls
+            resultBudget == null -> turnLimits.maxToolCalls
             resultBudget < 256 -> 0
-            else -> (resultBudget / 2048).coerceIn(1, limits.maxToolCalls)
+            else -> (resultBudget / 2048).coerceIn(1, turnLimits.maxToolCalls)
         }
         val admittedResultChars = resultBudget?.let {
-            (it / effectiveCallLimit.coerceAtLeast(1) - 128).coerceIn(1, limits.maxResultChars)
-        } ?: limits.maxResultChars
-        while (rounds < limits.maxRounds) {
-            rounds++
+            (it / effectiveCallLimit.coerceAtLeast(1) - 128).coerceIn(1, turnLimits.maxResultChars)
+        } ?: turnLimits.maxResultChars
 
-            // Deliver queued reports before the request, so the model sees them in this round
-            // rather than only at the head of the next turn. Consumed by drain; put back if the
-            // request never leaves, or a child's outcome would be silently lost.
-            val delivered = context.sessionId
-                ?.let { inbox?.drain(it, maxReportsPerRound) }
-                .orEmpty()
-            if (delivered.isNotEmpty()) {
-                com.cordiact.core.inbox.ChildReportRenderer.render(delivered)?.let {
-                    messages += ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
+        fun runRound(request: (List<ModelMessage>) -> ToolLoopRound, includeTools: Boolean): ToolLoopRound {
+            val childId = context.sessionId
+            val inputId = context.delegatedInputMessageId
+            var delivered = emptyList<com.cordiact.core.inbox.InboxItem>()
+            var guidance: com.cordiact.core.inbox.ParentMessageClaim? = null
+            fun render(items: List<com.cordiact.core.inbox.InboxItem>): ModelMessage? =
+                com.cordiact.core.inbox.ChildReportRenderer.render(items)?.let {
+                    ModelMessage(role = com.cordiact.core.conversation.MessageRole.USER, content = it)
                 }
+            val prepared = try {
+                delivered = childId?.let { inbox?.drain(it, maxReportsPerRound) }.orEmpty()
+                render(delivered)?.let(messages::add)
+                if (childId != null && inputId != null) {
+                    val fitsModelInput = context.fitsModelInput
+                    guidance = parentMessages?.claim(childId, inputId, maxReportsPerRound) { items ->
+                        fitsModelInput == null || fitsModelInput(messages + requireNotNull(render(items)), includeTools)
+                    }
+                    guidance?.let { render(it.items)?.let(messages::add) }
+                }
+                messages.toList()
+            } catch (failure: Exception) {
+                if (delivered.isNotEmpty()) inbox?.requeue(delivered)
+                guidance?.let { parentMessages?.release(it) }
+                throw failure
             }
+            val response = try {
+                request(prepared)
+            } catch (failure: Exception) {
+                if (delivered.isNotEmpty()) inbox?.requeue(delivered)
+                guidance?.let {
+                    if (failure is ModelRoundNotDispatched) parentMessages?.release(it)
+                    else parentMessages?.settle(it, delivered = false)
+                }
+                throw failure
+            }
+            guidance?.let { parentMessages?.settle(it, delivered = true) }
+            if (delivered.isNotEmpty()) {
+                runCatching { onReportsDelivered?.invoke(delivered) }
+            }
+            return response
+        }
+
+        while (rounds < turnLimits.maxRounds) {
+            rounds++
 
             // Fold results the model has already moved past, so a long turn does not pay for
             // text it stopped reading several calls ago.
-            if (limits.foldToolResultsAfter > 0) {
-                val folded = com.cordiact.core.context.ToolResultFolder.fold(messages, limits.foldToolResultsAfter)
+            if (turnLimits.foldToolResultsAfter > 0) {
+                val folded = com.cordiact.core.context.ToolResultFolder.fold(messages, turnLimits.foldToolResultsAfter)
                 if (folded !== messages) {
                     messages.clear()
                     messages.addAll(folded)
@@ -241,18 +277,11 @@ class ToolLoopPlugin(
             }
 
             val round = try {
-                send(messages)
+                runRound(send, includeTools = true)
             } catch (e: Exception) {
                 // A transport or provider failure ends the turn; retrying inside the loop would
                 // duplicate whatever the model already streamed.
-                if (delivered.isNotEmpty()) inbox?.requeue(delivered)
                 return ToolLoopOutcome.Stopped(ToolLoopStop.FAILED, rounds, lastText, evidence.toList(), (e as? ModelRoundFailure)?.failure)
-            }
-
-            // The request left, so the reports are genuinely delivered. Only now may the durable
-            // queue drop them; acknowledging earlier would lose a report the model never saw.
-            if (delivered.isNotEmpty()) {
-                runCatching { onReportsDelivered?.invoke(delivered) }
             }
             lastText = round.text.ifBlank { lastText }
 
@@ -325,7 +354,7 @@ class ToolLoopPlugin(
                 )
                 result.metadataJson?.let { evidence += ToolEvidence(call.name, it) }
                 val targetSessionId = context.sessionId ?: "ephemeral"
-                val resultLimit = if (suppressSummary) limits.maxResultChars else admittedResultChars
+                val resultLimit = if (suppressSummary) turnLimits.maxResultChars else admittedResultChars
                 val gatedResult = gate?.takeUnless { suppressSummary }?.gate(targetSessionId, result, resultLimit)
                     ?: if (result.content.length > resultLimit) {
                         result.copy(
@@ -338,13 +367,13 @@ class ToolLoopPlugin(
 
             val limit = when {
                 calls >= effectiveCallLimit -> ToolLoopStop.CALL_LIMIT
-                rounds >= limits.maxRounds -> ToolLoopStop.ROUND_LIMIT
+                rounds >= turnLimits.maxRounds -> ToolLoopStop.ROUND_LIMIT
                 else -> continue
             }
             if (finalizeWithoutTools != null) {
                 rounds++
                 val finalRound = try {
-                    finalizeWithoutTools(messages.toList())
+                    runRound(finalizeWithoutTools, includeTools = false)
                 } catch (cancelled: java.util.concurrent.CancellationException) {
                     throw cancelled
                 } catch (interrupted: InterruptedException) {

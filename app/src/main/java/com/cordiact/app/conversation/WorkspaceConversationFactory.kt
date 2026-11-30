@@ -5,7 +5,9 @@ import com.cordiact.app.experience.composer.ComposerDraft
 import com.cordiact.app.experience.composer.ComposerDraftStore
 import com.cordiact.app.experience.settings.AgentPresetStore
 import com.cordiact.app.model.ConversationModelSelectionStore
-import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
+import com.cordiact.core.conversation.AGENT_PRESET_ONLY_SYSTEM_METADATA
+import com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_PREFIX
+import com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA
 import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelDescriptor
@@ -32,11 +34,13 @@ internal class WorkspaceConversationFactory(private val app: CordiActApplication
             ?: ReasoningEffort.AUTO
         val draft = ComposerDraft(model = model?.id, effort = effort)
         val rules = runCatching { WorkspaceInstructions(files).read(workspaceId).text }.getOrDefault("").trim()
-        val prompt = listOfNotNull(preset.systemPrompt.trim().takeIf(String::isNotEmpty),
-            rules.takeIf(String::isNotEmpty)?.let { "工作区项目指令（AGENTS.md）：\n$it" }).joinToString("\n\n")
         val session = if (allocatedId == null) app.sessions.createSession(workspaceId, title)
         else app.conversationCatalog.conversationStore.create(allocatedId, workspaceId, title, System.currentTimeMillis())
-        if (prompt.isNotEmpty()) app.sessions.appendMessage(session.id, MessageRole.SYSTEM, prompt, AGENT_PRESET_SYSTEM_METADATA)
+        preset.systemPrompt.trim().takeIf(String::isNotEmpty)?.let {
+            app.sessions.appendMessage(session.id, MessageRole.SYSTEM, it, AGENT_PRESET_ONLY_SYSTEM_METADATA)
+        }
+        if (rules.isNotEmpty()) app.sessions.appendMessage(session.id, MessageRole.SYSTEM,
+            WORKSPACE_INSTRUCTIONS_PREFIX + rules, WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA)
         model?.id?.let { ConversationModelSelectionStore(app).setForSession(session.id, it) }
         ComposerDraftStore(app).save(session.id, draft)
         return Created(session, draft)

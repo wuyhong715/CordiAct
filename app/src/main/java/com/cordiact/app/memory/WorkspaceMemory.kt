@@ -2,6 +2,7 @@ package com.cordiact.app.memory
 
 import android.content.Context
 import com.cordiact.core.conversation.ConversationSession
+import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.conversation.ModelEvent
 import com.cordiact.core.conversation.ModelGenerationRequest
@@ -372,7 +373,9 @@ internal class WorkspaceMemory(
         fingerprint("${model.providerId}:${model.modelId}:${input.revision}")
 
     private fun extractionInput(id: String, flags: MemorySession): Input {
-        val rawTurns = sessions().messages(id).asSequence().filter { it.role == MessageRole.USER }.toList().takeLast(28)
+        val rawTurns = sessions().messages(id).asSequence()
+            .filter { it.role == MessageRole.USER && it.metadataJson != FORK_INHERITED_USER_METADATA }
+            .toList().takeLast(28)
         val turns = rawTurns.map { msg ->
             val original = msg.metadataJson?.let { runCatching { JSONObject(it).optString("original_input") }.getOrNull() }
             SessionTurn(MessageRole.USER, memoryText(original?.takeIf(String::isNotBlank) ?: msg.content, 1600), id)

@@ -23,7 +23,7 @@ class DefaultAgentInbox(
         heading: String,
         body: String?,
         createdAtMillis: Long,
-    ): InboxItem {
+    ): InboxItem = synchronized(lock) {
         val item = InboxItem(
             seq = seqGenerator(),
             kind = kind,
@@ -33,10 +33,8 @@ class DefaultAgentInbox(
             body = body,
             createdAtMillis = createdAtMillis,
         )
-        synchronized(lock) {
-            queues.getOrPut(sessionId) { mutableListOf() } += item
-        }
-        return item
+        queues.getOrPut(sessionId) { mutableListOf() } += item
+        item
     }
 
     override fun peek(sessionId: String): List<InboxItem> = synchronized(lock) {

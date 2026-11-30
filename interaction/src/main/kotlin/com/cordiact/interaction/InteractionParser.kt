@@ -59,6 +59,7 @@ class InteractionParser(
                 command = command,
                 mentions = references,
                 pronounBindings = bindings,
+                literalCommandInput = text.substring(bodyStart),
                 requiredCapabilities = command?.requiredCapabilities.orEmpty() + references.flatMap { ref ->
                     ref.entities.flatMap(MentionDescriptor::requiredCapabilities)
                 },

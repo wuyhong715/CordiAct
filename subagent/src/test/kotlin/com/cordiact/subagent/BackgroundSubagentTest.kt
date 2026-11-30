@@ -4,18 +4,44 @@ import com.cordiact.core.conversation.ConversationMessage
 import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.ConversationSessionStore
 import com.cordiact.core.conversation.MessageRole
+import com.cordiact.core.conversation.ModelMessage
+import com.cordiact.core.conversation.ModelToolCall
 import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.SessionManagerPlugin
+import com.cordiact.core.inbox.DeliveredParentMessage
+import com.cordiact.core.inbox.InboxItem
+import com.cordiact.core.inbox.InboxItemKind
+import com.cordiact.core.inbox.ParentAgentInbox
+import com.cordiact.core.inbox.ParentMessageClaim
+import com.cordiact.core.inbox.ParentMessageStatus
+import com.cordiact.core.plugin.PluginInstanceState
+import com.cordiact.core.plugin.PluginKernel
+import com.cordiact.core.plugin.PluginToolContributions
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.AgentRunStore
 import com.cordiact.core.subagent.BackgroundLimits
+import com.cordiact.core.subagent.CLOSE_CHILD_TOOL_ID
+import com.cordiact.core.subagent.CHILD_MESSAGE_STATUS_TOOL_ID
 import com.cordiact.core.subagent.ChildRun
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.subagent.ChildSpec
 import com.cordiact.core.subagent.ChildToolPlanner
 import com.cordiact.core.subagent.ChildTurnOutcome
+import com.cordiact.core.subagent.ChildTurnRequest
 import com.cordiact.core.subagent.ChildTurnRunner
+import com.cordiact.core.subagent.QUEUE_CHILD_MESSAGE_TOOL_ID
+import com.cordiact.core.subagent.SEND_CHILD_TOOL_ID
+import com.cordiact.core.subagent.SPAWN_CHILD_TOOL_ID
+import com.cordiact.core.subagent.WAIT_CHILDREN_TOOL_ID
+import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
+import com.cordiact.core.tool.ToolActivationContext
+import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolInvocationContext
+import com.cordiact.core.tool.ToolValue
+import com.cordiact.core.toolloop.ToolDispatcher
+import com.cordiact.core.toolloop.ToolLoopLimits
+import com.cordiact.core.toolloop.ToolLoopPlugin
+import com.cordiact.core.toolloop.ToolLoopRound
 import com.cordiact.core.toolloop.ToolLoopStop
 import com.cordiact.core.workspace.Workspace
 import com.cordiact.core.workspace.WorkspaceSessionResolver
@@ -29,13 +55,17 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 private const val WS = "ws-1"
 
 private class BackgroundStore : ConversationSessionStore {
     private val sessions = Collections.synchronizedMap(linkedMapOf<String, ConversationSession>())
+    private val messages = Collections.synchronizedList(mutableListOf<ConversationMessage>())
     private val counter = AtomicInteger()
 
     override fun create(
@@ -54,17 +84,23 @@ private class BackgroundStore : ConversationSessionStore {
     }
     override fun append(sessionId: String, role: MessageRole, content: String, nowMillis: Long, metadataJson: String?) =
         ConversationMessage("m-${counter.incrementAndGet()}", sessionId, role, content, nowMillis, metadataJson)
-    override fun messages(sessionId: String) = emptyList<ConversationMessage>()
+            .also { messages.add(it) }
+    override fun messages(sessionId: String) = synchronized(messages) { messages.filter { it.sessionId == sessionId } }
 }
 
-private class MemoryRunStore : AgentRunStore {
+private class MemoryRunStore : AgentRunStore, ParentAgentInbox {
     val rows = Collections.synchronizedMap(linkedMapOf<String, AgentRunRecord>())
+    private val pending = mutableListOf<InboxItem>()
+    private val inFlight = mutableMapOf<String, DeliveredParentMessage>()
+    private val delivered = mutableListOf<DeliveredParentMessage>()
+    private var seq = 0L
 
     override fun put(run: AgentRunRecord) { rows[run.sessionId] = run }
 
-    override fun updateState(sessionId: String, state: ChildRunState, diagnostic: String?) {
+    @Synchronized override fun updateState(sessionId: String, state: ChildRunState, diagnostic: String?) {
         val existing = rows[sessionId] ?: return
         rows[sessionId] = existing.copy(state = state, diagnostic = diagnostic)
+        if (state == ChildRunState.CLOSED) pending.removeAll { it.sessionId == sessionId }
     }
 
     override fun runOf(sessionId: String) = rows[sessionId]
@@ -77,6 +113,54 @@ private class MemoryRunStore : AgentRunStore {
         abandoned.forEach { rows[it.sessionId] = it.copy(state = ChildRunState.ABORTED) }
         abandoned
     }
+
+    @Synchronized override fun enqueue(
+        workspaceId: String, senderSessionId: String, childSessionId: String, message: String,
+        createdAtMillis: Long, maxPending: Int,
+    ): Long {
+        check(pending.count { it.sessionId == childSessionId } < maxPending) { "The child's message queue is full" }
+        return (++seq).also {
+            pending += InboxItem(it, InboxItemKind.PARENT_MESSAGE, childSessionId, senderSessionId, "Parent message", message, createdAtMillis)
+        }
+    }
+
+    @Synchronized override fun claim(childSessionId: String, turnMessageId: String, limit: Int,
+        admits: (List<InboxItem>) -> Boolean): ParentMessageClaim? {
+        val candidates = pending.filter { it.sessionId == childSessionId }.take(limit)
+        val items = candidates.take(candidates.indices.takeWhile { admits(candidates.subList(0, it + 1)) }.size)
+        if (items.isEmpty()) return null
+        pending.removeAll(items.toSet())
+        items.forEach { inFlight[it.seq.toString()] = DeliveredParentMessage(turnMessageId, it) }
+        return ParentMessageClaim(items.first().seq.toString(), items)
+    }
+
+    @Synchronized override fun messageStatus(workspaceId: String, senderSessionId: String, childSessionId: String,
+        messageId: Long): ParentMessageStatus? {
+        fun InboxItem.matches() = sessionId == childSessionId && sourceId == senderSessionId && seq == messageId
+        return when {
+            pending.any { it.matches() } -> ParentMessageStatus.QUEUED
+            inFlight.values.any { it.item.matches() } -> ParentMessageStatus.DELIVERING
+            delivered.any { it.item.matches() } -> ParentMessageStatus.DELIVERED
+            else -> null
+        }
+    }
+
+    @Synchronized override fun settle(claim: ParentMessageClaim, delivered: Boolean) {
+        val receipts = claim.items.mapNotNull { inFlight.remove(it.seq.toString()) }
+        if (delivered) this.delivered += receipts
+    }
+
+    @Synchronized override fun release(claim: ParentMessageClaim) {
+        pending += claim.items.mapNotNull { inFlight.remove(it.seq.toString())?.item }
+        pending.sortBy { it.seq }
+    }
+
+    @Synchronized override fun delivered(childSessionId: String): List<DeliveredParentMessage> =
+        delivered.filter { it.item.sessionId == childSessionId }
+
+    @Synchronized override fun recoverInterruptedClaims() { inFlight.clear() }
+
+    @Synchronized fun pendingMessages(childSessionId: String): Int = pending.count { it.sessionId == childSessionId }
 }
 
 private class BackgroundHarness(
@@ -103,11 +187,14 @@ private class BackgroundHarness(
     val gate = CountDownLatch(1)
     @Volatile var gateEnabled = false
     @Volatile var outcome: (String) -> Pair<String, ToolLoopStop> = { p -> "answer $p" to ToolLoopStop.COMPLETED }
+    var runTurn: ((ChildTurnRequest) -> ChildTurnOutcome)? = null
 
     val runtime = SubagentRuntime(
         sessions = sessions,
         runner = ChildTurnRunner { request ->
             prompts += request.prompt
+            val input = sessions.appendMessage(request.sessionId, MessageRole.USER, request.prompt)
+            runTurn?.let { return@ChildTurnRunner it(request.copy(context = request.context.copy(delegatedInputMessageId = input.id))) }
             if (gateEnabled) gate.await(10, TimeUnit.SECONDS)
             val (text, stop) = outcome(request.prompt)
             ChildTurnOutcome(text, stop, 1, 2)
@@ -118,6 +205,7 @@ private class BackgroundHarness(
     val background = BackgroundSubagentRuntime(
         runtime = runtime,
         runs = runStore,
+        parentMessages = runStore,
         limits = limits,
         executor = executor,
     ).apply { onEnable() }
@@ -141,6 +229,114 @@ private class BackgroundHarness(
 }
 
 class BackgroundSubagentTest {
+
+    @Test
+    fun `background plugin withdraws its exact tool generation and retains child state`() {
+        val h = BackgroundHarness()
+        val registry = InMemoryToolDefinitionRegistry()
+        val activation = ToolActivationContext(WS, sessionId = h.root.id)
+        val plugin = BackgroundSubagentPlugin(PluginKernel(), PluginToolContributions(registry), h.background)
+        plugin.onRegister()
+        assertTrue(registry.all().isEmpty())
+
+        plugin.onEnable()
+        assertEquals(PluginInstanceState.ACTIVE, plugin.runtimeStatus()?.state)
+        val first = registry.all().associateBy { it.descriptor.id }
+        assertEquals(setOf(SPAWN_CHILD_TOOL_ID, WAIT_CHILDREN_TOOL_ID, CLOSE_CHILD_TOOL_ID,
+            SEND_CHILD_TOOL_ID, QUEUE_CHILD_MESSAGE_TOOL_ID, CHILD_MESSAGE_STATUS_TOOL_ID), first.keys)
+        val child = h.spawn()
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+
+        plugin.onDisable()
+        assertTrue(registry.all().isEmpty())
+        assertFailsWith<IllegalStateException> { h.background.states(h.context()) }
+        assertFalse(registry.isVisible(first.getValue(QUEUE_CHILD_MESSAGE_TOOL_ID), activation))
+
+        plugin.onEnable()
+        assertEquals(ChildRunState.COMPLETED, h.background.states(h.context()).single().state)
+        val current = assertNotNull(registry.get(QUEUE_CHILD_MESSAGE_TOOL_ID))
+        assertNotSame(first.getValue(QUEUE_CHILD_MESSAGE_TOOL_ID).registration, current.registration)
+        assertFalse(registry.isVisible(first.getValue(QUEUE_CHILD_MESSAGE_TOOL_ID), activation))
+        assertTrue(registry.isVisible(current, activation))
+
+        // A different registration with this ID should survive withdrawal of the plugin's old token.
+        assertTrue(registry.unregister(QUEUE_CHILD_MESSAGE_TOOL_ID))
+        registry.register(current)
+        val replacement = assertNotNull(registry.get(QUEUE_CHILD_MESSAGE_TOOL_ID))
+        plugin.onUninstall()
+        assertSame(replacement.registration, registry.all().single().registration)
+        assertTrue(registry.isVisible(replacement, activation))
+    }
+
+    @Test
+    fun `background contribution registration failure rolls back the whole activation`() {
+        val h = BackgroundHarness()
+        val registry = InMemoryToolDefinitionRegistry()
+        val plugin = BackgroundSubagentPlugin(PluginKernel(), PluginToolContributions(registry), h.background)
+        plugin.onEnable()
+        val conflict = assertNotNull(registry.get(QUEUE_CHILD_MESSAGE_TOOL_ID))
+        plugin.onDisable()
+        registry.register(conflict)
+        val replacement = assertNotNull(registry.get(QUEUE_CHILD_MESSAGE_TOOL_ID))
+
+        assertFailsWith<IllegalStateException> { plugin.onEnable() }
+        assertSame(replacement.registration, registry.all().single().registration)
+        assertFailsWith<IllegalStateException> { h.background.states(h.context()) }
+    }
+
+    @Test
+    fun `queued worker cannot start a turn after background activation retires`() {
+        val worker = Executors.newSingleThreadExecutor()
+        val release = CountDownLatch(1)
+        try {
+            worker.submit { release.await() }
+            val h = BackgroundHarness(executor = worker)
+            val child = h.spawn()
+            h.background.onDisable()
+            h.background.onEnable()
+            release.countDown()
+
+            h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+
+            assertTrue(h.prompts.isEmpty())
+            assertEquals(ChildRunState.FAILED, h.runStore.runOf(child.sessionId)?.state)
+            assertTrue(h.runStore.runOf(child.sessionId)?.diagnostic.orEmpty().contains("activation was withdrawn"))
+            assertNotNull(h.sessions.getSession(child.sessionId))
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `background activation retirement keeps a completed in flight result and blocks further rounds`() {
+        val h = BackgroundHarness()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val allowed = Collections.synchronizedList(mutableListOf<Boolean>())
+        h.runTurn = { request ->
+            val maySend = requireNotNull(request.maySendRound)
+            allowed += maySend()
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            allowed += maySend()
+            ChildTurnOutcome("already requested model result", ToolLoopStop.COMPLETED)
+        }
+        val child = h.spawn()
+        try {
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            h.background.onDisable()
+            h.background.onEnable()
+        } finally {
+            release.countDown()
+        }
+        val result = h.background.waitFor(h.context(), listOf(child.sessionId), 5_000).single()
+
+        assertEquals(listOf(true, false), allowed)
+        assertEquals(ChildRunState.COMPLETED, result.state)
+        assertEquals("already requested model result", result.result?.text)
+        assertEquals(ChildRunState.COMPLETED, h.runStore.runOf(child.sessionId)?.state)
+    }
 
     @Test
     fun `spawn returns immediately while the child keeps running`() {
@@ -356,7 +552,7 @@ class BackgroundSubagentTest {
     }
 
     @Test
-    fun `a running child cannot be steered`() {
+    fun `a running child cannot start a second turn`() {
         val h = BackgroundHarness()
         h.gateEnabled = true
         val run = h.spawn()
@@ -366,6 +562,154 @@ class BackgroundSubagentTest {
         }
         assertTrue(failure.message!!.contains("still running"))
         h.gate.countDown()
+    }
+
+    @Test
+    fun `queued tool messages reach the child's next round without a second turn`() {
+        val h = BackgroundHarness()
+        val dispatching = CountDownLatch(1)
+        val finishDispatch = CountDownLatch(1)
+        val finalRequest = mutableListOf<ModelMessage>()
+        val registry = InMemoryToolDefinitionRegistry()
+        BackgroundSubagentPlugin(PluginKernel(), PluginToolContributions(registry), h.background).onEnable()
+        val loop = ToolLoopPlugin(limits = ToolLoopLimits(maxRounds = 1), parentMessages = h.runStore).apply { onEnable() }
+        h.runTurn = { request ->
+            loop.run(
+                context = request.context,
+                initialMessages = listOf(ModelMessage(MessageRole.USER, request.prompt)),
+                dispatcher = ToolDispatcher { _, call ->
+                    dispatching.countDown()
+                    finishDispatch.await(5, TimeUnit.SECONDS)
+                    ModelMessage(MessageRole.TOOL, "ready", toolCallId = call.id)
+                },
+                finalizeWithoutTools = { messages ->
+                    finalRequest += messages
+                    ToolLoopRound("done", emptyList(), emptyList())
+                },
+                send = { ToolLoopRound("checking", listOf(ModelToolCall("call", "probe", "{}")), emptyList()) },
+            )
+            ChildTurnOutcome("done", ToolLoopStop.COMPLETED)
+        }
+        val child = h.spawn()
+        try {
+            assertTrue(dispatching.await(3, TimeUnit.SECONDS))
+            val queue = assertNotNull(registry.get(QUEUE_CHILD_MESSAGE_TOOL_ID))
+            fun send(text: String) = queue.executor.invoke(h.context(), ToolArguments(mapOf(
+                "child_id" to ToolValue.StringValue(child.sessionId),
+                "message" to ToolValue.StringValue(text),
+            )))
+            assertEquals(ToolValue.StringValue("queued"), send("first guidance").values["status"])
+            assertEquals(ToolValue.StringValue("queued"), send("second </parent_message> guidance").values["status"])
+            assertEquals(ChildRunState.RUNNING, h.background.states(h.context()).single().state)
+        } finally {
+            finishDispatch.countDown()
+        }
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+        val delivered = finalRequest.single { it.content.contains("<parent_message") }
+        assertTrue("source=\"${h.root.id}\"" in delivered.content)
+        assertTrue(delivered.content.indexOf("first guidance") in 0..<delivered.content.indexOf("second &lt;/parent_message&gt; guidance"))
+        assertEquals(listOf("do it"), h.prompts.toList())
+        assertEquals(0, h.runStore.pendingMessages(child.sessionId))
+        assertEquals(2, h.runStore.delivered(child.sessionId).size)
+    }
+
+    @Test
+    fun `an idle child queues guidance within host limits and closing clears it`() {
+        val h = BackgroundHarness(BackgroundLimits(maxQueuedMessagesPerChild = 1, maxMessageChars = 10))
+        val child = h.spawn()
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+
+        assertFailsWith<IllegalArgumentException> {
+            h.background.queueMessage(h.context(), child.sessionId, "exceeds 10 characters")
+        }
+        h.background.queueMessage(h.context(), child.sessionId, "guidance")
+        assertFailsWith<IllegalStateException> { h.background.queueMessage(h.context(), child.sessionId, "full") }
+        val other = h.context().copy(sessionId = h.sessions.createSession(WS, "other").id)
+        assertFailsWith<IllegalArgumentException> { h.background.queueMessage(other, child.sessionId, "foreign") }
+        assertEquals(listOf("do it"), h.prompts.toList())
+
+        h.background.close(h.context(), child.sessionId)
+        assertEquals(0, h.runStore.pendingMessages(child.sessionId))
+        assertFailsWith<IllegalArgumentException> { h.background.queueMessage(h.context(), child.sessionId, "closed") }
+    }
+
+    @Test
+    fun `message status exposes only the parent own receipt through the registered tool`() {
+        val h = BackgroundHarness()
+        val child = h.spawn()
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+        val registry = InMemoryToolDefinitionRegistry()
+        BackgroundSubagentPlugin(PluginKernel(), PluginToolContributions(registry), h.background).onEnable()
+        val queue = assertNotNull(registry.get(QUEUE_CHILD_MESSAGE_TOOL_ID))
+        val status = assertNotNull(registry.get(CHILD_MESSAGE_STATUS_TOOL_ID))
+        val queued = queue.executor.invoke(h.context(), ToolArguments(mapOf(
+            "child_id" to ToolValue.StringValue(child.sessionId),
+            "message" to ToolValue.StringValue("private guidance"),
+        )))
+        val id = assertNotNull(queued.values["messageId"] as? ToolValue.StringValue)
+        fun lookup(context: ToolInvocationContext = h.context(), messageId: ToolValue = id) =
+            status.executor.invoke(context, ToolArguments(mapOf("child_id" to ToolValue.StringValue(child.sessionId), "message_id" to messageId)))
+
+        val receipt = lookup()
+        assertEquals(ToolValue.StringValue("queued"), receipt.values["status"])
+        assertEquals(setOf("ok", "status", "childId", "messageId"), receipt.values.keys)
+        assertTrue(receipt.metadata.isEmpty())
+        val foreign = h.context().copy(sessionId = h.sessions.createSession(WS, "other").id)
+        assertEquals(lookup(messageId = ToolValue.StringValue("999")).values, lookup(foreign).values)
+        assertEquals(ToolValue.StringValue("invalid_arguments"), lookup(messageId = ToolValue.StringValue("+1")).values["error"])
+
+        val input = h.sessions.messages(child.sessionId).single()
+        val claim = assertNotNull(h.runStore.claim(child.sessionId, input.id, 1))
+        assertEquals(ToolValue.StringValue("delivering"), lookup().values["status"])
+        h.runStore.settle(claim, delivered = true)
+        assertEquals(ToolValue.StringValue("delivered"), lookup().values["status"])
+    }
+
+    @Test
+    fun `follow up tool resumes a persisted child after process restart`() {
+        val h = BackgroundHarness()
+        val child = h.spawn(prompt = "initial work")
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+        val restored = BackgroundSubagentRuntime(h.runtime, h.runStore, h.runStore).apply { onEnable() }
+        val registry = InMemoryToolDefinitionRegistry()
+        BackgroundSubagentPlugin(PluginKernel(), PluginToolContributions(registry), restored).onEnable()
+        val followUp = assertNotNull(registry.get(SEND_CHILD_TOOL_ID))
+        val result = followUp.executor.invoke(h.context(), ToolArguments(mapOf(
+            "child_id" to ToolValue.StringValue(child.sessionId),
+            "message" to ToolValue.StringValue("continue it"),
+        )))
+        assertEquals(ToolValue.StringValue(child.sessionId), result.values["childId"])
+        restored.waitFor(h.context(), listOf(child.sessionId), 5_000)
+        assertEquals(listOf("initial work", "continue it"), h.prompts.toList())
+        assertEquals(1, h.sessions.listChildSessions(h.root.id).size)
+    }
+
+    @Test
+    fun `a recovered preset child cannot resume with the ordinary tool policy`() {
+        val h = BackgroundHarness()
+        val child = h.sessions.createChildSession(WS, h.root.id, "previous work", SessionKind.SUBAGENT, 1)
+        h.sessions.appendMessage(child.id, MessageRole.USER, "first", """{"subagent_preset_id":"example.review"}""")
+        h.runStore.put(AgentRunRecord(child.id, h.root.id, "previous work", ChildRunState.COMPLETED, 1L))
+
+        val error = assertFailsWith<IllegalStateException> { h.background.send(h.context(), child.id, "continue") }
+
+        assertTrue(error.message.orEmpty().contains("original tool policy"))
+        assertEquals(ChildRunState.COMPLETED, h.runStore.runOf(child.id)?.state)
+        assertTrue(h.prompts.isEmpty())
+    }
+
+    @Test
+    fun `acknowledging an old attempt leaves the child's follow up notice pending`() {
+        val h = BackgroundHarness()
+        val child = h.spawn(prompt = "first")
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+        val first = h.background.pendingNotices(h.root.id).single()
+        h.background.send(h.context(), child.sessionId, "second")
+        h.background.waitFor(h.context(), listOf(child.sessionId), 5_000)
+
+        h.background.acknowledgeNotices(h.root.id, listOf(first.id))
+
+        assertEquals("answer second", h.background.pendingNotices(h.root.id).single().body)
     }
 
     @Test

@@ -133,6 +133,8 @@ fun childContext(
     toolRegistrations = emptyMap(),
     allowsPluginAuthoring = false,
     authoredPluginTurn = null,
+    foregroundCurrent = null,
+    recheckApprovedWrite = null,
 )
 
 interface SubagentRuntimeService {

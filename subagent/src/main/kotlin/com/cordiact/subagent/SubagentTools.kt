@@ -1,14 +1,20 @@
 package com.cordiact.subagent
 
+import com.cordiact.core.plugin.ContextManagedPlugin
+import com.cordiact.core.plugin.ContextPlugin
+import com.cordiact.core.plugin.PluginContext
+import com.cordiact.core.plugin.PluginKernel
+import com.cordiact.core.plugin.PluginToolContributions
+import com.cordiact.core.plugin.RuntimeAwarePlugin
 import com.cordiact.core.subagent.SUBAGENT_DELEGATE_CAPABILITY
 import com.cordiact.core.subagent.SUBAGENT_LIST_TOOL_ID
 import com.cordiact.core.subagent.SUBAGENT_PLUGIN_ID
 import com.cordiact.core.subagent.SUBAGENT_TOOL_ID
 import com.cordiact.core.subagent.ChildSpec
 import com.cordiact.core.subagent.SubagentRuntimeService
+import com.cordiact.core.subagent.subagentPluginSpec
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDefinition
-import com.cordiact.core.tool.ToolDefinitionRegistry
 import com.cordiact.core.tool.ToolDescriptor
 import com.cordiact.core.tool.ToolExecutor
 import com.cordiact.core.tool.ToolInputSchema
@@ -28,35 +34,43 @@ import com.cordiact.core.toolloop.ToolLoopStop
  */
 private const val DELEGATE_TIMEOUT_MS = 300_000L
 
-fun registerSubagentTools(registry: ToolDefinitionRegistry, runtime: SubagentRuntimeService) {
-    registry.register(ToolDefinition(delegateDescriptor(), ToolExecutor { context, arguments ->
-        executeDelegate(runtime, context, arguments)
-    }))
-    registry.register(ToolDefinition(listChildrenDescriptor(), ToolExecutor { context, _ ->
-        executeListChildren(runtime, context)
-    }))
+class SubagentPlugin(
+    kernel: PluginKernel,
+    contributions: PluginToolContributions,
+    runtime: SubagentRuntime,
+) : RuntimeAwarePlugin {
+    override val spec = subagentPluginSpec()
+    private val registration = ContextManagedPlugin(spec, kernel, object : ContextPlugin {
+        override fun start(context: PluginContext) {
+            runtime.onEnable()
+            context.effect(runtime::onDisable)
+            contributions.register(context, ToolDefinition(delegateDescriptor(), ToolExecutor { invocation, arguments ->
+                check(context.isContributionActive()) { "Subagent tools were withdrawn" }
+                executeDelegate(runtime, invocation, arguments)
+            }))
+            contributions.register(context, ToolDefinition(listChildrenDescriptor(), ToolExecutor { invocation, _ ->
+                check(context.isContributionActive()) { "Subagent tools were withdrawn" }
+                executeListChildren(runtime, invocation)
+            }))
+        }
+    })
+
+    override fun onRegister() = registration.onRegister()
+    override fun onEnable() {
+        registration.onRegister()
+        registration.onEnable()
+    }
+    override fun onDisable() = registration.onDisable()
+    override fun onUninstall() = registration.onUninstall()
+    override fun runtimeStatus() = registration.runtimeStatus()
 }
 
 private fun delegateDescriptor() = ToolDescriptor(
     id = SUBAGENT_TOOL_ID,
     name = "delegate_task",
     description = """
-        Hand one self-contained task to a subagent that works in its own context, and return its
-        final answer.
-
-        Use it for work that is self-contained and would otherwise take over this conversation:
-        a scoped investigation, one file's implementation, a focused analysis.
-
-        The subagent does NOT see this conversation and does NOT return its intermediate steps —
-        only its final text and its Session id. Put everything it needs into the prompt: the
-        goal, the facts you already established, the constraints, and the shape of the answer
-        you expect.
-
-        It is synchronous: you get no control back until it finishes. Do not plan "start three,
-        then collect them one by one" — you cannot run two delegations at once.
-
-        Not suitable for: follow-ups that need this conversation's context (it cannot see it);
-        tasks that must interleave with your own next step.
+        Run one subagent task and wait for its answer. The child has its own conversation, so
+        provide a self-contained task. Returns the result and child session ID.
     """.trimIndent(),
     inputSchema = ToolInputSchema(
         parameters = listOf(
@@ -64,16 +78,14 @@ private fun delegateDescriptor() = ToolDescriptor(
                 name = "label",
                 type = ToolValueType.STRING,
                 required = true,
-                description = "3-5 word display name for the delegated task, used in the Session list.",
+                description = "Short label for the child session.",
                 maxLength = 120,
             ),
             ToolParameter(
                 name = "prompt",
                 type = ToolValueType.STRING,
                 required = true,
-                description = "The complete, self-contained task. The subagent shares none of this " +
-                    "conversation's context, so include the goal, the known facts, the constraints " +
-                    "and the expected output shape.",
+                description = "Task, relevant context, constraints, and expected result.",
             ),
             ToolParameter(name = "preset", type = ToolValueType.STRING, required = false, maxLength = 49,
                 description = "Optional workspace subagent preset ID listed by list_children."),
@@ -91,12 +103,7 @@ private fun delegateDescriptor() = ToolDescriptor(
 private fun listChildrenDescriptor() = ToolDescriptor(
     id = SUBAGENT_LIST_TOOL_ID,
     name = "list_children",
-    description = """
-        List the subagents you delegated in this Session, oldest first, with their Session ids.
-        Use it to refer back to earlier delegated work — a Session id is how its full transcript
-        stays reachable.
-        Also lists available workspace preset IDs for delegate_task.
-    """.trimIndent(),
+    description = "List this session's children, their transcript IDs, and available workspace subagent presets.",
     inputSchema = ToolInputSchema(),
     ownerPluginId = SUBAGENT_PLUGIN_ID,
     defaultEnabled = true,
@@ -158,11 +165,12 @@ private fun executeDelegate(
 }
 
 private fun executeListChildren(
-    runtime: SubagentRuntimeService,
+    runtime: SubagentRuntime,
     context: ToolInvocationContext,
 ): ToolResult {
     val sessionId = context.sessionId
         ?: return error("no_session", "list_children requires a calling Session")
+    if (!runtime.ownsActiveSession(context)) return error("no_session", "list_children requires an active session in this workspace")
     val children = runtime.listChildren(sessionId)
     val presets = runtime.listPresets(context)
     return ToolResult(

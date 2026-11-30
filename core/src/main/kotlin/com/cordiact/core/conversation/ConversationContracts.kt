@@ -77,6 +77,11 @@ data class ModelToolSpec(
     val parametersJson: String,
     /** Local metadata only; deliberately absent from provider payloads and persisted messages. */
     @Transient val registration: com.cordiact.core.tool.ToolRegistration? = null,
+    /**
+     * Catalog-only loading hint. Providers must not serialize this marker. A deferred tool's
+     * schema becomes model-visible only after the conversation runtime activates it.
+     */
+    @Transient val deferred: Boolean = false,
 )
 
 /**
@@ -300,6 +305,18 @@ data class ModelGenerationRequest(
     val providerOptions: ProviderGenerationOptions = ProviderGenerationOptions.None,
     /** Stable prompt-cache identity. Null preserves legacy provider behavior. */
     val promptCache: PromptCacheContext? = null,
+    /** Host-only route identity captured for a queued automatic review. */
+    @Transient val routePin: ModelRoutePin? = null,
+)
+
+/** Opaque identity for one approved model backend route. Never serialized or supplied by models. */
+class ModelRoutePin internal constructor(
+    internal val workspaceId: String,
+    internal val sessionId: String,
+    internal val model: ModelId,
+    internal val backend: ModelBackend,
+    internal val scoped: Boolean,
+    internal val routeToken: Any,
 )
 
 /** Durable attribution of a host-observed tool result, never an authorization or a payload claim. */
@@ -344,6 +361,8 @@ sealed interface ModelEvent {
         val cacheWriteTokens: Long? = null,
         val cacheMissTokens: Long? = null,
         val cacheResource: String? = null,
+        /** Set by the host after persisting the final assistant message. */
+        val savedReplyId: String? = null,
     ) : ModelEvent
     data class Failed(
         val code: String,
@@ -393,6 +412,7 @@ interface ModelBackend {
 interface ModelAdapterService {
     fun models(): List<ModelDescriptor>
     fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall
+    fun captureRoute(workspaceId: String, sessionId: String, model: ModelId): ModelRoutePin? = null
 }
 
 /**
@@ -429,6 +449,24 @@ data class ConversationSession(
 )
 
 const val AGENT_PRESET_SYSTEM_METADATA = "{\"cordiactAgentPresetSystem\":true}"
+const val AGENT_PRESET_ONLY_SYSTEM_METADATA = "{\"cordiactAgentPresetSystem\":2}"
+const val WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA = "{\"cordiactWorkspaceInstructions\":true}"
+const val WORKSPACE_INSTRUCTIONS_PREFIX = "工作区项目指令（AGENTS.md）：\n"
+
+/** An inherited user message has already been subject to the source session's contribution settings. */
+const val FORK_INHERITED_USER_METADATA = "{\"cordiactForkedUserMessage\":true}"
+
+/** Terminal state for an assistant row which retained text from an unsuccessful turn. */
+enum class PersistedReplyFailure {
+    FAILED,
+    CANCELLED;
+
+    companion object {
+        const val METADATA_FIELD = "replyFailure"
+
+        fun parse(value: String?): PersistedReplyFailure? = entries.firstOrNull { it.name == value }
+    }
+}
 
 data class ConversationMessage(
     val id: String,
@@ -456,6 +494,15 @@ interface ConversationSessionStore {
     fun archiveSession(sessionId: String, nowMillis: Long): ConversationSession = throw UnsupportedOperationException("Session archive unavailable")
     fun restoreSession(sessionId: String): ConversationSession = throw UnsupportedOperationException("Session restore unavailable")
     fun setSessionPinned(sessionId: String, pinned: Boolean, nowMillis: Long): ConversationSession = throw UnsupportedOperationException("Session pin unavailable")
+
+    /** Creates an independent root conversation from a committed assistant reply in the same workspace. */
+    fun fork(
+        sourceSessionId: String,
+        workspaceId: String,
+        id: String,
+        nowMillis: Long,
+        throughMessageId: String? = null,
+    ): ConversationSession = throw UnsupportedOperationException("Session fork unavailable")
 
     /**
      * Creates one Session.
@@ -517,6 +564,10 @@ interface SessionManagerService {
     fun archiveSession(sessionId: String): ConversationSession = throw UnsupportedOperationException("Session management unavailable")
     fun restoreSession(sessionId: String): ConversationSession = throw UnsupportedOperationException("Session management unavailable")
     fun setSessionPinned(sessionId: String, pinned: Boolean): ConversationSession = throw UnsupportedOperationException("Session management unavailable")
+
+    /** A null boundary selects the latest committed assistant reply. */
+    fun forkSession(sourceSessionId: String, workspaceId: String, throughMessageId: String? = null): ConversationSession =
+        throw UnsupportedOperationException("Session fork unavailable")
 
     fun createSession(workspaceId: String, title: String = "New conversation"): ConversationSession
 
@@ -705,6 +756,18 @@ class ModelAdapterPlugin(kernel: PluginKernel? = null) : ManagedPlugin, ModelAda
         }.distinctBy { it.id }
     }
 
+    override fun captureRoute(workspaceId: String, sessionId: String, model: ModelId): ModelRoutePin? = synchronized(this) {
+        require(workspaceId.isNotBlank() && sessionId.isNotBlank()) { "Model route scope is required" }
+        if (!enabled) return@synchronized null
+        val scope = scopedBackends
+        val scoped = scope?.owns?.invoke(model.providerId) == true
+        val binding = if (scoped) null else backends[model.providerId]?.takeIf { current(it) }
+        val backend = if (scoped) scope?.resolve?.invoke(ModelGenerationRequest(sessionId, model, emptyList(), workspaceId = workspaceId))
+            else binding?.backend
+        if (backend == null || backend.models().none { it.id == model }) return@synchronized null
+        ModelRoutePin(workspaceId, sessionId, model, backend, scoped, binding ?: backend)
+    }
+
     private fun current(binding: OwnedBackend?): Boolean = synchronized(this) {
         enabled && (binding == null || (backends[binding.providerId] === binding && binding.active()))
     }
@@ -715,10 +778,19 @@ class ModelAdapterPlugin(kernel: PluginKernel? = null) : ManagedPlugin, ModelAda
             return ModelCall {}
         }
         if (!current(null)) return fail("plugin_disabled", "Model Adapter is not enabled")
+        val pin = request.routePin
+        if (pin != null && (pin.workspaceId != request.workspaceId || pin.sessionId != request.sessionId || pin.model != request.model)) {
+            return fail("route_changed", "The selected model route changed before dispatch")
+        }
         val scope = scopedBackends
         val scoped = scope?.owns?.invoke(request.model.providerId) == true
         val binding = if (scoped) null else synchronized(this) { backends[request.model.providerId] }
         val selected = if (scoped) scope?.resolve?.invoke(request) else binding?.takeIf { current(it) }?.backend
+        val selectedBinding = if (scoped) null else binding
+        if (pin != null && (selected == null || selected !== pin.backend || scoped != pin.scoped ||
+                (if (scoped) selected else selectedBinding) !== pin.routeToken)) {
+            return fail("route_changed", "The selected model route changed before dispatch")
+        }
         if (selected == null) {
             return fail("provider_unavailable", "No adapter is available for '${request.model.providerId}'")
         }
@@ -731,7 +803,10 @@ class ModelAdapterPlugin(kernel: PluginKernel? = null) : ManagedPlugin, ModelAda
         }
         if (!admitted) return fail("provider_unavailable", "Model provider is no longer available")
         try {
-            if (current(binding)) pending.attach(selected.generate(request, pending::deliver)) else pending.retire()
+            // The pin is a host capability. Validate it here, then strip it before any provider
+            // adapter sees the request so it cannot enter wire payloads, logs, or provider state.
+            val backendRequest = request.routePin?.let { request.copy(routePin = null) } ?: request
+            if (current(binding)) pending.attach(selected.generate(backendRequest, pending::deliver)) else pending.retire()
         } catch (failure: Exception) {
             pending.deliver(ModelEvent.Failed("provider_error", failure.message ?: "Model request failed", retryable = true))
         }
@@ -828,9 +903,9 @@ class SessionManagerPlugin(
     override fun onDisable() { enabled = false }
     override fun onUninstall() { enabled = false }
 
-    private fun requireManagedUserSession(id: String): ConversationSession {
+    private fun requireManagedUserSession(id: String, workspaceId: String? = null): ConversationSession {
         requireEnabled()
-        val session = requireNotNull(store.get(id)) { "会话不存在" }
+        val session = requireNotNull(store.get(id)?.takeIf { workspaceId == null || it.workspaceId == workspaceId }) { "会话不存在" }
         require(session.kind == SessionKind.USER) { "只能整理用户会话" }
         requireNotNull(workspaces.findSessionWorkspace(session.workspaceId)) { "工作区不存在或已归档" }
         return session
@@ -865,6 +940,14 @@ class SessionManagerPlugin(
     override fun setSessionPinned(sessionId: String, pinned: Boolean): ConversationSession {
         requireManagedUserSession(sessionId)
         return store.setSessionPinned(sessionId, pinned, clockMillis())
+    }
+
+    override fun forkSession(sourceSessionId: String, workspaceId: String, throughMessageId: String?): ConversationSession {
+        val source = requireManagedUserSession(sourceSessionId, workspaceId)
+        require(source.archivedAtMillis == null) { "只能为未归档的用户会话创建分支" }
+        val id = idFactory()
+        require(id.isNotBlank()) { "Session id factory returned a blank id" }
+        return store.fork(source.id, workspaceId, id, clockMillis(), throughMessageId)
     }
 
     override fun createSession(workspaceId: String, title: String): ConversationSession {

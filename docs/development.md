@@ -39,3 +39,39 @@ sh .cordiact-dev/gradle.sh jvm test --offline --console=plain
 1. 先定范围：会话/工具改动本地跑对应 JVM 模块；Android 适配由主 CI 跑 App 单测和打包；真机验收使用 Actions 产物并单独取证。
 2. 不新增与主入口平行的 stub 构建作为通过证据。独立 JVM 项目的 Kotlin 插件版本需与[根项目](../build.gradle.kts)保持一致；新增生产 JVM 模块需更新[独立 JVM 设置](../verification/jvm/settings.gradle.kts)。
 3. 项目指令、补丁和远端适配等未来改动按[长期路线图](roadmap.md)与[开发能力验收场景](testing/development-capability-benchmark.md)补确定性测试，再做外部端点或真机验证。不要提交本机 SDK、缓存、密钥或 APK。
+
+## 工作区生成设置
+
+`.cordiact/models.toml` 的 `[generation]` 可为工作区设定生成参数。每轮开始读取一次，覆盖前台对话、唤醒回合和委派回合。有效设置在整轮工具调用和重试中固定，显式回合参数优先。工作区输出上限受模型上下文预算约束。文件校验失败时沿用模型默认值，工作区默认设置页会标出配置错误。
+
+```toml
+[generation]
+temperature = 0.2
+topP = 0.9
+maxOutputTokens = 4096
+```
+
+这组参数继承现有模型能力判断。审核、上下文压缩和记忆提取使用各自的请求设置。
+
+`.cordiact/agent.toml` 的 `[toolLoop]` 可配置会话及子 Agent 共用工具循环的请求次数、工具调用次数、工具结果保留字数和折叠阈值。无效文件使用默认预算，工具结果保留字数受宿主上限约束。`foldToolResultsAfter = 0` 关闭折叠。达到次数限制后，仍可额外请求一次无工具的最终回复。
+
+```toml
+[toolLoop]
+maxRounds = 8
+maxToolCalls = 24
+maxResultChars = 4000
+foldToolResultsAfter = 6
+```
+
+MCP 工具默认按需加载。工作区可通过 `.cordiact/agent.toml` 对其他工具启用同一行为。含延迟工具的回合会向模型提供 `tool_search`。它按名称、描述、参数和关键词匹配，符合上下文预算的工具定义在下一次模型请求中加入。搜索只查看该回合允许的工具，执行继续经过插件状态、工作区可见性和审批检查。加载状态限于本次会话回合。
+
+`deferByDefault` 将目录默认设为延迟加载，`directToolIds` 中的工具优先随首轮发送。`deferredToolIds` 和 `deferredOwnerPluginIds` 分别按工具和所属插件配置延迟加载。`searchResultLimit` 的范围为 1 到 64，默认 8。
+
+```toml
+[toolCatalog]
+deferByDefault = false
+directToolIds = ["core.mcp.example.lookup"]
+deferredToolIds = ["search.web"]
+deferredOwnerPluginIds = ["pkg.example"]
+searchResultLimit = 8
+```

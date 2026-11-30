@@ -153,7 +153,10 @@ internal fun InlineApprovalCard(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    SelectionContainer {
+                    val detailModifier = if (request.toolName == com.cordiact.app.file.APPLY_PROJECT_PATCH_TOOL_ID) {
+                        Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())
+                    } else Modifier
+                    SelectionContainer(modifier = detailModifier) {
                         Text(preview, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = colors.onSurfaceVariant)
                     }
                     if (request.details.size > 3) {

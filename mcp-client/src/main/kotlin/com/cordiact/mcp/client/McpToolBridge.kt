@@ -12,6 +12,7 @@ import com.cordiact.core.tool.ToolDefinitionRegistry
 import com.cordiact.core.tool.ToolDescriptor
 import com.cordiact.core.tool.ToolExecutor
 import com.cordiact.core.tool.ToolInputSchema
+import com.cordiact.core.tool.ToolLoadingMode
 import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 
@@ -97,6 +98,7 @@ class McpToolBridge(
             timeoutMs = toolTimeoutMs,
             concurrencySafe = true,
             rawInputSchemaJson = raw.inputSchemaJson,
+            loading = ToolLoadingMode.DEFERRED,
         ),
         executor = ToolExecutor { ctx, arguments ->
             when {

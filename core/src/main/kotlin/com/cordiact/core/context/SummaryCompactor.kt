@@ -6,27 +6,20 @@ import java.util.UUID
 
 object SummaryCompactor {
 
-    const val COMPACTION_PROMPT = """
-你在为另一个 LLM 写上下文交接单，它将继续完成用户的任务。不要写寒暄，不要重复原文。
-必须包含以下七节，每节用二级标题：
-## 1. 任务与目标      原始用户请求（可改写成一句话，但不得改变意图）
-## 2. 已完成与关键决策  做了什么、为什么这样选、放弃了什么
-## 3. 当前状态        工作区、打开的文件/页面、会话 id、未完成的命令
-## 4. 重要事实与约束   用户偏好、环境限制、权限边界；密钥只写“已配置”，不写明文
-## 5. 工具产出索引     spill 文件路径 + 一行内容摘要 + 何时需要重读
-## 6. 下一步          可执行的、有顺序的步骤
-## 7. 必须保留的原文   短引用（每条 ≤ 200 字符）
-"""
-
-    private val REQUIRED_SECTIONS = listOf(
-        "## 1. 任务与目标",
-        "## 2. 已完成与关键决策",
-        "## 3. 当前状态",
-        "## 4. 重要事实与约束",
-        "## 5. 工具产出索引",
-        "## 6. 下一步",
-        "## 7. 必须保留的原文",
+    private val sections = linkedMapOf(
+        "## 1. 任务与目标" to "用户目标与交付条件",
+        "## 2. 已完成与关键决策" to "实际完成事项与关键取舍",
+        "## 3. 当前状态" to "相关文件、会话与未结束操作",
+        "## 4. 重要事实与约束" to "有效约束与权限。凭据仅记配置状态",
+        "## 5. 工具产出索引" to "溢出文件地址与用途",
+        "## 6. 下一步" to "按依赖排序的剩余动作",
+        "## 7. 必须保留的原文" to "必要的短引用，每条最多 200 字符",
     )
+
+    val COMPACTION_PROMPT = sections.entries.joinToString(
+        separator = "\n",
+        prefix = "为继续执行此任务写交接。保留用户意图和已验证的结果。输出下列标题及内容，省略重复细节。\n",
+    ) { (heading, instruction) -> "$heading $instruction" }
 
     private val SECRET_PATTERNS = listOf(
         Regex("sk-[a-zA-Z0-9]{20,}"),
@@ -54,7 +47,7 @@ object SummaryCompactor {
             if (!rawSummary.isNullOrBlank()) {
                 val sanitized = redactSecrets(rawSummary.trim())
                 val summaryTokens = estimator.estimate(sanitized)
-                val hasAllSections = REQUIRED_SECTIONS.all { sanitized.contains(it) }
+                val hasAllSections = sections.keys.all { sanitized.contains(it) }
 
                 if (hasAllSections && (tokensBefore <= 100 || summaryTokens <= tokensBefore * 0.75)) {
                     return CompactionResult(

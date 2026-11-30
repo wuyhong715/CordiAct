@@ -12,7 +12,11 @@ import com.cordiact.core.security.SecurityAuditPlugin
 import com.cordiact.core.security.SecurityContext
 import com.cordiact.core.security.SensitiveIntent
 import com.cordiact.core.security.SensitiveOperationGate
+import com.cordiact.core.security.ToolEffectClass
+import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDefinitionRegistry
+import com.cordiact.core.tool.ToolResult
+import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.vault.CredentialToolset
 import com.cordiact.core.vault.CredentialVaultService
 import com.cordiact.core.vault.SecurityContextResolver
@@ -89,7 +93,12 @@ class CredentialVaultRuntime private constructor(
     }
 
     /** A decision for an older permission preset must not authorize plugin publication. */
-    internal fun permitsAuthoredPluginChanges(context: SecurityContext): Boolean {
+    internal fun permitsAuthoredPluginChanges(context: SecurityContext): Boolean = hasCurrentWriteProfile(context)
+
+    internal fun permitsWorkspaceWrite(context: SecurityContext): Boolean =
+        hasCurrentWriteProfile(context) && privilegeSettings.read().revision == context.securitySettingsRevision
+
+    private fun hasCurrentWriteProfile(context: SecurityContext): Boolean {
         val live = effectiveProfile(context.workspaceId, context.modelProviderId, context.modelId)
         return live == context.profile && live.accessEnvelope != com.cordiact.core.security.AccessEnvelope.READ_ONLY
     }
@@ -124,12 +133,20 @@ class CredentialVaultRuntime private constructor(
         context.copy(toolCallId = UUID.randomUUID().toString())
     }
 
-    fun reviewTool(context: SecurityContext, toolId: String, arguments: com.cordiact.core.tool.ToolArguments, execute: () -> com.cordiact.core.tool.ToolResult): com.cordiact.core.tool.ToolResult {
+    fun reviewTool(
+        context: SecurityContext,
+        toolId: String,
+        effect: ToolEffectClass,
+        arguments: ToolArguments,
+        execute: () -> ToolResult,
+    ): ToolResult {
         val now = SecurityClock.system().now()
-        val targetWorkspace = (arguments.values["targetWorkspaceId"] as? com.cordiact.core.tool.ToolValue.StringValue)?.value
-        check(targetWorkspace == null || targetWorkspace == context.workspaceId) { "CROSS_WORKSPACE_DENIED" }
+        val possibleTargets = listOf("targetWorkspaceId", "workspace").mapNotNull { name ->
+            (arguments.values[name] as? ToolValue.StringValue)?.value
+        }
+        check(possibleTargets.all { it == context.workspaceId }) { "CROSS_WORKSPACE_DENIED" }
         val safeArguments = arguments.values.filterKeys {
-            it in setOf("path", "directory", "offset", "maxBytes", "expectedRevision", "targetWorkspaceId")
+            it in setOf("path", "directory", "offset", "maxBytes", "expectedRevision", "targetWorkspaceId", "workspace")
         }.mapValues { (_, value) -> value.toString().take(512) }
         val intent = SensitiveIntent(
             workspaceId = context.workspaceId,
@@ -142,8 +159,13 @@ class CredentialVaultRuntime private constructor(
             policyEpoch = context.profile.policyEpoch,
             sanitizedArguments = safeArguments + mapOf("toolId" to toolId, "argumentNames" to arguments.values.keys.sorted().joinToString(",")),
             issuedAt = now, expiresAt = now.plusSeconds(120),
+            toolEffect = effect,
+            toolId = toolId,
         )
-        return gate.run(context.copy(toolCallId = intent.toolCallId), intent, toolId = toolId, transactional = false) { execute() }
+        return gate.run(context.copy(toolCallId = intent.toolCallId), intent, toolId = toolId, transactional = false) {
+            check(intent.payloadCommitment == operationCommitment.commit(toolId, arguments.values.toString())) { "APPROVED_ARGUMENTS_CHANGED" }
+            execute()
+        }
     }
 
     val toolset = CredentialToolset(

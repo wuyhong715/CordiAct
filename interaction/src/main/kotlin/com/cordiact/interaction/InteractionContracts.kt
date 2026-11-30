@@ -145,6 +145,8 @@ data class CommandExecutionResult(
     val completed: Boolean,
     val message: String? = null,
     val modelCall: ModelCall? = null,
+    /** The service already forwarded a model terminal event, so the UI must not synthesize one. */
+    val modelTerminalEvent: Boolean = false,
 )
 
 enum class InteractionTaskState { RUNNING, COMPLETED, FAILED, CANCELLED }
@@ -217,6 +219,10 @@ data class InteractionEnvelope(
     @Transient val onModelCallStarted: ((ModelCall) -> Unit)? = null,
     /** Host-only attribution from the snapshot stored with this user message. */
     @Transient val onPackageContextSources: ((List<String>) -> Unit)? = null,
+    /** A fixed input resolved by the trusted code review command. The parser cannot provide it. */
+    @Transient val codeReview: com.cordiact.core.development.CodeReviewInput? = null,
+    /** Original command body for commands that bind an explicit target. */
+    val literalCommandInput: String = commandInput,
 )
 
 /** Host-owned adapter to the existing ConversationTurnService; model choice stays provider-neutral. */
@@ -342,6 +348,7 @@ class InteractionService(
         prepared: PreparedInteraction,
         modelId: ModelId,
         parameters: GenerationParameters? = null,
+        onCodeReviewInput: ((com.cordiact.core.development.CodeReviewInput) -> Unit)? = null,
         onEvent: (ModelEvent) -> Unit,
     ): CommandExecutionResult {
         check(enabled) { "Interaction plugin is disabled" }
@@ -367,13 +374,19 @@ class InteractionService(
                 "Command submission must use the same registered command and session"
             }
             authorize(envelopeToSubmit)
+            envelopeToSubmit.codeReview?.let { review ->
+                if (Thread.currentThread().isInterrupted) throw InterruptedException("Code review was cancelled")
+                onCodeReviewInput?.invoke(review)
+            }
             submitter.submit(envelopeToSubmit, id, overrides ?: parameters, onEvent)
         }
         val task = taskTracker.start(command, envelope.context)
         val terminal = java.util.concurrent.atomic.AtomicBoolean(false)
+        val modelTerminalEvent = java.util.concurrent.atomic.AtomicBoolean(false)
         val result = try {
             authorize(envelope)
             command.executor.execute(envelope, modelId, boundSubmitter) { event ->
+                if (event is ModelEvent.Completed || event is ModelEvent.Failed) modelTerminalEvent.set(true)
                 when (event) {
                     is ModelEvent.Completed -> if (terminal.compareAndSet(false, true)) {
                         synchronized(callLifecycleLock) { activeCalls.remove(task.id) }
@@ -430,7 +443,7 @@ class InteractionService(
             synchronized(callLifecycleLock) { activeCalls.remove(task.id) }
             taskTracker.finish(task.id, InteractionTaskState.COMPLETED, result.message)
         }
-        return result.copy(modelCall = trackedCall)
+        return result.copy(modelCall = trackedCall, modelTerminalEvent = modelTerminalEvent.get())
     }
 
     /** Ordinary input may use the model but never dispatches a registered behavior command. */

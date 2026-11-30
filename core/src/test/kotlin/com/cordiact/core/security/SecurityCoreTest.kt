@@ -152,6 +152,96 @@ class SecurityCoreTest {
     }
 
     @Test
+    fun `high risk reviewer allow cannot issue an automatic grant`() {
+        val reviewer = ReviewerConfig("reviewer", 1, "p", "m", "review.example.com",
+            maxInputTokens = 400, maxOutputTokens = 100)
+        val context = context(EffectiveSecurityProfile.autoApproval("ws-1", AccessEnvelope.WORKSPACE_ONLY, reviewer))
+        var executed = false
+        val gate = SensitiveOperationGate(
+            approvals = SecurityApprovalCoordinator(
+                humanChannel = HumanApprovalChannel { error("Stop policy must not request human approval") },
+                reviewerClient = ReviewerClient { snapshot ->
+                    assertEquals(400, snapshot.reviewerMaxInputTokens)
+                    assertEquals(100, snapshot.reviewerMaxOutputTokens)
+                    ReviewerOutput(snapshot.requestId, snapshot.intentDigest, SecurityApprovalDecision.ALLOW, ReviewerRisk.HIGH, "OK")
+                },
+            ),
+            audit = audit,
+        )
+        val failure = assertFailsWith<SecurityDeniedException> {
+            gate.run(context, intent(context)) { executed = true }
+        }
+        assertEquals("REVIEW_NEEDS_HUMAN", failure.reasonCode)
+        assertFalse(executed)
+    }
+
+    @Test
+    fun `auto approval reviews host classified bounded reads and routes other effects to the human`() {
+        val reviewer = ReviewerConfig("reviewer", 1, "p", "m", "review.example.com")
+        val context = context(EffectiveSecurityProfile.autoApproval("ws-1", AccessEnvelope.WORKSPACE_ONLY, reviewer))
+        var automaticCalls = 0
+        var humanCalls = 0
+        val gate = SensitiveOperationGate(
+            approvals = SecurityApprovalCoordinator(
+                humanChannel = HumanApprovalChannel {
+                    humanCalls++
+                    SecurityApprovalResult(SecurityApprovalDecision.DENY, "DENIED")
+                },
+                reviewerClient = ReviewerClient { snapshot ->
+                    automaticCalls++
+                    assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, snapshot.toolEffect)
+                    assertEquals("workspace.files.read_text", snapshot.toolId)
+                    assertEquals(AgentPurposeStatus.WITHHELD, snapshot.agentPurposeStatus)
+                    ReviewerOutput(snapshot.requestId, snapshot.intentDigest, SecurityApprovalDecision.ALLOW, ReviewerRisk.LOW, "OK")
+                },
+            ),
+            audit = audit,
+        )
+        val read = intent(context, CredentialOperation.TOOL_EXECUTION, credentialId = null).copy(
+            toolEffect = ToolEffectClass.BOUNDED_WORKSPACE_READ,
+            toolId = "workspace.files.read_text",
+            declaredPurpose = "Agent supplied text never leaves the client",
+        )
+        assertEquals("read", gate.run(context, read) { "read" })
+        for (effect in listOf(ToolEffectClass.WORKSPACE_READ, ToolEffectClass.WORKSPACE_WRITE, ToolEffectClass.COMMAND)) {
+            assertFailsWith<SecurityDeniedException> {
+                gate.run(context, read.copy(toolEffect = effect)) { error("Human denied execution") }
+            }
+        }
+        assertFailsWith<SecurityDeniedException> {
+            gate.run(context, intent(context, CredentialOperation.READ_PLAINTEXT)) { error("Human denied credential release") }
+        }
+        assertEquals(1, automaticCalls)
+        assertEquals(4, humanCalls)
+    }
+
+    @Test
+    fun `human fallback is requested for uncertainty but never overrides a reviewer denial`() {
+        val reviewer = ReviewerConfig("reviewer", 1, "p", "m", "review.example.com",
+            fallbackPolicy = ReviewerFallbackPolicy.ASK_USER)
+        val context = context(EffectiveSecurityProfile.autoApproval("ws-1", AccessEnvelope.WORKSPACE_ONLY, reviewer))
+        var humanRequests = 0
+        var decision = SecurityApprovalDecision.ALLOW
+        val gate = SensitiveOperationGate(
+            approvals = SecurityApprovalCoordinator(
+                humanChannel = HumanApprovalChannel {
+                    humanRequests++
+                    SecurityApprovalResult(SecurityApprovalDecision.ALLOW, "HUMAN_ALLOWED")
+                },
+                reviewerClient = ReviewerClient { snapshot ->
+                    ReviewerOutput(snapshot.requestId, snapshot.intentDigest, decision, ReviewerRisk.MEDIUM, "REVIEWED")
+                },
+            ),
+            audit = audit,
+        )
+        assertEquals("executed", gate.run(context, intent(context)) { "executed" })
+        assertEquals(1, humanRequests)
+        decision = SecurityApprovalDecision.DENY
+        assertFailsWith<SecurityDeniedException> { gate.run(context, intent(context)) { error("Reviewer denied execution") } }
+        assertEquals(1, humanRequests)
+    }
+
+    @Test
     fun `audit chain verifies and detects tampering`() {
         val log = InMemoryAuditLog(HmacAuditSigner("0123456789abcdef".toByteArray()))
         val draft = AuditEventDraft(

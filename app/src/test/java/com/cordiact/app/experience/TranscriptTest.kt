@@ -1,6 +1,7 @@
 package com.cordiact.app.experience
 
 import com.cordiact.app.experience.model.*
+import com.cordiact.core.development.CodeReviewSnapshot
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -87,9 +88,10 @@ class TranscriptTest {
         assertEquals("error", turn.error)
     }
     @Test fun `usage belongs only to completed turn`() {
-        val turn = running().reduce(TranscriptEvent.Finished(RunPhase.COMPLETE, 200, input = 10, output = 50))
+        val turn = running().reduce(TranscriptEvent.Finished(RunPhase.COMPLETE, 200, input = 10, output = 50, savedReplyId = "saved"))
         assertEquals(10L, turn.inputTokens)
         assertEquals(50L, turn.outputTokens)
+        assertEquals("saved", turn.completedReplyId)
     }
     @Test fun `restore groups assistants and never displays system or tool prose`() {
         val turns = restoreTranscript(listOf(
@@ -99,6 +101,7 @@ class TranscriptTest {
         ))
         assertEquals(2, turns.size)
         assertEquals("one\n\ntwo", turns.first().answer)
+        assertEquals("b", turns.first().completedReplyId)
         assertTrue(turns.first().tools.isEmpty())
         assertEquals(RunPhase.COMPLETE, turns.last().phase)
     }
@@ -106,6 +109,52 @@ class TranscriptTest {
         val turn = restoreTranscript(listOf(StoredMessage("a", "ASSISTANT", "text", 3))).single()
         assertEquals("", turn.prompt)
         assertEquals("text", turn.answer)
+    }
+
+    @Test fun `automatic review restores as a separate assistant result even during another turn`() {
+        val digest = "a".repeat(64)
+        val review = requireNotNull(CodeReviewSnapshot.restore("""
+            {
+                "code_review": {
+                    "source": "applied_project_patch",
+                    "path": "src/main.kt",
+                    "revision": "$digest",
+                    "project_id": "project",
+                    "operation_id": "f8b3b1ac-15a1-45ec-8373-e9b360a9b480",
+                    "old_revision": "before",
+                    "new_revision": "after",
+                    "file_count": 1
+                }
+            }
+        """.trimIndent()))
+
+        val turns = restoreTranscript(listOf(
+            StoredMessage("u1", "USER", "First request", 1),
+            StoredMessage("a1", "ASSISTANT", "Applied the patch", 2),
+            StoredMessage("u2", "USER", "Second request", 3),
+            StoredMessage("review", "ASSISTANT", "Missing an edge case", 4, reviewSnapshot = review),
+            StoredMessage("a2", "ASSISTANT", "Second reply", 5),
+        ))
+
+        assertEquals(listOf("u1", "u2", "review"), turns.map { it.id })
+        assertEquals(listOf("Applied the patch", "Second reply", "Missing an edge case"), turns.map { it.answer })
+        assertEquals(listOf("a1", "a2", null), turns.map { it.completedReplyId })
+        assertTrue(turns.last().isAutomaticCodeReview)
+        assertEquals("", turns.last().prompt)
+        assertEquals(review, turns.last().reviewSnapshot)
+    }
+
+    @Test fun `restored unsuccessful replies keep their phase and cannot anchor a fork`() {
+        val turns = restoreTranscript(listOf(
+            StoredMessage("u1", "USER", "first", 1),
+            StoredMessage("a", "ASSISTANT", "failed", 2, phase = RunPhase.FAILED),
+            StoredMessage("u2", "USER", "second", 3),
+            StoredMessage("b", "ASSISTANT", "cancelled", 4, phase = RunPhase.CANCELLED),
+            StoredMessage("u3", "USER", "third", 5),
+            StoredMessage("c", "ASSISTANT", "partial", 6, phase = RunPhase.PARTIAL),
+        ))
+        assertEquals(listOf(RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.PARTIAL), turns.map { it.phase })
+        assertEquals(listOf(null, null, "c"), turns.map { it.completedReplyId })
     }
     @Test fun `duration formatting is stable at boundaries`() {
         assertEquals("0 ms", durationLabel(-10)); assertEquals("999 ms", durationLabel(999))

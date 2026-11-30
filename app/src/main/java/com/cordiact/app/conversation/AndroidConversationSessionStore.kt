@@ -17,19 +17,25 @@ import com.cordiact.core.attachment.MessagePart
 import com.cordiact.core.attachment.MessageParts
 import com.cordiact.core.attachment.MessagePartsJson
 import com.cordiact.core.context.CompactionRecord
+import com.cordiact.core.conversation.AGENT_PRESET_SYSTEM_METADATA
+import com.cordiact.core.conversation.AGENT_PRESET_ONLY_SYSTEM_METADATA
+import com.cordiact.core.conversation.FORK_INHERITED_USER_METADATA
 import com.cordiact.core.conversation.ConversationMessage
 import com.cordiact.core.conversation.ConversationSession
 import com.cordiact.core.conversation.MessageRole
+import com.cordiact.core.conversation.PersistedReplyFailure
 import com.cordiact.core.conversation.normalizeSessionTitle
 import com.cordiact.core.conversation.firstUserSentenceTitle
 import com.cordiact.core.conversation.SessionTitleProvider
 import com.cordiact.core.conversation.SessionKind
+import com.cordiact.core.development.ProjectPatchReviewStore
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_ID
 import com.cordiact.core.workspace.DEFAULT_WORKSPACE_NAME
 import com.cordiact.core.workspace.Workspace
 import java.util.UUID
+import org.json.JSONObject
 
 /** Shared durable source of truth for Workspace and conversation records. */
 class AndroidConversationSessionStore(
@@ -38,6 +44,10 @@ class AndroidConversationSessionStore(
     private val titleProvider: SessionTitleProvider = SessionTitleProvider(::firstUserSentenceTitle),
 ) : SQLiteOpenHelper(context.applicationContext, databaseName, null, DATABASE_VERSION),
     ConversationStorage {
+
+    override val parentAgentInbox: com.cordiact.core.inbox.ParentAgentInbox = AndroidParentAgentInbox { writableDatabase }
+    override val sessionProjectStore: com.cordiact.core.development.SessionProjectStore = AndroidSessionProjectStore { writableDatabase }
+    override val projectPatchOperationStore: ProjectPatchReviewStore = AndroidProjectPatchOperationStore { writableDatabase }
 
     override fun attachments(blobs: AttachmentBlobStore, audit: AttachmentAuditSink): ConversationAttachmentStorage =
         AndroidAttachmentCatalog(this, blobs, audit)
@@ -54,10 +64,14 @@ class AndroidConversationSessionStore(
     override fun onCreate(db: SQLiteDatabase) {
         createWorkspaceSchema(db)
         createSessionSchema(db, TABLE_SESSIONS, withDelegation = true)
-        createMessageSchema(db, TABLE_MESSAGES, TABLE_SESSIONS)
+        createMessageSchema(db, TABLE_MESSAGES, TABLE_SESSIONS, withOrder = true)
+        createMessageOrderIndex(db)
         createToolPreferenceSchema(db)
         createPluginSettingsSchema(db)
         createAgentRunSchema(db)
+        AndroidParentAgentInbox.create(db)
+        AndroidSessionProjectStore.create(db)
+        AndroidProjectPatchOperationStore.create(db)
         createContextCompactionSchema(db)
         createJobSchema(db)
         AttachmentDatabaseSchema.create(db)
@@ -78,7 +92,50 @@ class AndroidConversationSessionStore(
             if (!db.hasColumn(TABLE_SESSIONS, COL_SESSION_PINNED)) db.execSQL("ALTER TABLE $TABLE_SESSIONS ADD COLUMN $COL_SESSION_PINNED INTEGER")
             if (!db.hasColumn(TABLE_SESSIONS, COL_TITLE_MANUAL)) db.execSQL("ALTER TABLE $TABLE_SESSIONS ADD COLUMN $COL_TITLE_MANUAL INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 12 && newVersion >= 12) AndroidParentAgentInbox.create(db)
+        if (oldVersion < 13 && newVersion >= 13) AndroidSessionProjectStore.create(db)
+        if (oldVersion < 14 && newVersion >= 14) AndroidProjectPatchOperationStore.create(db)
+        if (oldVersion < 15 && newVersion >= 15) migrateV14ToV15(db)
+        if (oldVersion < 16 && newVersion >= 16) AndroidProjectPatchOperationStore.addReviewColumns(db)
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
+    }
+
+    private fun migrateV14ToV15(db: SQLiteDatabase) {
+        if (!db.hasColumn(TABLE_MESSAGES, COL_MESSAGE_ORDER)) {
+            db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN $COL_MESSAGE_ORDER INTEGER NOT NULL DEFAULT 0")
+            // Message IDs are random. The legacy rowid retains insertion order and stays local to this migration.
+            db.execSQL("UPDATE $TABLE_MESSAGES SET $COL_MESSAGE_ORDER = rowid")
+            suspendReorderedCompactions(db)
+        }
+        db.execSQL("DROP INDEX IF EXISTS conversation_messages_session")
+        createMessageOrderIndex(db)
+    }
+
+    /** A summary's two endpoint IDs may now bracket a different sequence of messages. */
+    private fun suspendReorderedCompactions(db: SQLiteDatabase) {
+        val reordered = db.rawQuery(
+            "SELECT $COL_MESSAGE_SESSION_ID, $COL_MESSAGE_ORDER FROM $TABLE_MESSAGES " +
+                "WHERE $COL_MESSAGE_SESSION_ID IN (SELECT $COL_COMPACTION_SESSION_ID FROM $TABLE_CONTEXT_COMPACTIONS " +
+                "WHERE $COL_COMPACTION_ACTIVE = 1) ORDER BY $COL_MESSAGE_SESSION_ID, $COL_CREATED_AT, $COL_MESSAGE_ID",
+            null,
+        ).use { cursor ->
+            buildSet {
+                var priorSession: String? = null
+                var priorOrder = 0L
+                while (cursor.moveToNext()) {
+                    val session = cursor.getString(0)
+                    val order = cursor.getLong(1)
+                    if (session == priorSession && order < priorOrder) add(session)
+                    priorSession = session
+                    priorOrder = order
+                }
+            }
+        }
+        val inactive = ContentValues().apply { put(COL_COMPACTION_ACTIVE, 0) }
+        for (session in reordered) {
+            db.update(TABLE_CONTEXT_COMPACTIONS, inactive, "$COL_COMPACTION_SESSION_ID = ? AND $COL_COMPACTION_ACTIVE = 1",
+                arrayOf(session))
+        }
     }
 
     /**
@@ -220,7 +277,8 @@ class AndroidConversationSessionStore(
                 $COL_TITLE,$COL_CREATED_AT,$COL_UPDATED_AT FROM $TABLE_SESSIONS""".trimIndent(), arrayOf(DEFAULT_WORKSPACE_ID))
             createMessageSchema(db, TABLE_MESSAGES_NEW, TABLE_SESSIONS_NEW)
             db.execSQL("""INSERT INTO $TABLE_MESSAGES_NEW ($COL_MESSAGE_ID,$COL_MESSAGE_SESSION_ID,$COL_ROLE,$COL_CONTENT,$COL_CREATED_AT)
-                SELECT $COL_MESSAGE_ID,$COL_MESSAGE_SESSION_ID,$COL_ROLE,$COL_CONTENT,$COL_CREATED_AT FROM $TABLE_MESSAGES""".trimIndent())
+                SELECT $COL_MESSAGE_ID,$COL_MESSAGE_SESSION_ID,$COL_ROLE,$COL_CONTENT,$COL_CREATED_AT FROM $TABLE_MESSAGES
+                ORDER BY rowid""".trimIndent())
             db.execSQL("DROP TABLE $TABLE_MESSAGES")
             db.execSQL("DROP TABLE $TABLE_SESSIONS")
             db.execSQL("ALTER TABLE $TABLE_SESSIONS_NEW RENAME TO $TABLE_SESSIONS")
@@ -276,16 +334,21 @@ class AndroidConversationSessionStore(
         }
     }
 
-    private fun createMessageSchema(db: SQLiteDatabase, table: String, sessionsTable: String) {
+    private fun createMessageSchema(db: SQLiteDatabase, table: String, sessionsTable: String, withOrder: Boolean = false) {
+        val order = if (withOrder) ",\n$COL_MESSAGE_ORDER INTEGER NOT NULL DEFAULT 0" else ""
         db.execSQL("""CREATE TABLE $table (
             $COL_MESSAGE_ID TEXT PRIMARY KEY NOT NULL,
             $COL_MESSAGE_SESSION_ID TEXT NOT NULL REFERENCES $sessionsTable($COL_SESSION_ID) ON DELETE CASCADE,
             $COL_ROLE TEXT NOT NULL,
             $COL_CONTENT TEXT NOT NULL,
             $COL_CREATED_AT INTEGER NOT NULL,
-            $COL_MESSAGE_METADATA TEXT
+            $COL_MESSAGE_METADATA TEXT$order
         )""".trimIndent())
     }
+
+    private fun createMessageOrderIndex(db: SQLiteDatabase) = db.execSQL(
+        "CREATE UNIQUE INDEX IF NOT EXISTS conversation_messages_order ON $TABLE_MESSAGES($COL_MESSAGE_SESSION_ID,$COL_MESSAGE_ORDER)",
+    )
 
     private fun createPluginSettingsSchema(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS $TABLE_PLUGIN_SETTINGS (
@@ -460,32 +523,34 @@ class AndroidConversationSessionStore(
 
     override fun putPluginSetting(workspaceId: String, pluginId: String, key: String, value: String?) {
         val db = writableDatabase
-        val workspaceIsActive = db.query(
-            TABLE_WORKSPACES,
-            arrayOf(COL_WORKSPACE_ID),
-            "$COL_WORKSPACE_ID = ? AND $COL_WORKSPACE_ARCHIVED IS NULL",
-            arrayOf(workspaceId),
-            null,
-            null,
-            null,
-        ).use { it.moveToFirst() }
-        check(workspaceIsActive) { "Workspace does not exist or is archived" }
-        if (value == null) {
-            db.delete(
-                TABLE_PLUGIN_SETTINGS,
-                "$COL_WORKSPACE_ID = ? AND $COL_PLUGIN_ID = ? AND $COL_SETTING_KEY = ?",
+        db.beginTransaction()
+        try {
+            val workspaceIsActive = db.query(
+                TABLE_WORKSPACES, arrayOf(COL_WORKSPACE_ID),
+                "$COL_WORKSPACE_ID = ? AND $COL_WORKSPACE_ARCHIVED IS NULL", arrayOf(workspaceId),
+                null, null, null,
+            ).use { it.moveToFirst() }
+            check(workspaceIsActive) { "Workspace does not exist or is archived" }
+            if (value == null) db.delete(
+                TABLE_PLUGIN_SETTINGS, "$COL_WORKSPACE_ID = ? AND $COL_PLUGIN_ID = ? AND $COL_SETTING_KEY = ?",
                 arrayOf(workspaceId, pluginId, key),
             )
-            return
+            else {
+                val values = ContentValues().apply {
+                    put(COL_WORKSPACE_ID, workspaceId)
+                    put(COL_PLUGIN_ID, pluginId)
+                    put(COL_SETTING_KEY, key)
+                    put(COL_SETTING_VALUE, value)
+                    put(COL_UPDATED_AT, System.currentTimeMillis())
+                }
+                check(db.insertWithOnConflict(TABLE_PLUGIN_SETTINGS, null, values, SQLiteDatabase.CONFLICT_REPLACE) >= 0) {
+                    "Could not save workspace setting"
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        val values = ContentValues().apply {
-            put(COL_WORKSPACE_ID, workspaceId)
-            put(COL_PLUGIN_ID, pluginId)
-            put(COL_SETTING_KEY, key)
-            put(COL_SETTING_VALUE, value)
-            put(COL_UPDATED_AT, System.currentTimeMillis())
-        }
-        db.insertWithOnConflict(TABLE_PLUGIN_SETTINGS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     override fun findSessionWorkspace(id: String): Workspace? = readableDatabase.query(
@@ -607,6 +672,94 @@ class AndroidConversationSessionStore(
             if (pinned) put(COL_SESSION_PINNED, session.pinnedAtMillis ?: nowMillis) else putNull(COL_SESSION_PINNED)
         } }
 
+    override fun fork(
+        sourceSessionId: String,
+        workspaceId: String,
+        id: String,
+        nowMillis: Long,
+        throughMessageId: String?,
+    ): ConversationSession {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val source = requireNotNull(get(sourceSessionId)?.takeIf { it.workspaceId == workspaceId }) { "会话不存在" }
+            require(source.kind == SessionKind.USER && source.archivedAtMillis == null) { "只能为未归档的用户会话创建分支" }
+            val boundaryFilter = "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE = ?"
+            val boundaryArgs = arrayOf(sourceSessionId, MessageRole.ASSISTANT.name)
+            val endOrder = db.query(
+                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ORDER, COL_MESSAGE_METADATA),
+                if (throughMessageId == null) boundaryFilter else "$boundaryFilter AND $COL_MESSAGE_ID = ?",
+                if (throughMessageId == null) boundaryArgs else boundaryArgs + throughMessageId,
+                null, null, "$COL_MESSAGE_ORDER DESC",
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val raw = cursor.getString(1)
+                    if (com.cordiact.model.providers.ConversationTurnService.isAppliedPatchReview(raw)) continue
+                    val metadata = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    val failure = PersistedReplyFailure.parse(metadata?.optString(PersistedReplyFailure.METADATA_FIELD))
+                    if (failure == null) return@use cursor.getLong(0).toString()
+                }
+                throw IllegalArgumentException("会话分支需要一条已完成并保存的助手回复")
+            }
+            val title = "分支 · ${source.title}".take(120).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
+            val result = create(id, workspaceId, title, nowMillis)
+            sessionProjectStore.selection(sourceSessionId)?.let { selection ->
+                sessionProjectStore.save(selection.copy(sessionId = id, trustInstructions = false,
+                    approvedInstructions = emptyList(), selectionId = UUID.randomUUID().toString()))
+            }
+            db.query(
+                TABLE_MESSAGES, arrayOf(COL_MESSAGE_ID, COL_ROLE, COL_MESSAGE_METADATA),
+                "$COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE IN (?, ?, ?) AND $COL_MESSAGE_ORDER <= ?",
+                arrayOf(sourceSessionId, MessageRole.SYSTEM.name, MessageRole.USER.name, MessageRole.ASSISTANT.name, endOrder),
+                null, null, "$COL_MESSAGE_ORDER ASC",
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val sourceMessageId = cursor.getString(0)
+                    val targetMessageId = UUID.randomUUID().toString()
+                    val raw = cursor.getString(2)
+                    if (com.cordiact.model.providers.ConversationTurnService.isAppliedPatchReview(raw)) continue
+                    val metadata = forkMessageMetadata(cursor.getString(1), raw)
+                    db.execSQL(
+                        "INSERT INTO $TABLE_MESSAGES (${MESSAGE_COLUMNS.joinToString()},$COL_MESSAGE_ORDER) " +
+                            "SELECT ?, ?, $COL_ROLE, $COL_CONTENT, $COL_CREATED_AT, ?, $COL_MESSAGE_ORDER " +
+                            "FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_ID = ?",
+                        arrayOf(targetMessageId, id, metadata, sourceMessageId),
+                    )
+                    copyForkMessageParts(db, sourceMessageId, targetMessageId)
+                }
+            }
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
+    }
+
+    /** Attachment references remain in the same Workspace. The original import stays the owner. */
+    private fun copyForkMessageParts(db: SQLiteDatabase, sourceId: String, targetId: String) = with(AttachmentDatabaseSchema) {
+        val parts = listOf(COL_ORDINAL, COL_KIND, COL_TEXT_VALUE, COL_ATTACHMENT_ID, COL_RENDITION_ID,
+            COL_INTERPRETATION, COL_SCHEMA_VERSION).joinToString()
+        db.execSQL(
+            "INSERT INTO $TABLE_MESSAGE_PARTS ($COL_MESSAGE_ID, $parts) SELECT ?, $parts " +
+                "FROM $TABLE_MESSAGE_PARTS WHERE $COL_MESSAGE_ID = ?", arrayOf(targetId, sourceId),
+        )
+    }
+
+    /** Preserve how an inherited reply ended without publishing source execution evidence in the fork. */
+    private fun forkMessageMetadata(role: String, raw: String?): String? {
+        if (role == MessageRole.SYSTEM.name && (raw == AGENT_PRESET_SYSTEM_METADATA || raw == AGENT_PRESET_ONLY_SYSTEM_METADATA ||
+                raw == com.cordiact.core.conversation.WORKSPACE_INSTRUCTIONS_SYSTEM_METADATA)) return raw
+        if (role == MessageRole.USER.name) return FORK_INHERITED_USER_METADATA
+        if (role != MessageRole.ASSISTANT.name || raw == null) return null
+        val original = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val inherited = JSONObject()
+        PersistedReplyFailure.parse(original.optString(PersistedReplyFailure.METADATA_FIELD))?.let {
+            inherited.put(PersistedReplyFailure.METADATA_FIELD, it.name)
+        }
+        for (key in listOf("outputLimitReached", "toolLimitReached")) {
+            if (original.optBoolean(key)) inherited.put(key, true)
+        }
+        return inherited.takeIf { it.length() != 0 }?.toString()
+    }
+
     /** Called before inserting, under the same message transaction: metadata cannot race a rename. */
     private fun updateFirstUserTitle(db: SQLiteDatabase, id: String, role: MessageRole, content: String) {
         if (role != MessageRole.USER) return
@@ -615,6 +768,27 @@ class AndroidConversationSessionStore(
         if (session.kind != SessionKind.USER || session.titleManuallySet) return
         val exists = db.rawQuery("SELECT 1 FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_SESSION_ID = ? AND $COL_ROLE = ? LIMIT 1", arrayOf(id, MessageRole.USER.name)).use { it.moveToFirst() }
         if (!exists) db.update(TABLE_SESSIONS, ContentValues().apply { put(COL_TITLE, suggestedTitle(content)) }, "$COL_SESSION_ID = ?", arrayOf(id))
+    }
+
+    /** The session-order index serves the maximum lookup inside the message write transaction. */
+    private fun insertMessage(
+        db: SQLiteDatabase, id: String, sessionId: String, role: MessageRole, content: String,
+        nowMillis: Long, metadataJson: String?,
+    ) {
+        val mostRecent = db.rawQuery(
+            "SELECT $COL_MESSAGE_ORDER FROM $TABLE_MESSAGES WHERE $COL_MESSAGE_SESSION_ID = ? ORDER BY $COL_MESSAGE_ORDER DESC LIMIT 1",
+            arrayOf(sessionId),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
+        check(mostRecent < Long.MAX_VALUE) { "Conversation message order exhausted" }
+        db.insertOrThrow(TABLE_MESSAGES, null, ContentValues().apply {
+            put(COL_MESSAGE_ID, id)
+            put(COL_MESSAGE_SESSION_ID, sessionId)
+            put(COL_ROLE, role.name)
+            put(COL_CONTENT, content)
+            put(COL_CREATED_AT, nowMillis)
+            put(COL_MESSAGE_ORDER, mostRecent + 1)
+            if (metadataJson != null) put(COL_MESSAGE_METADATA, metadataJson)
+        })
     }
 
     override fun append(
@@ -632,12 +806,7 @@ class AndroidConversationSessionStore(
             updateFirstUserTitle(db, sessionId, role, content)
             val updated = ContentValues().apply { put(COL_UPDATED_AT, nowMillis) }
             check(db.update(TABLE_SESSIONS, updated, "$COL_SESSION_ID = ?", arrayOf(sessionId)) == 1) { "Conversation session does not exist" }
-            val values = ContentValues().apply {
-                put(COL_MESSAGE_ID, id); put(COL_MESSAGE_SESSION_ID, sessionId); put(COL_ROLE, role.name)
-                put(COL_CONTENT, content); put(COL_CREATED_AT, nowMillis)
-                if (metadataJson != null) put(COL_MESSAGE_METADATA, metadataJson)
-            }
-            db.insertOrThrow(TABLE_MESSAGES, null, values)
+            insertMessage(db, id, sessionId, role, content, nowMillis, metadataJson)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         return ConversationMessage(id, sessionId, role, content, nowMillis, metadataJson)
@@ -721,12 +890,7 @@ class AndroidConversationSessionStore(
                 }
             }
 
-            val values = ContentValues().apply {
-                put(COL_MESSAGE_ID, id); put(COL_MESSAGE_SESSION_ID, sessionId); put(COL_ROLE, role.name)
-                put(COL_CONTENT, content); put(COL_CREATED_AT, nowMillis)
-                if (metadataJson != null) put(COL_MESSAGE_METADATA, metadataJson)
-            }
-            db.insertOrThrow(TABLE_MESSAGES, null, values)
+            insertMessage(db, id, sessionId, role, content, nowMillis, metadataJson)
             parts.forEachIndexed { ordinal, part ->
                 val partValues = ContentValues().apply {
                     put(AttachmentDatabaseSchema.COL_MESSAGE_ID, id)
@@ -759,7 +923,7 @@ class AndroidConversationSessionStore(
         val parts = partsByMessage(sessionId)
         return readableDatabase.query(
             TABLE_MESSAGES, MESSAGE_COLUMNS, "$COL_MESSAGE_SESSION_ID = ?", arrayOf(sessionId), null, null,
-            "$COL_CREATED_AT ASC,$COL_MESSAGE_ID ASC",
+            "$COL_MESSAGE_ORDER ASC",
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
@@ -871,8 +1035,7 @@ class AndroidConversationSessionStore(
      * Background agent runs.
      *
      * A separate table rather than columns on the Session: a Session can be driven more than
-     * once (send_child_message), and what has to survive a process death is the *run*, not the
-     * Session it happened in.
+     * once, and process recovery must distinguish the run from its Session.
      */
     private fun createAgentRunSchema(db: SQLiteDatabase) {
         db.execSQL(
@@ -921,9 +1084,15 @@ class AndroidConversationSessionStore(
             put(COL_RUN_STATE, state.name)
             put(COL_RUN_DIAGNOSTIC, diagnostic)
         }
-        writableDatabase.update(
-            TABLE_AGENT_RUNS, values, "$COL_RUN_SESSION_ID = ?", arrayOf(sessionId),
-        )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(TABLE_AGENT_RUNS, values, "$COL_RUN_SESSION_ID = ?", arrayOf(sessionId))
+            if (state == ChildRunState.CLOSED) AndroidParentAgentInbox.discardQueued(db, sessionId)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     override fun runOf(sessionId: String): AgentRunRecord? = readableDatabase.query(
@@ -1235,7 +1404,7 @@ class AndroidConversationSessionStore(
 
     private companion object {
         const val DATABASE_NAME = "cordiact-conversations.db"
-        const val DATABASE_VERSION = 11
+        const val DATABASE_VERSION = 16
         const val TABLE_WORKSPACES = "workspaces"
         const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
         const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"
@@ -1310,6 +1479,7 @@ class AndroidConversationSessionStore(
         const val COL_CREATED_AT = "created_at"
         const val COL_UPDATED_AT = "updated_at"
         const val COL_MESSAGE_ID = "message_id"
+        const val COL_MESSAGE_ORDER = "message_order"
         const val COL_MESSAGE_SESSION_ID = "session_id"
         const val COL_ROLE = "role"
         const val COL_CONTENT = "content"

@@ -16,6 +16,7 @@ class DefaultContextProjector : ContextProjector {
         sessionId: String,
         history: List<ConversationMessage>,
         records: List<CompactionRecord>,
+        messagesAfter: Map<String, ModelMessage>,
     ): List<ModelMessage> {
         if (history.isEmpty()) return emptyList()
 
@@ -23,7 +24,7 @@ class DefaultContextProjector : ContextProjector {
             .sortedBy { it.createdAt }
 
         if (activeRecords.isEmpty()) {
-            return history.map { it.toModelMessage() }
+            return buildList { history.forEach { addWithCompanion(it, messagesAfter) } }
         }
 
         val result = mutableListOf<ModelMessage>()
@@ -38,12 +39,12 @@ class DefaultContextProjector : ContextProjector {
 
         if (startIndex == null || endIndex == null || startIndex > endIndex) {
             // Cannot cleanly map bounds; fallback to verbatim projection
-            return history.map { it.toModelMessage() }
+            return buildList { history.forEach { addWithCompanion(it, messagesAfter) } }
         }
 
         // 1. Head (all messages before startIndex)
         for (i in 0 until startIndex) {
-            result.add(history[i].toModelMessage())
+            result.addWithCompanion(history[i], messagesAfter)
         }
 
         // 2. Summary node (conversation data, not a host instruction)
@@ -57,13 +58,24 @@ class DefaultContextProjector : ContextProjector {
 ${latestRecord.summary}
 """.trimIndent()
         result.add(ModelMessage(MessageRole.USER, summaryContent))
+        for (i in startIndex..endIndex) {
+            messagesAfter[history[i].id]?.let(result::add)
+        }
 
         // 3. Tail (all messages after endIndex)
         for (i in (endIndex + 1) until history.size) {
-            result.add(history[i].toModelMessage())
+            result.addWithCompanion(history[i], messagesAfter)
         }
 
         return result
+    }
+
+    private fun MutableList<ModelMessage>.addWithCompanion(
+        message: ConversationMessage,
+        messagesAfter: Map<String, ModelMessage>,
+    ) {
+        add(message.toModelMessage())
+        messagesAfter[message.id]?.let { add(it) }
     }
 
     /**

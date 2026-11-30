@@ -2,6 +2,7 @@ package com.cordiact.app.file
 
 import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.file.WorkspaceFileException
+import com.cordiact.core.development.SessionProjectBindings
 import com.cordiact.core.tool.GrantedScopeAccess
 import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
 import com.cordiact.core.tool.ToolArguments
@@ -14,11 +15,17 @@ import com.cordiact.core.tool.ToolParameter
 import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.tool.ToolValueType
+import com.cordiact.core.tool.ToolVisibilityGate
 
 private const val FILE_MANAGER_PLUGIN_ID = "core.file-manager"
 private const val MAX_TEXT_BYTES = 1024 * 1024
+internal const val WORKSPACE_WRITE_TOOL_ID = "workspace.files.write_text"
 
-fun registerWorkspaceFileTools(registry: InMemoryToolDefinitionRegistry, files: WorkspaceFileService) {
+fun registerWorkspaceFileTools(
+    registry: InMemoryToolDefinitionRegistry,
+    files: WorkspaceFileService,
+    sessionProjects: SessionProjectBindings? = null,
+) {
     registry.register(
         ToolDefinition(
             descriptor = ToolDescriptor(
@@ -106,7 +113,7 @@ fun registerWorkspaceFileTools(registry: InMemoryToolDefinitionRegistry, files: 
     registry.register(
         ToolDefinition(
             descriptor = ToolDescriptor(
-                id = "workspace.files.write_text",
+                id = WORKSPACE_WRITE_TOOL_ID,
                 name = "Write workspace text file",
                 description = "Create or replace a UTF-8 text file in the current workspace; replacement requires a matching revision.",
                 inputSchema = ToolInputSchema(
@@ -126,11 +133,26 @@ fun registerWorkspaceFileTools(registry: InMemoryToolDefinitionRegistry, files: 
                 // Writing is never cross-Workspace. A read grant must not silently become a
                 // write grant: `@` authorizes inspection, and letting it mutate another
                 // Workspace would be a permission the user never granted.
-                val mutation = files.write(context.workspaceId, path, text.toByteArray(Charsets.UTF_8), expectedRevision)
+                val selection = context.projectSelection
+                fun rejectProject(): Nothing = throw ToolManagerException(ToolManagerException.Code.CAPABILITY_DENIED,
+                    "Project files require workspace.development.prepare_project_patch and apply_project_patch")
+                if (selection != null) rejectProject()
+                val bytes = text.toByteArray(Charsets.UTF_8)
+                val mutation = if (sessionProjects == null) files.write(context.workspaceId, path, bytes, expectedRevision) else {
+                    sessionProjects.withExpected(context.workspaceId, context.sessionId, null) { project ->
+                        if (project != null) rejectProject()
+                        files.write(context.workspaceId, path, bytes, expectedRevision)
+                    }
+                }
                 toolResult("revision" to (mutation.revision?.let(ToolValue::StringValue) ?: ToolValue.NullValue))
             },
         ),
     )
+    sessionProjects?.let { projects ->
+        registry.registerVisibility(WORKSPACE_WRITE_TOOL_ID, ToolVisibilityGate { activation ->
+            runCatching { projects.withExpected(activation.workspaceId, activation.sessionId, null) { true } }.getOrDefault(false)
+        })
+    }
 }
 
 /**

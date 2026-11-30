@@ -3,8 +3,9 @@ package com.cordiact.subagent
 import com.cordiact.core.conversation.SessionKind
 import com.cordiact.core.conversation.TurnNotice
 import com.cordiact.core.conversation.TurnNoticeSource
-import com.cordiact.core.plugin.ManagedPlugin
-import com.cordiact.core.plugin.PluginSpec
+import com.cordiact.core.inbox.ParentAgentInbox
+import com.cordiact.core.inbox.ParentMessageStatus
+import com.cordiact.core.plugin.PackageAgentContributions
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.AgentRunStore
 import com.cordiact.core.subagent.BackgroundLimits
@@ -14,9 +15,9 @@ import com.cordiact.core.subagent.ChildResult
 import com.cordiact.core.subagent.ChildRun
 import com.cordiact.core.subagent.ChildRunState
 import com.cordiact.core.subagent.ChildSpec
-import com.cordiact.core.subagent.backgroundSubagentPluginSpec
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.toolloop.ToolLoopStop
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -44,7 +45,8 @@ import kotlin.concurrent.withLock
 class BackgroundSubagentRuntime(
     private val runtime: SubagentRuntime,
     private val runs: AgentRunStore,
-    private val limits: BackgroundLimits = BackgroundLimits(),
+    private val parentMessages: ParentAgentInbox,
+    internal val limits: BackgroundLimits = BackgroundLimits(),
     private val clockMillis: () -> Long = System::currentTimeMillis,
     /**
      * Called the moment a child's report is queued, before any parent turn reads it.
@@ -56,39 +58,45 @@ class BackgroundSubagentRuntime(
     private val executor: ExecutorService = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "cordiact-subagent-bg").apply { isDaemon = true }
     },
-) : ManagedPlugin, BackgroundSubagentService, TurnNoticeSource {
-
-    override val spec: PluginSpec = backgroundSubagentPluginSpec()
+) : BackgroundSubagentService, TurnNoticeSource {
 
     @Volatile
-    private var enabled = false
+    private var activation: Any? = null
 
-    override fun onEnable() {
-        enabled = true
+    private val enabled: Boolean get() = activation != null
+
+    internal fun onEnable() {
+        completionLock.withLock { if (activation == null) activation = Any() }
     }
 
-    override fun onDisable() {
+    internal fun onDisable() {
         completionLock.withLock {
-            enabled = false
+            activation = null
             completionChanged.signalAll()
         }
     }
 
-    override fun onUninstall() = onDisable()
-
     /** In-flight work for this process only; the durable record is what survives a restart. */
-    private class LiveRun(val childSessionId: String, val label: String, val parentSessionId: String) {
+    private class LiveRun(
+        record: AgentRunRecord,
+        val preset: PackageAgentContributions.SubagentPreset? = null,
+        var needsRecovery: Boolean = false,
+    ) {
+        val childSessionId = record.sessionId
+        val label = record.label
+        val parentSessionId = record.parentSessionId
+        val startedAtMillis = record.startedAtMillis
         @Volatile var result: ChildResult? = null
-        @Volatile var diagnostic: String? = null
-        @Volatile var closed = false
+        @Volatile var diagnostic = record.diagnostic
+        @Volatile var closed = record.state == ChildRunState.CLOSED
         var worker: Thread? = null // guarded by the run monitor
-        @Volatile var completion = TurnCompletion()
+        @Volatile var completion = TurnCompletion(settled = record.state != ChildRunState.RUNNING)
 
-        @Volatile var state: ChildRunState = ChildRunState.RUNNING
+        @Volatile var state = record.state
     }
 
-    private class TurnCompletion {
-        @Volatile var settled = false
+    private class TurnCompletion(@Volatile var settled: Boolean = false) {
+        val id: UUID = UUID.randomUUID()
     }
 
     private val live = ConcurrentHashMap<String, LiveRun>()
@@ -102,7 +110,7 @@ class BackgroundSubagentRuntime(
     private val slots = Semaphore(limits.maxRunningChildren, true)
 
     override fun spawn(spec: ChildSpec, parent: ToolInvocationContext): ChildRun {
-        check(enabled) { "Background delegation is not enabled" }
+        val acceptedActivation = checkNotNull(activation) { "Background delegation is not enabled" }
         val parentSessionId = parent.sessionId
             ?: error("Delegation requires a calling Session")
 
@@ -156,25 +164,24 @@ class BackgroundSubagentRuntime(
             )
         }
 
-        val run = LiveRun(admitted.sessionId, admitted.label, parentSessionId)
+        val record = AgentRunRecord(
+            sessionId = admitted.sessionId,
+            parentSessionId = parentSessionId,
+            label = admitted.label,
+            state = ChildRunState.RUNNING,
+            startedAtMillis = clockMillis(),
+        )
         try {
-            runs.put(
-                AgentRunRecord(
-                    sessionId = admitted.sessionId,
-                    parentSessionId = parentSessionId,
-                    label = admitted.label,
-                    state = ChildRunState.RUNNING,
-                    startedAtMillis = clockMillis(),
-                ),
-            )
+            runs.put(record)
         } catch (failure: Exception) {
             slots.release()
             throw failure
         }
+        val run = LiveRun(record, admitted.preset)
         live[admitted.sessionId] = run
 
         // The worker owns the slot until its turn finishes.
-        submit(run, admitted)
+        submit(run, admitted, acceptedActivation)
         return describe(run)
     }
 
@@ -184,10 +191,10 @@ class BackgroundSubagentRuntime(
      * Shared by spawn and send so both settle identically: a failure path that only one of them
      * knew about would leave a run looking RUNNING forever.
      */
-    private fun submit(run: LiveRun, admitted: SubagentRuntime.AdmittedChild) {
+    private fun submit(run: LiveRun, admitted: SubagentRuntime.AdmittedChild, acceptedActivation: Any) {
         val completion = run.completion
         try {
-            executor.execute { runToSettle(run, admitted, completion) }
+            executor.execute { runToSettle(run, admitted, completion, acceptedActivation) }
         } catch (_: RejectedExecutionException) {
             try {
                 settle(run, null, "The delegated worker is unavailable")
@@ -197,13 +204,21 @@ class BackgroundSubagentRuntime(
         }
     }
 
-    private fun runToSettle(run: LiveRun, admitted: SubagentRuntime.AdmittedChild, completion: TurnCompletion) {
+    private fun runToSettle(
+        run: LiveRun,
+        admitted: SubagentRuntime.AdmittedChild,
+        completion: TurnCompletion,
+        acceptedActivation: Any,
+    ) {
         try {
             synchronized(run) {
                 if (run.closed) return
                 run.worker = Thread.currentThread()
             }
-            settle(run, runtime.execute(admitted, clockMillis() + limits.runTimeoutMillis), null)
+            val result = runtime.execute(admitted, clockMillis() + limits.runTimeoutMillis) {
+                activation === acceptedActivation && !run.closed
+            }
+            settle(run, result, null)
         } catch (_: InterruptedException) {
             settle(run, null, "The run was interrupted")
             Thread.currentThread().interrupt()
@@ -269,7 +284,8 @@ class BackgroundSubagentRuntime(
 
     override fun states(parent: ToolInvocationContext): List<ChildRun> {
         check(enabled) { "Background delegation is not enabled" }
-        val parentSessionId = parent.sessionId ?: error("Listing requires a calling Session")
+        require(runtime.ownsActiveSession(parent)) { "Listing requires a live session in this workspace" }
+        val parentSessionId = checkNotNull(parent.sessionId)
 
         // Durable rows first: they cover children this process never started (an earlier process
         // finished or abandoned them), which the in-memory map cannot know about.
@@ -293,34 +309,15 @@ class BackgroundSubagentRuntime(
     }
 
     override fun close(parent: ToolInvocationContext, childId: String): ChildRun {
-        check(enabled) { "Background delegation is not enabled" }
-        require(runtime.ownsActiveSession(parent)) { "Closing requires a live session in this workspace" }
-        val parentSessionId = checkNotNull(parent.sessionId)
-        val run = live[childId]
-        // Ownership is checked for live runs too: living in this process is not the same as
-        // belonging to the conversation that is asking, and an id is not a capability.
-        if (run != null && run.parentSessionId != parentSessionId) {
-            throw IllegalArgumentException("Child '$childId' belongs to another conversation")
-        }
-        if (run == null) {
-            val record = requireOwnership(parentSessionId, childId)
-            runs.updateState(childId, ChildRunState.CLOSED)
-            return ChildRun(
-                sessionId = childId,
-                parentSessionId = parentSessionId,
-                label = record.label,
-                state = ChildRunState.CLOSED,
-                startedAtMillis = record.startedAtMillis,
-            )
-        }
-        // Closing a running child aborts it: leaving a turn running that nobody will ever read
-        // is the same as leaking a slot.
+        val run = ownedRun(parent, childId)
         return synchronized(run) {
-            run.closed = true
-            if (run.state == ChildRunState.RUNNING) run.worker?.interrupt()
-            run.state = ChildRunState.CLOSED
-            runs.updateState(childId, ChildRunState.CLOSED)
-            signalSettled(run.completion)
+            if (!run.closed) {
+                runs.updateState(childId, ChildRunState.CLOSED)
+                if (run.state == ChildRunState.RUNNING) run.worker?.interrupt()
+                run.closed = true
+                run.state = ChildRunState.CLOSED
+                signalSettled(run.completion)
+            }
             describe(run)
         }
     }
@@ -344,16 +341,15 @@ class BackgroundSubagentRuntime(
     fun isForgettable(childSessionId: String): Boolean = live[childSessionId]?.closed == true
 
     override fun send(parent: ToolInvocationContext, childId: String, message: String): ChildRun {
-        check(enabled) { "Background delegation is not enabled" }
-        require(runtime.ownsActiveSession(parent)) { "Sending requires a live session in this workspace" }
-        val run = live[childId]?.takeIf { it.parentSessionId == parent.sessionId }
-            ?: throw IllegalArgumentException("Cannot send to an unknown child")
+        val acceptedActivation = checkNotNull(activation) { "Background delegation is not enabled" }
+        val text = validateMessage(message)
+        val run = ownedRun(parent, childId)
         return synchronized(run) {
             require(!run.closed) { "Child $childId was closed and no longer accepts messages" }
             check(run.state != ChildRunState.RUNNING && run.completion.settled) {
-                "Child $childId is still running; wait_children for it to finish before sending"
+                "Child $childId is still running; queue a message or wait for it to finish"
             }
-            val admission = runtime.admitExisting(childId, message, parent)
+            val admission = runtime.admitExisting(childId, text, parent, run.preset, run.needsRecovery)
             if (admission is SubagentRuntime.Admission.Refused) throw IllegalStateException(admission.reason)
             check(slots.tryAcquire()) {
                 "too many delegated tasks are already running (max ${limits.maxRunningChildren})"
@@ -366,10 +362,41 @@ class BackgroundSubagentRuntime(
             }
             run.result = null
             run.diagnostic = null
+            run.needsRecovery = false
             run.completion = TurnCompletion()
             run.state = ChildRunState.RUNNING
-            submit(run, (admission as SubagentRuntime.Admission.Admitted).child)
+            submit(run, (admission as SubagentRuntime.Admission.Admitted).child, acceptedActivation)
             describe(run)
+        }
+    }
+
+    override fun queueMessage(parent: ToolInvocationContext, childId: String, message: String): Long {
+        val text = validateMessage(message)
+        val run = ownedRun(parent, childId)
+        return synchronized(run) {
+            require(!run.closed) { "Child $childId was closed and no longer accepts messages" }
+            require(runtime.ownsActiveChild(parent, childId)) { "Unknown child" }
+            parentMessages.enqueue(
+                workspaceId = parent.workspaceId,
+                senderSessionId = run.parentSessionId,
+                childSessionId = childId,
+                message = text,
+                createdAtMillis = clockMillis(),
+                maxPending = limits.maxQueuedMessagesPerChild,
+            )
+        }
+    }
+
+    override fun messageStatus(parent: ToolInvocationContext, childId: String, messageId: Long): ParentMessageStatus? {
+        check(enabled) { "Background delegation is not enabled" }
+        val parentSessionId = parent.sessionId ?: return null
+        if (!runtime.ownsActiveSession(parent) || !runtime.ownsActiveChild(parent, childId)) return null
+        return parentMessages.messageStatus(parent.workspaceId, parentSessionId, childId, messageId)
+    }
+
+    private fun validateMessage(message: String): String = message.trim().also {
+        require(it.isNotEmpty() && it.length <= limits.maxMessageChars) {
+            "Message must contain 1 to ${limits.maxMessageChars} characters"
         }
     }
 
@@ -424,18 +451,21 @@ class BackgroundSubagentRuntime(
         label = run.label,
         state = run.state,
         result = run.result,
-        startedAtMillis = 0,
+        startedAtMillis = run.startedAtMillis,
         diagnostic = run.diagnostic,
     )
 
-    private fun requireOwnership(parentSessionId: String, childId: String): AgentRunRecord {
-        val record = runs.runOf(childId)
-            ?: throw IllegalArgumentException("Unknown child '$childId'")
-        // A child id from another conversation must not be closable: the id is not a capability.
-        require(record.parentSessionId == parentSessionId) {
-            "Child '$childId' belongs to another conversation"
+    private fun ownedRun(parent: ToolInvocationContext, childId: String): LiveRun {
+        check(enabled) { "Background delegation is not enabled" }
+        require(runtime.ownsActiveSession(parent)) { "This action requires a live session in this workspace" }
+        return live.computeIfAbsent(childId) {
+            val record = runs.runOf(childId)?.takeIf { it.parentSessionId == parent.sessionId }
+                ?: throw IllegalArgumentException("Unknown child")
+            check(record.state != ChildRunState.RUNNING) { "The child's interrupted turn has not been recovered" }
+            LiveRun(record, needsRecovery = true)
+        }.also { run ->
+            require(run.parentSessionId == parent.sessionId) { "Unknown child" }
         }
-        return record
     }
 
     private fun completionNotice(run: LiveRun, result: ChildResult?): ChildNotice {
@@ -445,7 +475,7 @@ class BackgroundSubagentRuntime(
             else -> "Delegated task \"${run.label}\" ended (${run.state})."
         }
         return ChildNotice(
-            id = run.childSessionId,
+            id = "${run.childSessionId}:${run.completion.id}",
             parentSessionId = run.parentSessionId,
             childSessionId = run.childSessionId,
             label = run.label,
@@ -458,8 +488,7 @@ class BackgroundSubagentRuntime(
     private fun enqueue(notice: ChildNotice) {
         synchronized(pending) {
             val list = pending.getOrPut(notice.parentSessionId) { mutableListOf() }
-            // A second notice for the same child replaces the first: the newest outcome is the
-            // true one, and a queue that keeps both would report a failure that was later fixed.
+            // Acknowledgements identify one attempt, including when a child has already restarted.
             list.removeAll { it.id == notice.id }
             list += notice
         }

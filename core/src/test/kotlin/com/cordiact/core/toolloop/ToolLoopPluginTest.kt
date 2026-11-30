@@ -8,6 +8,7 @@ import com.cordiact.core.tool.ToolInvocationContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 private val CONTEXT = ToolInvocationContext(workspaceId = "ws-1")
@@ -180,6 +181,26 @@ class ToolLoopPluginTest {
         assertTrue(outcome is ToolLoopOutcome.Stopped)
         assertEquals(ToolLoopStop.ROUND_LIMIT, outcome.reason)
         assertEquals(3, outcome.rounds)
+    }
+
+    @Test
+    fun workspaceLimitsAreResolvedOncePerTurn() {
+        var workspaceReads = 0
+        var desiredRounds = 2
+        val loop = ToolLoopPlugin(limitsForWorkspace = { workspace, defaults ->
+            assertEquals(CONTEXT.workspaceId, workspace)
+            workspaceReads++
+            defaults.copy(maxRounds = desiredRounds)
+        }).apply { onEnable() }
+
+        val first = loop.run(CONTEXT, emptyList(), dispatcher()) {
+            desiredRounds = 1
+            round("", call("c"))
+        }
+        val second = loop.run(CONTEXT, emptyList(), dispatcher()) { round("", call("c")) }
+        assertEquals(2, assertIs<ToolLoopOutcome.Stopped>(first).rounds)
+        assertEquals(1, assertIs<ToolLoopOutcome.Stopped>(second).rounds)
+        assertEquals(2, workspaceReads)
     }
 
     @Test

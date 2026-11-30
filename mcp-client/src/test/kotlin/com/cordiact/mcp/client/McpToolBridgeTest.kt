@@ -13,6 +13,7 @@ import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDefinition
 import com.cordiact.core.tool.ToolDefinitionRegistry
 import com.cordiact.core.tool.ToolInvocationContext
+import com.cordiact.core.tool.ToolLoadingMode
 import com.cordiact.core.tool.ToolValue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -69,6 +70,7 @@ class McpToolBridgeTest {
         assertNotNull(echo)
         assertEquals("""{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}""", echo.descriptor.rawInputSchemaJson)
         assertEquals("core.mcp.demo", echo.descriptor.ownerPluginId)
+        assertEquals(ToolLoadingMode.DEFERRED, echo.descriptor.loading)
         // The raw MCP name is what goes back over the wire, even though the tool id is normalized.
         assertEquals("echo", echo.descriptor.name)
     }

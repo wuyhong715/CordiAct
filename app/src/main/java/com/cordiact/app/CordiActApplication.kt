@@ -1,6 +1,7 @@
 package com.cordiact.app
 
 import android.app.Application
+import android.os.Build
 import android.util.Log
 import android.os.Process
 import com.cordiact.app.automation.AutomationRuntime
@@ -73,8 +74,8 @@ import com.cordiact.subagent.SubagentRuntime
 import com.cordiact.subagent.BackgroundSubagentRuntime
 import com.cordiact.subagent.OrchestrationPlugin
 import com.cordiact.app.render.registerPreviewTools
-import com.cordiact.subagent.registerSubagentTools
-import com.cordiact.subagent.registerBackgroundSubagentTools
+import com.cordiact.subagent.SubagentPlugin
+import com.cordiact.subagent.BackgroundSubagentPlugin
 import com.cordiact.subagent.registerOrchestrationTools
 import com.cordiact.core.tool.GrantedScope
 import com.cordiact.core.tool.ToolInvocationContext
@@ -180,6 +181,11 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
 
     val modelProviders: ModelProviderRegistryService get() = conversationCatalog.modelProviderRegistryPlugin
     val sessions: SessionManagerService get() = sessionManagerPlugin
+    internal val hostTasks by lazy {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) null else
+            com.cordiact.app.conversation.AndroidHostTaskObservations(this,
+                session = { sessions.getSession(it) }, workspaceActive = { workspaceManager.findSessionWorkspace(it) != null })
+    }
     val tools: ToolManagerService get() = conversationCatalog.toolManagerService
 
     private val skillIndexRenderer = SkillIndexRenderer()
@@ -235,6 +241,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     }
 
     private val toolLoops = WorkspaceToolLoops()
+    private val workspaceDefaults by lazy { com.cordiact.core.settings.WorkspaceDefaults(conversationCatalog.fileManager) }
     private val toolLoopPlugin by lazy {
         ToolLoopPlugin(
             limits = com.cordiact.core.toolloop.ToolLoopLimits(
@@ -242,14 +249,16 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             ),
             gate = toolOutputGate,
             inbox = asyncTurnInbox,
+            parentMessages = conversationStore.parentAgentInbox,
             onReportsDelivered = { items ->
-                // Mid-turn delivery consumed the report; the durable queue must drop it or the
-                // next turn would repeat a child's outcome the model already saw.
-                val bySession = items.groupBy { it.sessionId }
+                // Settlement notices also have a start-of-turn path. Retire the exact notice the loop delivered.
+                val bySession = items.filter { it.kind == com.cordiact.core.inbox.InboxItemKind.CHILD_SETTLED }
+                    .groupBy { it.sessionId }
                 bySession.forEach { (sessionId, delivered) ->
                     runCatching { backgroundSubagents.acknowledgeNotices(sessionId, delivered.map { it.sourceId }) }
                 }
             },
+            limitsForWorkspace = workspaceDefaults::toolLoopLimits,
         )
     }
 
@@ -282,8 +291,8 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         workspaceId: String, model: ModelId, sessionId: String? = null, allowAuthoring: Boolean = false,
     ): List<ModelToolSpec> =
         try {
-            AndroidToolDispatcher.turnSpecs(
-                tools.resolveForTurn(ToolActivationContext(workspaceId, model.providerId, model.modelId, sessionId)),
+            AndroidToolDispatcher.catalogSpecs(
+                tools.resolveCatalog(ToolActivationContext(workspaceId, model.providerId, model.modelId, sessionId)),
             ).filter { spec ->
                 (allowAuthoring || spec.name != com.cordiact.core.plugin.AUTHORED_PLUGIN_TOOL_ID) &&
                     when (spec.name) {
@@ -307,6 +316,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
      * the user to open. The only difference is that the outcome is returned rather than streamed.
      */
     private val childTurnRunner = ChildTurnRunner { request ->
+        val projects = conversationCatalog.sessionProjects
+        val project = request.context.projectSelection?.let {
+            projects.captureTurn(request.context.workspaceId, request.sessionId, it)
+        } ?: projects.withExpected(request.context.workspaceId, request.sessionId, null) { null }
         val outcome = turnService.runTurnToCompletion(
             sessionId = request.sessionId,
             model = request.model,
@@ -314,13 +327,20 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             tools = request.tools,
             toolLoop = toolLoops,
             dispatcher = toolDispatcher,
-            toolContext = request.context,
-            systemContext = request.systemContext,
-            sourceMetadataJson = request.preset?.let { preset -> org.json.JSONObject().apply {
-                put("subagent_preset_id", preset.id)
-                put("subagent_preset_source", preset.source)
-            }.toString() },
-            maySendRound = request.maySendRound,
+            toolContext = request.context.copy(projectSelection = project?.selection,
+                modelProviderId = request.model.providerId, modelId = request.model.modelId),
+            systemContext = listOfNotNull(request.systemContext, project?.modelContext()).joinToString("\n\n").takeIf(String::isNotBlank),
+            sourceMetadataJson = org.json.JSONObject().apply {
+                request.preset?.let { preset ->
+                    put("subagent_preset_id", preset.id)
+                    put("subagent_preset_source", preset.source)
+                }
+                project?.let { put("project_context", org.json.JSONObject(it.receipt())) }
+            }.takeIf { it.length() > 0 }?.toString(),
+            maySendRound = {
+                projects.withExpected(request.context.workspaceId, request.sessionId, project?.selection) {}
+                request.maySendRound?.invoke() != false
+            },
         )
         when (outcome) {
             is ToolLoopOutcome.Completed -> ChildTurnOutcome(outcome.text, ToolLoopStop.COMPLETED)
@@ -370,6 +390,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         BackgroundSubagentRuntime(
             runtime = subagentRuntime,
             runs = conversationStore,
+            parentMessages = conversationStore.parentAgentInbox,
             onReportQueued = ::onChildReportQueued,
         )
     }
@@ -377,8 +398,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     /**
      * A child settled (or spoke). Queue it for the parent and decide whether to wake it.
      *
-     * The durable queue is the authority; the inbox is the mid-turn channel. Both are fed here so
-     * a report reaches the parent whether it is busy or idle.
+     * The same notice can be picked up at turn start or at a round boundary of an active turn.
      */
     private fun onChildReportQueued(notice: ChildNotice) {
         val item = asyncTurnInbox.enqueue(
@@ -423,6 +443,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
      * that quietly runs on an unexpected model would be a surprising bill.
      */
     internal val transcriptChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal val automaticReviewTranscriptChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
     private fun wakeSession(sessionId: String): Boolean {
         if (turnService.isTurnActive(sessionId)) {
@@ -437,10 +458,16 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             return false
         }
         return runCatching {
+            val session = checkNotNull(sessions.getSession(sessionId))
+            val projects = conversationCatalog.sessionProjects
+            val project = projects.captureTurn(session.workspaceId, sessionId)
             turnService.submitWoken(
                 sessionId = sessionId,
                 model = model,
-                systemContext = null,
+                systemContext = project?.modelContext(),
+                projectBound = project != null,
+                checkProject = { projects.withExpected(session.workspaceId, sessionId, project?.selection) {} },
+                projectReceipt = project?.receipt(),
             ) { }
         }.onFailure { Log.e(TAG, "Woken turn for $sessionId failed to start", it) }.isSuccess
     }
@@ -590,11 +617,20 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 }
             },
             approvalGateway = approvalGateway,
+            mayWriteProject = credentialRuntime::permitsWorkspaceWrite,
             extraPlugins = listOf(credentialRuntime.credentialPlugin, credentialRuntime.auditPlugin),
             autoReview = credentialRuntime::reviewTool,
+            reviewHostTask = hostTasks?.let { tasks ->
+                { workspaceId, sessionId, limit, submit ->
+                    val binding = checkNotNull(tasks.get(workspaceId, sessionId)) { "请先为此会话连接宿主任务。" }
+                    val input = com.cordiact.core.development.codeReviewHostTaskInput(workspaceId, tasks.diff(binding), limit)
+                    tasks.withCurrent(binding) { submit(input) }
+                }
+            },
             invalidateSessionResources = { session ->
                 authoredPluginForeground.invalidateSession(session.workspaceId, session.id)
                 authoredPlugins.invalidateSession(session.workspaceId, session.id)
+                hostTasks?.disconnect(session.workspaceId, session.id)
             },
         )
         val toolPreferences = com.cordiact.core.settings.WorkspaceToolPreferences(conversationCatalog.fileManager)
@@ -624,6 +660,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             compactionStore = conversationCatalog.conversationStore,
             contextPolicy = contextPolicy,
             inbox = asyncTurnInbox,
+            parentMessages = conversationStore.parentAgentInbox,
             summaryModelResolver = { conversation ->
                 when (val result = summaryModelStore.resolve(modelAdapterPlugin.models().map { it.id }.toSet(), conversation)) {
                     is com.cordiact.app.experience.settings.ModelRoleResolution.Resolved -> result.model
@@ -633,6 +670,16 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             },
             sensitivePayloads = credentialRuntime.sensitivePayloads,
             beforeUserTurn = conversationCatalog.packageTurnPolicies::check,
+            workspaceGeneration = workspaceDefaults::generationParameters,
+            toolDiscovery = { invocation, query, eligible ->
+                val activation = ToolActivationContext(invocation.workspaceId, invocation.modelProviderId,
+                    invocation.modelId, invocation.sessionId)
+                tools.searchCatalog(activation, query) { definition ->
+                    val id = definition.descriptor.id
+                    id in eligible && definition.registration != null &&
+                        invocation.toolRegistrations[id] === definition.registration
+                }.map { it.descriptor.id }
+            },
         )
         val kernel = conversationCatalog.pluginKernel
         val turnObserver = PluginInstanceId("core.turn-observer")
@@ -653,18 +700,40 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 Log.e(TAG, "Conversation turn observer failed", it)
             }
         }
+        val automaticReviewSettings = com.cordiact.app.conversation.WorkspaceAutomaticCodeReviewSettings(conversationStore)
+        val automaticReviews = com.cordiact.app.conversation.AutomaticProjectReviewRunner(
+            conversationStore.projectPatchOperationStore, automaticReviewSettings, conversationCatalog.sessionProjects, turnService,
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()),
+            notifyTranscript = { synchronized(automaticReviewTranscriptChanges) { automaticReviewTranscriptChanges.value++ } },
+            reportError = { Log.e(TAG, "Automatic project review receipt failed", it) },
+        )
         // Registered here because the tool list is built from the shared registry, and the
         // delegation tools must be in it before the first turn assembles its specs.
         // Always published: the preview window is a session surface, not an integration.
         registerPreviewTools(conversationCatalog.toolRegistry)
         memoryTools.register(conversationCatalog.toolRegistry)
         com.cordiact.app.image.registerImageGenerationTools(this, conversationCatalog.toolRegistry)
-        registerSubagentTools(conversationCatalog.toolRegistry, subagentRuntime)
         registerOrchestrationTools(conversationCatalog.toolRegistry, orchestrationPlugin)
-        registerBackgroundSubagentTools(conversationCatalog.toolRegistry, backgroundSubagents)
         credentialVaultRuntime.registerTools(conversationCatalog.toolRegistry)
         interactionPlugin = conversationCatalog.interactionPlugin
         interactionPlugin.service.attachModelSubmitter(InteractionModelSubmitter { envelope, modelId, parameters, onEvent ->
+            envelope.codeReview?.let { review ->
+                check(envelope.command?.id == com.cordiact.app.conversation.CODE_REVIEW_COMMAND_ID)
+                return@InteractionModelSubmitter turnService.submitCodeReview(
+                    envelope.context.sessionId, modelId, envelope.originalText, review, parameters, onEvent,
+                )
+            }
+            val projects = conversationCatalog.sessionProjects
+            val project = projects.captureTurn(envelope.context.workspaceId, envelope.context.sessionId)
+            val automaticReviewAuthorization = if (project != null && envelope.command == null) {
+                runCatching { automaticReviewSettings.authorization(envelope.context.workspaceId) }.getOrNull()
+            } else null
+            val automaticReviewBudget = automaticReviewAuthorization?.let {
+                runCatching { workspaceDefaults.reviewMaxPatchBytes(envelope.context.workspaceId) }.getOrNull()
+            }
+            val automaticReviewRoute = automaticReviewBudget?.let {
+                runCatching { modelAdapterPlugin.captureRoute(envelope.context.workspaceId, envelope.context.sessionId, modelId) }.getOrNull()
+            }
             // `@` is an authorization, not an attachment. Nothing is read here: the reference
             // opens a range, the model then decides what to fetch through tools, and the grant
             // travels with those calls. Pre-reading would decide the model's research for it and
@@ -708,6 +777,13 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 allowsPluginAuthoring = authoring != null && credentialVaultRuntime.permitsAuthoredPluginChanges(security),
                 authoredPluginTurn = authoring,
                 securityContext = security,
+                projectSelection = project?.selection,
+                foregroundCurrent = authoring?.let { owner -> { owner.isOpen } },
+                appliedPatchReviewInput = if (automaticReviewAuthorization != null && automaticReviewBudget != null) {
+                    { _ -> Unit }
+                } else null,
+                appliedPatchReviewMaxBytes = automaticReviewBudget
+                    ?: com.cordiact.core.development.CodeReviewSource.DEFAULT_PATCH_BYTES,
             )
             val selectedPreset = conversationCatalog.sessionPackagePresets.selection(envelope.context.workspaceId, envelope.context.sessionId)
             val sessionPreset = selectedPreset?.let {
@@ -729,6 +805,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     "Verify consequential facts and use workspace.memory.read for sources."
             val systemContext = listOfNotNull(
                 skillIndexFor(envelope.context.workspaceId, useMemory), packageContext?.text, presetInstructions, memoryInstruction,
+                project?.modelContext(),
             )
                 .joinToString("\n\n").takeIf(String::isNotEmpty)
             turnService.submitWithTools(
@@ -747,6 +824,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     put("original_input", envelope.originalText)
                     put("expanded_input", envelope.submittedText)
                     packageContext?.let { put("plugin_context_sources", org.json.JSONArray(it.sources)) }
+                    project?.let { put("project_context", org.json.JSONObject(it.receipt())) }
                     sessionPreset?.ref?.let { put("session_preset", it.id); put("session_preset_version", it.version); put("session_preset_sha256", it.sha256) }
                 }.toString(),
                 onUserMessagePersisted = {
@@ -758,6 +836,14 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 onModelCallStarted = envelope.onModelCallStarted,
                 referenceContext = memoryReference,
                 sessionPreset = sessionPreset,
+                checkProject = { projects.withExpected(envelope.context.workspaceId, envelope.context.sessionId, project?.selection) {} },
+                reviewMaxBytes = automaticReviewBudget ?: com.cordiact.core.development.CodeReviewSource.DEFAULT_PATCH_BYTES,
+                onAppliedPatchReviewReady = if (project != null && automaticReviewAuthorization != null && automaticReviewRoute != null) {
+                    { reviewModel, sourceReplyId, input ->
+                        automaticReviews.enqueue(project.selection, automaticReviewAuthorization, reviewModel, automaticReviewRoute,
+                            sourceReplyId, input)
+                    }
+                } else null,
                 onEvent = onEvent,
             )
         })
@@ -778,7 +864,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             }
         })
         loopRuntime.onRegister()
-        val systemPlugins = plugins + loopRuntime + automationRuntime.plugins() + sandboxManagerPlugin + subagentRuntime + orchestrationPlugin + backgroundSubagents + pluginManagerPlugin + authoredPluginHost
+        val subagentPlugin = SubagentPlugin(kernel, conversationCatalog.toolContributions, subagentRuntime)
+        val backgroundSubagentPlugin = BackgroundSubagentPlugin(kernel, conversationCatalog.toolContributions, backgroundSubagents)
+        val systemPlugins = plugins + loopRuntime + automationRuntime.plugins() + sandboxManagerPlugin +
+            subagentPlugin + orchestrationPlugin + backgroundSubagentPlugin + pluginManagerPlugin + authoredPluginHost
         bundledDiagnosticPlugins = systemPlugins.filter { BundledConversationPluginCatalog.verifier.isTrustedBundled(it.spec) }
         systemPlugins.forEach(::registerAndEnableSystemPlugin)
         com.cordiact.app.automation.tasks.registerAutomationTaskTools(
@@ -825,11 +914,17 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             com.cordiact.interaction.CommandExecutionResult(completed = true, message = receipt)
         }
         com.cordiact.app.automation.tasks.AutomationTaskScheduling.install(this)
+        runCatching { conversationCatalog.projectPatches?.recoverInterrupted() }
+            .onFailure { Log.e(TAG, "Recovering interrupted project patches failed", it) }
+        runCatching { conversationStore.projectPatchOperationStore.recoverInterruptedReviews() }
+            .onFailure { Log.e(TAG, "Recovering interrupted automatic reviews failed", it) }
         // Nothing can legitimately be RUNNING at startup, so anything that says it is belongs to
         // the process that died. Recovering here queues a notice so the parent learns a child was
         // interrupted instead of waiting for it forever.
-        runCatching { backgroundSubagents.recoverAbandonedRuns() }
-            .onFailure { Log.e(TAG, "Recovering abandoned delegations failed", it) }
+        runCatching {
+            conversationStore.parentAgentInbox.recoverInterruptedClaims()
+            backgroundSubagents.recoverAbandonedRuns()
+        }.onFailure { Log.e(TAG, "Recovering abandoned delegations failed", it) }
         conversationCatalog.pluginManagerService = pluginManagerService()
         // Restore user plugins in the background so slow/offline MCP servers do not block Application.onCreate() or trigger NetworkOnMainThreadException.
         java.util.concurrent.Executors.newSingleThreadExecutor().execute {

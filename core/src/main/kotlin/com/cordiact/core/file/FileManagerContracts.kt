@@ -34,6 +34,9 @@ interface WorkspaceFileBackend {
     fun list(root: java.io.File, relativeDirectory: String, cursor: String?, limit: Int): WorkspaceFilePage
     fun read(root: java.io.File, relativePath: String, offset: Long, maxBytes: Int): WorkspaceFileContent
     fun write(root: java.io.File, relativePath: String, bytes: ByteArray, expectedRevision: String?): WorkspaceFileMutation
+    fun replaceExistingAtomically(
+        root: java.io.File, relativePath: String, bytes: ByteArray, expectedRevision: String, beforeCommit: () -> Unit = {},
+    ): WorkspaceFileMutation = atomicReplacementUnavailable()
     fun delete(root: java.io.File, relativePath: String, expectedRevision: String): WorkspaceFileMutation
     fun move(root: java.io.File, sourceRelativePath: String, destinationRelativePath: String, expectedRevision: String): WorkspaceFileMutation
 }
@@ -42,6 +45,14 @@ interface WorkspaceFileService {
     fun list(workspaceId: String, relativeDirectory: String = "", cursor: String? = null, limit: Int = 100): WorkspaceFilePage
     fun read(workspaceId: String, relativePath: String, offset: Long = 0, maxBytes: Int = MAX_READ_BYTES): WorkspaceFileContent
     fun write(workspaceId: String, relativePath: String, bytes: ByteArray, expectedRevision: String? = null): WorkspaceFileMutation
+    /**
+     * Replaces a regular file at the expected revision. [beforeCommit] runs under the write lock
+     * immediately before the atomic move. It may reject by throwing [WorkspaceFileException].
+     * A provider without atomic replacement must fail without changing the target.
+     */
+    fun replaceExistingAtomically(
+        workspaceId: String, relativePath: String, bytes: ByteArray, expectedRevision: String, beforeCommit: () -> Unit = {},
+    ): WorkspaceFileMutation = atomicReplacementUnavailable()
     fun delete(workspaceId: String, relativePath: String, expectedRevision: String): WorkspaceFileMutation
     fun move(workspaceId: String, sourceRelativePath: String, destinationRelativePath: String, expectedRevision: String): WorkspaceFileMutation
 }
@@ -59,6 +70,9 @@ class WorkspaceFileException(val code: Code, message: String) : RuntimeException
         CURSOR_INVALID,
         STORAGE_FAILURE,
         INVALID_TEXT_ENCODING,
+        ATOMIC_REPLACEMENT_UNAVAILABLE,
+        WRITE_AUTHORIZATION_CHANGED,
+        OPERATION_CANCELLED,
 
         /**
          * A path segment starts with a dot.
@@ -71,6 +85,10 @@ class WorkspaceFileException(val code: Code, message: String) : RuntimeException
         HIDDEN_PATH_NOT_ALLOWED,
     }
 }
+
+private fun atomicReplacementUnavailable(): Nothing = throw WorkspaceFileException(
+    WorkspaceFileException.Code.ATOMIC_REPLACEMENT_UNAVAILABLE, "Atomic file replacement is unavailable",
+)
 
 const val MAX_FILE_BYTES = 10 * 1024 * 1024
 const val MAX_READ_BYTES = 1024 * 1024
@@ -144,6 +162,17 @@ class FileManagerPlugin(
             requireWritable(relativePath)
             backend.write(root, relativePath, bytes.copyOf(), expectedRevision)
         }
+
+    override fun replaceExistingAtomically(
+        workspaceId: String, relativePath: String, bytes: ByteArray, expectedRevision: String, beforeCommit: () -> Unit,
+    ): WorkspaceFileMutation = withRoot(workspaceId) { root ->
+        validatePath(relativePath, allowRoot = false)
+        if (bytes.size > MAX_FILE_BYTES) {
+            throw fileFailure(WorkspaceFileException.Code.SIZE_LIMIT_EXCEEDED, "File size limit exceeded")
+        }
+        requireWritable(relativePath)
+        backend.replaceExistingAtomically(root, relativePath, bytes.copyOf(), expectedRevision, beforeCommit)
+    }
 
     override fun delete(workspaceId: String, relativePath: String, expectedRevision: String): WorkspaceFileMutation =
         withRoot(workspaceId) { root ->

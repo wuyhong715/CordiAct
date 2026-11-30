@@ -1,5 +1,6 @@
 package com.cordiact.core.tool
 
+import com.cordiact.core.conversation.ModelMessage
 import com.cordiact.core.conversation.ToolHistoryFormat
 import com.cordiact.core.conversation.ToolHistoryProvenance
 import com.cordiact.core.conversation.ToolHistorySource
@@ -133,6 +134,59 @@ data class ToolDescriptor(
      * cannot reach an execution backend.
      */
     val execution: ToolExecutionMetadata? = null,
+    /** Controls whether the schema is sent on the first model request. */
+    val loading: ToolLoadingMode = ToolLoadingMode.DIRECT,
+    /** Additional terms exposed to the host-only tool catalog search. */
+    val searchKeywords: Set<String> = emptySet(),
+)
+
+/** Model-facing tool loading policy. DIRECT preserves the legacy full catalog behavior. */
+enum class ToolLoadingMode { DIRECT, DEFERRED }
+
+/** Reserved model-visible discovery tool. It is synthesized by the conversation host. */
+const val TOOL_SEARCH_TOOL_ID = "tool_search"
+const val MAX_TOOL_SEARCH_QUERY_CHARS = 256
+
+/**
+ * Selects which registered tools are initially advertised to a model.
+ *
+ * The policy is deliberately data-only so a workspace configuration file can construct it
+ * without depending on the registry or provider modules. Explicit [directToolIds] take
+ * precedence over every deferred rule, which makes a small always-available core possible
+ * when [deferByDefault] is enabled.
+ */
+data class ToolCatalogPolicy(
+    val deferByDefault: Boolean = false,
+    val deferredToolIds: Set<String> = emptySet(),
+    val deferredOwnerPluginIds: Set<String> = emptySet(),
+    val directToolIds: Set<String> = emptySet(),
+    val searchResultLimit: Int = 8,
+) {
+    init {
+        require(searchResultLimit in SEARCH_RESULT_RANGE) { "Invalid tool catalog search limit" }
+        require(sequenceOf(deferredToolIds, directToolIds, deferredOwnerPluginIds).flatten().all(ID::matches)) {
+            "Invalid tool catalog ID"
+        }
+    }
+
+    fun loadingFor(descriptor: ToolDescriptor): ToolLoadingMode = when {
+        descriptor.id in directToolIds -> ToolLoadingMode.DIRECT
+        descriptor.loading == ToolLoadingMode.DEFERRED || deferByDefault ||
+            descriptor.id in deferredToolIds || descriptor.ownerPluginId in deferredOwnerPluginIds ->
+            ToolLoadingMode.DEFERRED
+        else -> ToolLoadingMode.DIRECT
+    }
+
+    internal companion object {
+        val SEARCH_RESULT_RANGE = 1..64
+        private val ID = Regex("[a-z0-9][a-z0-9._-]{1,127}")
+    }
+}
+
+/** Host-only snapshot of the definitions available to this turn. */
+data class ToolCatalogSnapshot(
+    val direct: List<ToolDefinition>,
+    val deferred: List<ToolDefinition>,
 )
 
 data class ToolAvailability(
@@ -200,8 +254,21 @@ data class ToolInvocationContext(
     @Transient internal val historyInvocation: ToolHistoryInvocation? = null,
     /** Host-only gate for a child whose tool catalog was explicitly narrowed by a preset. */
     @Transient val delegatedToolAdmission: ((String) -> Boolean)? = null,
+    /** Persisted input ID used by the delegated loop to bind parent guidance receipts. */
+    @Transient val delegatedInputMessageId: String? = null,
+    /** Host budget check for a delegated request including candidate parent guidance. */
+    @Transient val fitsModelInput: ((messages: List<ModelMessage>, includeTools: Boolean) -> Boolean)? = null,
     /** Remaining model input allocated to new tool output in this turn. */
     @Transient val toolOutputContextTokens: Int? = null,
+    /** Host-selected developer tool scope, frozen for this turn. */
+    @Transient val projectSelection: com.cordiact.core.development.SessionProjectSelection? = null,
+    /** Lock-free foreground turn liveness, supplied by the host and cleared upon delegation. */
+    @Transient val foregroundCurrent: (() -> Boolean)? = null,
+    /** Revalidates this invocation after its own approval. Issued only to host-approved writes. */
+    @Transient val recheckApprovedWrite: (() -> Unit)? = null,
+    /** Exact patch evidence stays in the foreground turn until its reply settles. */
+    @Transient val appliedPatchReviewInput: ((com.cordiact.core.development.CodeReviewInput) -> Unit)? = null,
+    @Transient val appliedPatchReviewMaxBytes: Int = com.cordiact.core.development.CodeReviewSource.DEFAULT_PATCH_BYTES,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =
@@ -279,7 +346,13 @@ fun interface ToolCapabilityGate {
 }
 
 /** One global definition and its optional per-turn policy, installed together by the host. */
-data class GlobalToolPublication(val definition: ToolDefinition, val visibility: ToolVisibilityGate? = null)
+data class GlobalToolPublication(
+    val definition: ToolDefinition,
+    val visibility: ToolVisibilityGate?,
+    val hostEffect: com.cordiact.core.security.ToolEffectClass?,
+) {
+    constructor(definition: ToolDefinition, visibility: ToolVisibilityGate? = null) : this(definition, visibility, null)
+}
 
 interface ToolDefinitionRegistry {
     fun register(definition: ToolDefinition)
@@ -335,8 +408,8 @@ class InMemoryToolDefinitionRegistry : ToolDefinitionRegistry {
 
     @Synchronized override fun publishGlobalBatch(entries: List<GlobalToolPublication>): AutoCloseable {
         val staged = linkedMapOf<String, Pair<ToolDefinition, ToolVisibilityGate?>>()
-        for ((definition, visibility) in entries) {
-            val bound = bind(definition, globalScope, hostEffect = null)
+        for ((definition, visibility, hostEffect) in entries) {
+            val bound = bind(definition, globalScope, hostEffect)
             val id = bound.descriptor.id
             require(id !in staged) { "Duplicate tool '$id' in global publication" }
             require(definitions[id].orEmpty().keys.none(globalScope::overlaps)) {
@@ -469,10 +542,11 @@ class InMemoryToolDefinitionRegistry : ToolDefinitionRegistry {
     private fun snapshotDescriptor(descriptor: ToolDescriptor) = descriptor.copy(
         inputSchema = descriptor.inputSchema.copy(parameters = descriptor.inputSchema.parameters.toList()),
         requiredCapabilities = descriptor.requiredCapabilities.toSet(),
+        searchKeywords = descriptor.searchKeywords.toSet(),
     )
 
     private fun validateDescriptor(descriptor: ToolDescriptor) {
-        require(TOOL_ID.matches(descriptor.id)) { "Invalid tool id" }
+        require(TOOL_ID.matches(descriptor.id) && descriptor.id != TOOL_SEARCH_TOOL_ID) { "Invalid tool id" }
         require(descriptor.name.isNotBlank() && descriptor.name.length <= MAX_NAME_LENGTH) { "Invalid tool name" }
         require(descriptor.description.length <= MAX_DESCRIPTION_LENGTH) { "Tool description is too long" }
         require(descriptor.ownerPluginId.matches(PLUGIN_ID)) { "Invalid tool owner plugin id" }
@@ -492,6 +566,9 @@ class InMemoryToolDefinitionRegistry : ToolDefinitionRegistry {
             }
         }
         require(descriptor.requiredCapabilities.none(String::isBlank)) { "Invalid tool capability id" }
+        require(descriptor.searchKeywords.size <= 32 && descriptor.searchKeywords.all { it.isNotBlank() && it.length <= 120 }) {
+            "Tool search keywords are invalid"
+        }
     }
 
     private fun validateParameter(parameter: ToolParameter) {
@@ -562,6 +639,17 @@ interface ToolManagerService {
 
     /** Host-only catalog; use these identities when dispatching calls from the advertised turn. */
     fun resolveForTurn(activation: ToolActivationContext): List<ToolDefinition>
+
+    /** Returns the direct and deferred definitions from one authorization snapshot. */
+    fun resolveCatalog(activation: ToolActivationContext): ToolCatalogSnapshot =
+        ToolCatalogSnapshot(resolveForTurn(activation), emptyList())
+
+    /** Searches the authorized catalog without exposing deferred schemas to the model. */
+    fun searchCatalog(
+        activation: ToolActivationContext,
+        query: String,
+        eligible: (ToolDefinition) -> Boolean = { true },
+    ): List<ToolDefinition> = emptyList()
     fun invoke(context: ToolInvocationContext, toolId: String, arguments: ToolArguments): ToolResult
 }
 
@@ -589,11 +677,13 @@ class ToolManagerPlugin(
     private val capabilities: ToolCapabilityGate = ToolCapabilityGate { _, required -> required.isEmpty() },
     private val executionPolicy: ToolExecutionAuthorizationPolicy = ToolExecutionAuthorizationPolicy(null),
     private val accessPolicy: com.cordiact.core.security.EnvelopeToolAccessPolicy? = null,
-    private val autoReview: ((com.cordiact.core.security.SecurityContext, String, ToolArguments, () -> ToolResult) -> ToolResult)? = null,
+    private val autoReview: ((com.cordiact.core.security.SecurityContext, String, com.cordiact.core.security.ToolEffectClass, ToolArguments, () -> ToolResult) -> ToolResult)? = null,
     /** Optional workspace veto. The returned guard checks the policy used by this attempt. */
     private val toolPreflight: ((String, ToolDescriptor, ToolArguments) -> (() -> Unit))? = null,
     /** Authoritative host lookup. Without it no session-scoped contribution is visible. */
     private val sessionWorkspace: (String) -> String? = { null },
+    /** Workspace-configurable direct/deferred policy. The default keeps every tool direct. */
+    private val catalogPolicy: (String) -> ToolCatalogPolicy = { ToolCatalogPolicy() },
 ) : ManagedPlugin, ToolManagerService {
     override val spec: PluginSpec = toolManagerPluginSpec()
     @Volatile private var enabled = false
@@ -675,6 +765,29 @@ class ToolManagerPlugin(
         }
     }
 
+    override fun resolveCatalog(activation: ToolActivationContext): ToolCatalogSnapshot {
+        val policy = catalogPolicy(activation.workspaceId)
+        val (direct, deferred) = resolveForTurn(activation).partition {
+            policy.loadingFor(it.descriptor) == ToolLoadingMode.DIRECT
+        }
+        return ToolCatalogSnapshot(direct, deferred)
+    }
+
+    override fun searchCatalog(
+        activation: ToolActivationContext,
+        query: String,
+        eligible: (ToolDefinition) -> Boolean,
+    ): List<ToolDefinition> {
+        val policy = catalogPolicy(activation.workspaceId)
+        return rankToolSearch(
+            resolveForTurn(activation).asSequence().filter {
+                eligible(it) && policy.loadingFor(it.descriptor) == ToolLoadingMode.DEFERRED
+            },
+            query,
+            policy.searchResultLimit,
+        )
+    }
+
     override fun invoke(context: ToolInvocationContext, toolId: String, arguments: ToolArguments): ToolResult =
         invokeFrozen(context, toolId, ToolArguments(arguments.values.mapValues { freezeValue(it.value) }))
 
@@ -718,17 +831,18 @@ class ToolManagerPlugin(
         if (accessPolicy != null && securityContext == null) {
             throw failure(ToolManagerException.Code.APPROVAL_DENIED, "SECURITY_CONTEXT_REQUIRED")
         }
-        var requiresReview = false
+        val hostEffect = definition.registration?.hostEffect
+        var reviewEffect: com.cordiact.core.security.ToolEffectClass? = null
         if (accessPolicy != null && securityContext != null) {
             when (val access = accessPolicy.evaluate(
-                securityContext, descriptor.id, descriptor.ownerPluginId, definition.registration?.hostEffect,
+                securityContext, descriptor.id, descriptor.ownerPluginId, hostEffect,
             )) {
                 is com.cordiact.core.security.ToolAccessDecision.Deny -> throw failure(
                     ToolManagerException.Code.APPROVAL_DENIED,
                     access.reasonCode,
                 )
                 com.cordiact.core.security.ToolAccessDecision.Allow -> Unit
-                com.cordiact.core.security.ToolAccessDecision.RequireReview -> requiresReview = true
+                is com.cordiact.core.security.ToolAccessDecision.RequireReview -> reviewEffect = access.effect
             }
         }
 
@@ -778,7 +892,14 @@ class ToolManagerPlugin(
             policyGuard?.invoke()
             // The executor receives its authorization context, never the loop's event channel
             // or receipt identity. A nested call is not the tool shown on this trace row.
-            definition.executor.invoke(context.copy(onEvent = null, historyInvocation = null), arguments)
+            definition.executor.invoke(context.copy(onEvent = null, historyInvocation = null,
+                appliedPatchReviewInput = context.appliedPatchReviewInput.takeIf {
+                    hostEffect == com.cordiact.core.security.ToolEffectClass.APPROVED_WORKSPACE_WRITE
+                },
+                recheckApprovedWrite = if (hostEffect == com.cordiact.core.security.ToolEffectClass.APPROVED_WORKSPACE_WRITE) {
+                    { recheck(); policyGuard?.invoke() }
+                } else null,
+            ), arguments)
         }
         val executedResult = java.util.concurrent.atomic.AtomicReference<ToolResult?>()
         val execute = {
@@ -786,9 +907,9 @@ class ToolManagerPlugin(
             else synchronized(serializedExecution) { executeWithTimeout(descriptor.timeoutMs, invokeExecutor) })
                 .also(executedResult::set)
         }
-        val result = if (requiresReview) {
+        val result = if (reviewEffect != null) {
             val reviewer = autoReview ?: throw failure(ToolManagerException.Code.APPROVAL_DENIED, "AUTO_REVIEW_UNAVAILABLE")
-            reviewer(requireNotNull(securityContext), descriptor.id, arguments, execute)
+            reviewer(requireNotNull(securityContext), descriptor.id, reviewEffect, arguments, execute)
         } else execute()
         try {
             recheck()

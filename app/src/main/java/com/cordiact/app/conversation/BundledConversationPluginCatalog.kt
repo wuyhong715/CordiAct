@@ -60,6 +60,8 @@ import com.cordiact.core.context.SpillStore
 import com.cordiact.core.context.StandardSpillStore
 import com.cordiact.core.context.registerContextTools
 import com.cordiact.core.development.DevelopmentService
+import com.cordiact.core.development.GitHubPullRequestReviewSource
+import com.cordiact.core.development.PullRequestReviewSource
 import com.cordiact.core.jobs.DefaultJobRegistry
 import com.cordiact.core.jobs.JobRegistry
 import com.cordiact.core.jobs.registerJobTools
@@ -244,6 +246,16 @@ class BundledConversationPlugins private constructor(
         private set
     val interactionService: InteractionService get() = interactionPlugin.service
     val fileManager: WorkspaceFileService get() = fileManagerPlugin
+    internal val workspaceProjects = com.cordiact.core.development.WorkspaceProjectBindings(
+        fileManager, AndroidWorkspaceProjectStore(conversationStore), fileManagerPlugin.projectedDirectory,
+    )
+    internal val projectImports = com.cordiact.core.development.ProjectImportService(workspaceManager::resolveRoot, workspaceProjects)
+    internal val workspaceDevelopment = DevelopmentService(fileManager, fileManagerPlugin.projectedDirectory)
+    internal val sessionProjects = com.cordiact.core.development.SessionProjectBindings(
+        workspaceProjects, conversationStore.sessionProjectStore, fileManager, workspaceDevelopment,
+        sessionFor = conversationStore::get,
+        workspaceActive = { workspaceManager.findSessionWorkspace(it) != null },
+    )
     lateinit var skillPlugin: SkillPlugin
         private set
     lateinit var toolManagerPlugin: ToolManagerPlugin
@@ -385,19 +397,44 @@ class BundledConversationPlugins private constructor(
     val jobRegistry: JobRegistry by lazy {
         DefaultJobRegistry(spillStore = spillStore, jobStore = conversationStore)
     }
+    internal var projectPatches: com.cordiact.core.development.ProjectPatchService? = null
+        private set
 
     fun create(
         approvalGateway: com.cordiact.core.action.ApprovalGateway? = null,
-        autoReview: ((com.cordiact.core.security.SecurityContext, String, com.cordiact.core.tool.ToolArguments, () -> com.cordiact.core.tool.ToolResult) -> com.cordiact.core.tool.ToolResult)? = null,
+        autoReview: ((com.cordiact.core.security.SecurityContext, String, com.cordiact.core.security.ToolEffectClass, ToolArguments, () -> ToolResult) -> ToolResult)? = null,
         stateLookup: ToolPluginStateLookup,
         extraPlugins: List<ManagedPlugin> = emptyList(),
         capabilityGate: com.cordiact.core.tool.ToolCapabilityGate = com.cordiact.core.tool.ToolCapabilityGate { _, required -> required.isEmpty() },
         invalidateSessionResources: (com.cordiact.core.conversation.ConversationSession) -> Unit = {},
+        mayWriteProject: (com.cordiact.core.security.SecurityContext) -> Boolean = { false },
+        pullRequestReviews: PullRequestReviewSource = GitHubPullRequestReviewSource(),
+        reviewHostTask: ((String, String, Int, (com.cordiact.core.development.CodeReviewInput) -> com.cordiact.core.conversation.ModelCall) ->
+            com.cordiact.core.conversation.ModelCall)? = null,
     ): List<ManagedPlugin> {
         registerContextTools(registry, spillStore)
         registerJobTools(registry, jobRegistry)
-        registerWorkspaceFileTools(registry, fileManager)
-        registerDevelopmentTools(registry, DevelopmentService(fileManager, fileManagerPlugin.projectedDirectory))
+        registerWorkspaceFileTools(registry, fileManager, sessionProjects)
+        registerDevelopmentTools(registry, workspaceDevelopment, sessionProjects)
+        if (approvalGateway != null) {
+            val patches = com.cordiact.core.development.ProjectPatchService(fileManager, workspaceProjects,
+                sessionProjects, conversationStore.projectPatchOperationStore, approvalGateway)
+            projectPatches = patches
+            fun isUserSession(activation: com.cordiact.core.tool.ToolActivationContext): Boolean {
+                val session = activation.sessionId?.let(conversationStore::get) ?: return false
+                return session.workspaceId == activation.workspaceId && session.kind == com.cordiact.core.conversation.SessionKind.USER &&
+                    session.archivedAtMillis == null
+            }
+            com.cordiact.app.file.registerProjectPatchTools(registry, patches,
+                projectVisible = { activation -> isUserSession(activation) &&
+                    activation.sessionId?.let(conversationStore.sessionProjectStore::selection) != null },
+                statusVisible = { activation -> isUserSession(activation) && activation.sessionId?.let { sessionId ->
+                    conversationStore.sessionProjectStore.selection(sessionId) != null ||
+                        patches.recent(activation.workspaceId, sessionId, limit = 1).isNotEmpty()
+                } == true },
+                mayWrite = mayWriteProject,
+            )
+        }
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
         registerSkillTools(registry, skillPlugin)
         toolManagerPlugin = ToolManagerPlugin(
@@ -409,6 +446,7 @@ class BundledConversationPlugins private constructor(
             executionPolicy = com.cordiact.core.tool.ToolExecutionAuthorizationPolicy(approvalGateway),
             autoReview = autoReview,
             toolPreflight = packageToolPolicies::preflight,
+            catalogPolicy = com.cordiact.core.settings.WorkspaceDefaults(fileManager)::toolCatalogPolicy,
             sessionWorkspace = { id -> conversationStore.get(id)?.takeIf { it.archivedAtMillis == null }?.workspaceId },
             accessPolicy = com.cordiact.core.security.EnvelopeToolAccessPolicy(
                 com.cordiact.app.security.BuiltInToolEffectClassifier(),
@@ -590,6 +628,8 @@ class BundledConversationPlugins private constructor(
                         .execute(envelope, modelId, submitter, onEvent)
                 },
             ),
+            codeReviewCommand(fileManager, fileManagerPlugin.projectedDirectory, workspaceProjects, sessionProjects, pullRequestReviews,
+                projectImports::reviewChanges, reviewHostTask),
         )
         val memoryCommand = openMemorySettings?.let { showMemorySettings ->
             CommandDescriptor(

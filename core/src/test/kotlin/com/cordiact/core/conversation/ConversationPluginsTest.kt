@@ -107,6 +107,28 @@ class ConversationPluginsTest {
     }
 
     @Test
+    fun capturedRouteRejectsAReplacementBeforeDispatch() {
+        val plugin = ModelAdapterPlugin().apply { onEnable() }
+        val first = FakeBackend("test-provider")
+        plugin.attachBackend("provider.test", first)
+        val route = requireNotNull(plugin.captureRoute("workspace-1", "session-1", first.descriptor.id))
+        plugin.detachBackend("provider.test", "test-provider")
+        plugin.attachBackend("provider.replacement", FakeBackend("test-provider"))
+
+        val events = mutableListOf<ModelEvent>()
+        plugin.generate(request().copy(workspaceId = "workspace-1", routePin = route), events::add)
+        assertEquals(listOf("route_changed"), events.map { (it as ModelEvent.Failed).code })
+
+        // A fresh route is accepted, but the opaque capability never reaches the provider.
+        val second = FakeBackend("test-provider")
+        plugin.detachBackend("provider.replacement", "test-provider")
+        plugin.attachBackend("provider.second", second)
+        val current = requireNotNull(plugin.captureRoute("workspace-1", "session-1", second.descriptor.id))
+        plugin.generate(request().copy(workspaceId = "workspace-1", routePin = current), events::add)
+        assertEquals(null, second.lastRoutePin)
+    }
+
+    @Test
     fun sessionManagerUsesStableGeneratedIdAndWorkspaceScopedStore() {
         val store = FakeSessionStore()
         val plugin = SessionManagerPlugin(
@@ -166,8 +188,10 @@ class ConversationPluginsTest {
 
     private class FakeBackend(override val providerId: String) : ModelBackend {
         val descriptor = ModelDescriptor(ModelId(providerId, "echo-v1"), "Echo v1")
+        var lastRoutePin: ModelRoutePin? = null
         override fun models() = listOf(descriptor)
         override fun generate(request: ModelGenerationRequest, onEvent: (ModelEvent) -> Unit): ModelCall {
+            lastRoutePin = request.routePin
             onEvent(ModelEvent.Delta("Hello"))
             onEvent(ModelEvent.Completed(inputTokens = 2, outputTokens = 1))
             return ModelCall {}

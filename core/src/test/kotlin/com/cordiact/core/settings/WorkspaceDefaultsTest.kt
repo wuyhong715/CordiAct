@@ -1,13 +1,17 @@
 package com.cordiact.core.settings
 
+import com.cordiact.core.conversation.GenerationParameters
 import com.cordiact.core.conversation.ModelDescriptor
 import com.cordiact.core.conversation.ModelId
 import com.cordiact.core.conversation.ReasoningEffort
+import com.cordiact.core.development.CodeReviewSource
 import com.cordiact.core.file.WorkspaceFileContent
 import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileMutation
 import com.cordiact.core.file.WorkspaceFilePage
 import com.cordiact.core.file.WorkspaceFileService
+import com.cordiact.core.tool.ToolCatalogPolicy
+import com.cordiact.core.toolloop.ToolLoopLimits
 import kotlin.test.*
 
 class WorkspaceDefaultsTest {
@@ -56,6 +60,76 @@ keep = true""")
         defaults.setPreset("a", revision, null)
         assertNull(defaults.read("a").presetId)
         assertEquals(ReasoningEffort.AUTO, defaults.read("a").effort)
+    }
+
+    @Test fun `review budget is bounded and scoped to the selected workspace`() {
+        val path = WorkspaceDefaults.Document.AGENT.path
+        assertEquals(CodeReviewSource.DEFAULT_PATCH_BYTES, defaults.reviewMaxPatchBytes("a"))
+        files.external("a", path, "[review]\nmaxPatchBytes = 2000")
+        assertEquals(2000, defaults.reviewMaxPatchBytes("a"))
+        assertEquals(CodeReviewSource.DEFAULT_PATCH_BYTES, defaults.reviewMaxPatchBytes("b"))
+        files.external("a", path, "[review]\nmaxPatchBytes = 200000")
+        assertFailsWith<IllegalArgumentException> { defaults.reviewMaxPatchBytes("a") }
+    }
+
+    @Test fun `generation settings follow workspace file edits and invalid values are visible in settings`() {
+        val settings = """[generation]
+            |temperature = 0
+            |topP = 0.75
+            |maxOutputTokens = 1200
+        """.trimMargin()
+        val revision = files.external("a", document.path, settings)
+        val expected = GenerationParameters(temperature = 0.0, topP = 0.75, maxOutputTokens = 1200)
+        assertEquals(expected, defaults.generationParameters("a"))
+        assertEquals(expected, defaults.read("a").generation)
+        assertNull(defaults.generationParameters("b"))
+
+        defaults.setEffort("a", revision, ReasoningEffort.LOW)
+        assertEquals(expected, defaults.generationParameters("a"))
+        files.external("a", document.path, settings.replace("1200", "120000000000"))
+        assertNull(defaults.generationParameters("a"))
+        assertEquals(setOf(document), defaults.read("a").errors)
+    }
+
+    @Test fun `tool loop settings use workspace limits and reject values outside host bounds`() {
+        val host = ToolLoopLimits(maxResultChars = 8_000)
+        val path = WorkspaceDefaults.Document.AGENT.path
+        files.external("a", path, "[toolLoop]\nmaxRounds = 3\nmaxToolCalls = 10\nmaxResultChars = 2000\nfoldToolResultsAfter = 0")
+        assertEquals(ToolLoopLimits(3, 10, 2000, 0), defaults.toolLoopLimits("a", host))
+        assertEquals(host, defaults.toolLoopLimits("b", host))
+        files.external("a", path, "[toolLoop]\nmaxRounds = 3\nmaxResultChars = 8001")
+        assertEquals(host.copy(maxRounds = 3), defaults.toolLoopLimits("a", host))
+        files.external("a", path, "[toolLoop]\nmaxRounds = 0")
+        assertEquals(host, defaults.toolLoopLimits("a", host))
+        assertEquals(setOf(WorkspaceDefaults.Document.AGENT), defaults.read("a").errors)
+    }
+
+    @Test fun `tool catalog policy is reloaded per workspace and invalid input is visible`() {
+        val doc = WorkspaceDefaults.Document.AGENT
+        val config = """
+            [toolCatalog]
+            deferByDefault = true
+            directToolIds = ["workspace.files.list"]
+            deferredToolIds = ["search.web"]
+            deferredOwnerPluginIds = ["pkg.fixture"]
+            searchResultLimit = 2
+        """.trimIndent()
+        val revision = files.external("a", doc.path, config)
+        val expected = ToolCatalogPolicy(
+            deferByDefault = true,
+            directToolIds = setOf("workspace.files.list"),
+            deferredToolIds = setOf("search.web"),
+            deferredOwnerPluginIds = setOf("pkg.fixture"),
+            searchResultLimit = 2,
+        )
+        assertEquals(expected, defaults.toolCatalogPolicy("a"))
+        assertEquals(ToolCatalogPolicy(), defaults.toolCatalogPolicy("b"))
+        defaults.setPreset("a", revision, "reviewer")
+        assertEquals(expected, defaults.toolCatalogPolicy("a"))
+
+        files.external("a", doc.path, config.replace("searchResultLimit = 2", "searchResultLimit = 65"))
+        assertEquals(ToolCatalogPolicy(), defaults.toolCatalogPolicy("a"))
+        assertEquals(setOf(doc), defaults.read("a").errors)
     }
 
     @Test fun `file overrides cannot change the provider used by a new conversation`() {

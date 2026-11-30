@@ -31,6 +31,11 @@ import androidx.compose.ui.unit.sp
 import com.cordiact.app.experience.composer.Motion
 import com.cordiact.app.experience.composer.motionDuration
 import com.cordiact.app.experience.model.*
+import com.cordiact.core.development.AppliedPatchReviewEvidence
+import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.HostTaskReviewEvidence
+import com.cordiact.core.development.ImportedProjectReviewEvidence
+import com.cordiact.core.development.PullRequestReviewEvidence
 import com.cordiact.core.plugin.ExtensionPackageMessageEvent
 import com.cordiact.interaction.WorkspaceClientContributions.MessageNode
 import kotlinx.coroutines.launch
@@ -45,6 +50,7 @@ fun TranscriptView(
     onOpenApprovalQueue: (() -> Unit)? = null,
     onOpenTrace: (() -> Unit)? = null,
     messageNodes: (ExtensionPackageMessageEvent) -> List<MessageNode> = { emptyList() },
+    onForkReply: ((String) -> Unit)? = null,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -130,7 +136,9 @@ fun TranscriptView(
                 modifier = Modifier.fillMaxSize().nestedScroll(connection).testTag("transcript"),
             ) {
                 items(state.turns, key = { it.id }, contentType = { "turn" }) { turn ->
-                    TurnView(turn, onInspect, onOpenTrace = onOpenTrace, messageNodes = messageNodes)
+                    val replyId = turn.completedReplyId
+                    TurnView(turn, onInspect, onOpenTrace = onOpenTrace, messageNodes = messageNodes,
+                        onFork = if (replyId != null && onForkReply != null) ({ onForkReply(replyId) }) else null)
                 }
                 if (state.currentApprovals.isNotEmpty() && onDecideApproval != null) {
                     items(state.currentApprovals, key = { "inline-ap:${it.id}" }, contentType = { "approval" }) { req ->
@@ -231,7 +239,7 @@ private fun Suggestion(title: String, prompt: String, icon: GlyphName, onPrompt:
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, onOpenTrace: (() -> Unit)? = null,
-    messageNodes: (ExtensionPackageMessageEvent) -> List<MessageNode> = { emptyList() }) {
+    messageNodes: (ExtensionPackageMessageEvent) -> List<MessageNode> = { emptyList() }, onFork: (() -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     var contextSourcesOpen by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -263,6 +271,8 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
             Text("子 Agent 预设 · ${preset.id} · ${preset.source}", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (turn.isAutomaticCodeReview) Text("自动代码审查", style = MaterialTheme.typography.titleSmall)
+        turn.reviewSnapshot?.let { ReviewSnapshotDetails(it) }
         if (turn.packageContextSources.isNotEmpty()) {
             TextButton(onClick = { contextSourcesOpen = true }) { Text("插件上下文 · ${turn.packageContextSources.size} 项") }
         }
@@ -292,7 +302,7 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
             }
         }
         turn.error?.let { ErrorStrip(it) }
-        if (!turn.isRunning && turn.answer.isNotEmpty()) {
+        if (!turn.isRunning && !turn.isAutomaticCodeReview && turn.answer.isNotEmpty()) {
             PackageMessageNodes(messageNodes(ExtensionPackageMessageEvent.ASSISTANT))
         }
         if (!turn.isRunning) {
@@ -315,12 +325,63 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
                         AppGlyph(GlyphName.Trace, "查看执行轨迹", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                if (onFork != null) IconButton(onClick = onFork, modifier = Modifier.size(44.dp)) {
+                    AppGlyph(GlyphName.Branch, "从此处创建会话分支", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (turn.answer.isNotEmpty()) IconButton(onClick = { clipboard.setText(AnnotatedString(turn.answer)) }, modifier = Modifier.size(44.dp)) {
                     AppGlyph(GlyphName.Copy, "复制回复", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ReviewSnapshotDetails(evidence: CodeReviewSnapshot) {
+    var open by remember(evidence) { mutableStateOf(false) }
+    val target = when (evidence) {
+        is PullRequestReviewEvidence -> "${evidence.repository} #${evidence.number}"
+        is ImportedProjectReviewEvidence -> evidence.path
+        is AppliedPatchReviewEvidence -> evidence.path
+        is HostTaskReviewEvidence -> "${evidence.projectId} / ${evidence.runId}"
+    }
+    TextButton(onClick = { open = true }) {
+        Text("审查快照 · $target")
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = {
+            Text(when (evidence) {
+                is PullRequestReviewEvidence -> "GitHub PR 审查快照"
+                is ImportedProjectReviewEvidence -> "项目改动审查快照"
+                is AppliedPatchReviewEvidence -> "补丁审查快照"
+                is HostTaskReviewEvidence -> "宿主任务审查快照"
+            })
+        },
+        text = {
+            SelectionContainer {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("$target · ${evidence.fileCount} 个文件")
+                    when (evidence) {
+                        is PullRequestReviewEvidence -> {
+                            Text("基准提交\n${evidence.baseCommit}")
+                            Text("变更提交\n${evidence.headCommit}")
+                        }
+                        is ImportedProjectReviewEvidence -> Text("基准提交\n${evidence.baseCommit}")
+                        is HostTaskReviewEvidence -> Text("基准提交\n${evidence.baseCommit}")
+                        is AppliedPatchReviewEvidence -> {
+                            Text("补丁操作\n${evidence.operationId}")
+                            Text("原修订\n${evidence.oldRevision}")
+                            Text("应用后修订\n${evidence.newRevision}")
+                        }
+                    }
+                    Text("差异 SHA-256\n${evidence.patchSha256}")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
+    )
 }
 
 @Composable

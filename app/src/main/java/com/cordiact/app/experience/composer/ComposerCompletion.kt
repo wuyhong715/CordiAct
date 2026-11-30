@@ -14,6 +14,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.cordiact.app.CordiActApplication
+import com.cordiact.app.conversation.CODE_REVIEW_COMMAND_ID
 import com.cordiact.interaction.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,9 +37,25 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
         candidates = emptyList(); candidateOwner = null; selected = 0
         if (target != null && snapshot != dismissed && workspaceId != null && app != null) {
             val found = withContext(Dispatchers.IO) {
-                runCatching { completionCandidates(target, app.conversationCatalog.interactionPlugin.commandRegistry,
-                    app.conversationCatalog.interactionDirectory, app.fillValues,
-                    InteractionContext(sessionId, workspaceId)).take(8) }.getOrDefault(emptyList())
+                runCatching {
+                    val registry = app.conversationCatalog.interactionPlugin.commandRegistry
+                    val context = InteractionContext(sessionId, workspaceId)
+                    completionCandidates(target, registry, app.conversationCatalog.interactionDirectory, app.fillValues, context)
+                        .asSequence().flatMap { candidate ->
+                            if (target.kind == '/' && registry.find(candidate.label.removePrefix("/"), context)?.id == CODE_REVIEW_COMMAND_ID) {
+                                sequenceOf(
+                                    candidate.copy(detail = "审查补丁文件"),
+                                    InputCompletionCandidate("${candidate.label} --changes", "${candidate.insertText}--changes",
+                                        "审查已导入项目的改动"),
+                                    InputCompletionCandidate("${candidate.label} --pr", "${candidate.insertText}--pr ",
+                                        "公开 GitHub PR 地址或 OWNER/REPO#N"),
+                                ) + if (runCatching { app.hostTasks?.get(workspaceId, sessionId)?.allowDiff == true }.getOrDefault(false)) {
+                                    sequenceOf(InputCompletionCandidate("${candidate.label} --host", "${candidate.insertText}--host",
+                                        "审查已连接宿主任务的差异"))
+                                } else emptySequence()
+                            } else sequenceOf(candidate)
+                        }.take(8).toList()
+                }.getOrDefault(emptyList())
             }
             if (editor == snapshot) { candidates = found; candidateOwner = snapshot }
         }

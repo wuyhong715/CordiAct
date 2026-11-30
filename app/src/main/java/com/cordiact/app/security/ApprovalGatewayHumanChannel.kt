@@ -20,15 +20,20 @@ class ApprovalGatewayHumanChannel(
 ) : HumanApprovalChannel {
     override fun request(ticket: PendingSecurityApproval): SecurityApprovalResult {
         val intent = ticket.intent
+        val isTool = intent.operation == CredentialOperation.TOOL_EXECUTION
         val request = ApprovalRequest(
             id = ticket.requestId,
-            toolName = "credential_vault",
+            toolName = if (isTool) intent.sanitizedArguments["toolId"] ?: "tool_execution" else "credential_vault",
             owner = ApprovalOwner(intent.workspaceId, intent.sessionId.takeIf { it.isNotBlank() }),
             summary = summary(intent.operation),
             details = buildMap {
                 put("操作", intent.operation.name)
                 put("Workspace", intent.workspaceId)
-                put("凭证", intent.credentialId ?: "(列表/新建)")
+                if (isTool) {
+                    intent.sanitizedArguments.forEach { (name, value) -> put(name, value) }
+                } else {
+                    put("凭证", intent.credentialId ?: "(列表/新建)")
+                }
                 intent.expectedRevision?.let { put("版本", it.toString()) }
                 put("Agent 声称用途", intent.declaredPurpose.ifBlank { "(未提供)" })
                 intent.canonicalTarget?.let { put("目标", it.canonical()) }

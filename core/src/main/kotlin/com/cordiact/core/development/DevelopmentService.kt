@@ -1,9 +1,8 @@
 package com.cordiact.core.development
 
-import com.cordiact.core.file.MAX_RELATIVE_PATH_BYTES
-import com.cordiact.core.file.MAX_RELATIVE_PATH_DEPTH
 import com.cordiact.core.file.WorkspaceFileException
 import com.cordiact.core.file.WorkspaceFileService
+import com.cordiact.core.workspace.MEMORY_DIRECTORY
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
@@ -22,16 +21,21 @@ class DevelopmentException(val code: Code, message: String) : RuntimeException(m
     enum class Code { INVALID_ARGUMENT, SEARCH_LIMIT, FILE_LIMIT, INVALID_UTF8, STALE, NO_MATCH, AMBIGUOUS_MATCH }
 }
 
-/** Read-only development tools for a CordiAct workspace. */
+/** Read-only source tools; paths are relative to the active project or workspace. */
 class DevelopmentService(
     private val files: WorkspaceFileService,
     private val projectedDirectory: String? = null,
 ) {
-    fun search(workspaceId: String, query: String, directory: String, cursor: String?, limit: Int): SourceSearchPage {
-        validatePath(directory, allowRoot = true)
+    fun search(
+        workspaceId: String, query: String, directory: String, cursor: String?, limit: Int,
+        project: WorkspaceProjectBinding? = null,
+    ): SourceSearchPage {
+        val root = sourceRoot(workspaceId, project)
+        root.workspacePath(directory, allowRoot = true)
         if (query.isBlank() || query.length > MAX_QUERY_CHARS || '\n' in query || '\r' in query ||
             limit !in 1..MAX_SEARCH_RESULTS) invalid("Invalid query or page size")
-        val scope = listOf(workspaceId, directory, query).joinToString("\u0000")
+        val scope = if (project == null) listOf(workspaceId, directory, query).joinToString("\u0000")
+        else listOf(workspaceId, project.id, project.relativeRoot, directory, query).joinToString("") { "${it.length}:$it" }
         val key = Base64.getUrlEncoder().withoutPadding().encodeToString(
             MessageDigest.getInstance("SHA-256").digest(scope.encodeToByteArray()),
         )
@@ -39,9 +43,9 @@ class DevelopmentService(
             ?.takeIf { cursor.startsWith("$key:") && it > 0 } ?: invalid("Invalid cursor for this search")
         var skipped = 0
         val matches = mutableListOf<SourceMatch>()
-        for (path in sourcePaths(workspaceId, directory)) {
+        for (path in sourcePaths(root, directory)) {
             val source = try {
-                readSource(workspaceId, path)
+                readSource(root, path)
             } catch (failure: DevelopmentException) {
                 if (failure.code in setOf(DevelopmentException.Code.FILE_LIMIT, DevelopmentException.Code.INVALID_UTF8)) continue
                 throw failure
@@ -66,9 +70,12 @@ class DevelopmentService(
         return SourceSearchPage(matches, null)
     }
 
-    fun readLines(workspaceId: String, path: String, startLine: Int, count: Int, revision: String?): SourceLines {
+    fun readLines(
+        workspaceId: String, path: String, startLine: Int, count: Int, revision: String?,
+        project: WorkspaceProjectBinding? = null,
+    ): SourceLines {
         if (startLine < 1 || count !in 1..MAX_READ_LINES) invalid("Invalid line range")
-        val source = readSource(workspaceId, path)
+        val source = readSource(sourceRoot(workspaceId, project), path)
         if (revision != null && source.revision != revision) {
             throw DevelopmentException(DevelopmentException.Code.STALE, "File revision changed")
         }
@@ -87,15 +94,16 @@ class DevelopmentService(
         return SourceLines(source.revision, page, null)
     }
 
-    fun instructions(workspaceId: String, directory: String): List<RepositoryInstruction> {
-        validatePath(directory, allowRoot = true)
+    fun instructions(workspaceId: String, directory: String, project: WorkspaceProjectBinding? = null): List<RepositoryInstruction> {
+        val root = sourceRoot(workspaceId, project)
+        root.workspacePath(directory, allowRoot = true)
         val ancestors = listOf("") + directory.indices.filter { directory[it] == '/' }.map { directory.substring(0, it) } +
             listOf(directory).filter(String::isNotEmpty)
         var remaining = TOTAL_INSTRUCTION_BYTES
         return ancestors.mapNotNull { ancestor ->
             val path = if (ancestor.isEmpty()) "AGENTS.md" else "$ancestor/AGENTS.md"
             val file = try {
-                files.read(workspaceId, path, maxBytes = INSTRUCTION_BYTES + 1)
+                files.read(workspaceId, root.workspacePath(path), maxBytes = INSTRUCTION_BYTES + 1)
             } catch (failure: WorkspaceFileException) {
                 if (failure.code == WorkspaceFileException.Code.FILE_NOT_FOUND) return@mapNotNull null
                 if (failure.code == WorkspaceFileException.Code.SIZE_LIMIT_EXCEEDED) {
@@ -115,26 +123,21 @@ class DevelopmentService(
         }
     }
 
-    fun preview(workspaceId: String, path: String, revision: String, oldText: String, newText: String): TextPatchPreview {
-        if (oldText.isEmpty() || oldText == newText || oldText.length > MAX_PATCH_CHARS || newText.length > MAX_PATCH_CHARS) {
-            invalid("Provide different bounded replacement text and a nonempty original span")
-        }
-        val source = readSource(workspaceId, path)
+    fun preview(
+        workspaceId: String, path: String, revision: String, oldText: String, newText: String,
+        project: WorkspaceProjectBinding? = null,
+    ): TextPatchPreview {
+        validateTextReplacement(oldText, newText)
+        val source = readSource(sourceRoot(workspaceId, project), path)
         if (revision != source.revision) throw DevelopmentException(DevelopmentException.Code.STALE, "File revision changed")
-        val start = source.text.indexOf(oldText)
-        if (start < 0) throw DevelopmentException(DevelopmentException.Code.NO_MATCH, "Original span was not found")
-        if (source.text.indexOf(oldText, start + 1) >= 0) {
-            throw DevelopmentException(DevelopmentException.Code.AMBIGUOUS_MATCH, "Original span occurs more than once")
-        }
-        val line = source.text.substring(0, start).lineSequence().count()
-        return TextPatchPreview(path, source.revision, line, oldText, newText)
+        val start = uniqueOriginalSpan(source.text, oldText)
+        return TextPatchPreview(path, source.revision, replacementLine(source.text, start), oldText, newText)
     }
 
     private data class Source(val text: String, val revision: String)
 
-    private fun readSource(workspaceId: String, path: String): Source {
-        validatePath(path, allowRoot = false)
-        val file = files.read(workspaceId, path, maxBytes = MAX_SOURCE_BYTES + 1)
+    private fun readSource(root: SourceRoot, path: String): Source {
+        val file = files.read(root.workspaceId, root.workspacePath(path), maxBytes = MAX_SOURCE_BYTES + 1)
         if (file.bytes.size > MAX_SOURCE_BYTES) {
             throw DevelopmentException(DevelopmentException.Code.FILE_LIMIT, "File exceeds the source size limit")
         }
@@ -142,23 +145,23 @@ class DevelopmentService(
         return Source(text, file.revision)
     }
 
-    private fun sourcePaths(workspaceId: String, root: String): List<String> {
-        val pending = ArrayDeque<String>().apply { add(root) }
+    private fun sourcePaths(root: SourceRoot, startDirectory: String): List<String> {
+        val pending = ArrayDeque<String>().apply { add(startDirectory) }
         val paths = mutableListOf<String>()
         var entries = 0
         while (pending.isNotEmpty()) {
             val directory = pending.removeFirst()
             var cursor: String? = null
             do {
-                val page = files.list(workspaceId, directory, cursor, limit = 100)
+                val page = files.list(root.workspaceId, root.workspacePath(directory, allowRoot = true), cursor, limit = 100)
                 entries += page.entries.size.coerceAtLeast(1)
                 if (entries > MAX_SEARCH_ENTRIES) {
                     throw DevelopmentException(DevelopmentException.Code.SEARCH_LIMIT, "Search limit reached. Choose a narrower directory")
                 }
                 for (entry in page.entries) {
-                    if (directory.isEmpty() && entry.name == projectedDirectory) continue
-                    if (entry.name.startsWith('.') || entry.name.any { it.code < 32 || it == '\\' }) continue
+                    if ('/' in entry.name) continue
                     val path = if (directory.isEmpty()) entry.name else "$directory/${entry.name}"
+                    if (!root.includes(path)) continue
                     if (entry.directory) pending.add(path)
                     else if (entry.sizeBytes <= MAX_SOURCE_BYTES) paths += path
                 }
@@ -168,13 +171,26 @@ class DevelopmentService(
         return paths.sorted()
     }
 
-    private fun validatePath(path: String, allowRoot: Boolean) {
-        if (path.isEmpty() && allowRoot) return
-        val segments = path.split('/')
-        if (segments.first() == projectedDirectory || segments.size > MAX_RELATIVE_PATH_DEPTH || path.encodeToByteArray().size > MAX_RELATIVE_PATH_BYTES ||
-            path.any { it.code < 32 || it == '\\' } || segments.any { it.isEmpty() || it.startsWith('.') }) {
-            invalid("Invalid visible workspace-relative path")
+    private fun sourceRoot(workspaceId: String, project: WorkspaceProjectBinding?): SourceRoot {
+        if (project != null && (project.workspaceId != workspaceId || project.id.isBlank() ||
+                !isVisibleWorkspacePath(project.relativeRoot, projectedDirectory) ||
+                project.relativeRoot.substringBefore('/') == MEMORY_DIRECTORY.trimEnd('/'))) {
+            invalid("Invalid project scope for this workspace")
         }
+        return SourceRoot(workspaceId, project?.relativeRoot)
+    }
+
+    private inner class SourceRoot(val workspaceId: String, private val projectPath: String?) {
+        fun includes(path: String): Boolean = isVisibleWorkspacePath(path) &&
+            isVisibleWorkspacePath(resolve(path), projectedDirectory)
+
+        fun workspacePath(path: String, allowRoot: Boolean = false): String {
+            if (path.isEmpty() && allowRoot) return projectPath.orEmpty()
+            if (!includes(path)) invalid("Invalid visible path relative to this source root")
+            return resolve(path)
+        }
+
+        private fun resolve(path: String): String = projectPath?.let { "$it/$path" } ?: path
     }
 
     private fun String.sourceLines(): Sequence<String> {
@@ -198,10 +214,34 @@ class DevelopmentService(
         const val MAX_READ_LINES = 100
         const val MAX_PATCH_CHARS = 4_096
         private const val MAX_SEARCH_ENTRIES = 2_000
-        private const val MAX_SOURCE_BYTES = 128 * 1024
+        internal const val MAX_SOURCE_BYTES = 128 * 1024
         private const val MAX_READ_CHARS = 16 * 1024
         private const val MATCH_CONTEXT_CHARS = 120
         private const val INSTRUCTION_BYTES = 8 * 1024
         private const val TOTAL_INSTRUCTION_BYTES = 16 * 1024
     }
+}
+
+internal fun validateTextReplacement(oldText: String, newText: String) {
+    if (oldText.isEmpty() || oldText == newText ||
+        oldText.length > DevelopmentService.MAX_PATCH_CHARS || newText.length > DevelopmentService.MAX_PATCH_CHARS) {
+        throw DevelopmentException(DevelopmentException.Code.INVALID_ARGUMENT,
+            "Provide different bounded replacement text and a nonempty original span")
+    }
+}
+
+internal fun uniqueOriginalSpan(source: String, oldText: String): Int {
+    val start = source.indexOf(oldText)
+    if (start < 0) throw DevelopmentException(DevelopmentException.Code.NO_MATCH, "Original span was not found")
+    if (source.indexOf(oldText, start + 1) >= 0) {
+        throw DevelopmentException(DevelopmentException.Code.AMBIGUOUS_MATCH, "Original span occurs more than once")
+    }
+    return start
+}
+
+internal fun replacementLine(source: String, offset: Int): Int {
+    // The second byte-sized character of CRLF belongs to the same delimiter as the first.
+    val before = if (offset > 0 && offset < source.length && source[offset - 1] == '\r' && source[offset] == '\n')
+        offset - 1 else offset
+    return source.substring(0, before).lineSequence().count()
 }

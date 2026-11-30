@@ -12,10 +12,11 @@ enum class InboxItemKind {
     CHILD_MESSAGE,
     CHILD_SETTLED,
     JOB_SETTLED,
+    PARENT_MESSAGE,
 }
 
 /**
- * One item waiting to reach a parent Session.
+ * One item waiting to reach a Session.
  *
  * [seq] is assigned by the inbox on enqueue and is the only ordering authority. A single drain
  * path consumes items in [seq] order, so a settlement can never overtake a message that was
@@ -25,7 +26,7 @@ data class InboxItem(
     val seq: Long,
     val kind: InboxItemKind,
     val sessionId: String,
-    /** Child run id or job id; identifies the source for rendering and replacement. */
+    /** Source identifier for attribution and acknowledgement. */
     val sourceId: String,
     val heading: String,
     val body: String? = null,

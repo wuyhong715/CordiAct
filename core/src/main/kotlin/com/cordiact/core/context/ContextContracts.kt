@@ -212,6 +212,7 @@ interface ContextProjector {
         sessionId: String,
         history: List<ConversationMessage>,
         records: List<CompactionRecord>,
+        messagesAfter: Map<String, ModelMessage> = emptyMap(),
     ): List<ModelMessage>
 }
 

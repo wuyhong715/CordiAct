@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.cordiact.app.CordiActApplication
 import com.cordiact.app.experience.model.*
+import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.AppliedPatchReviewEvidence
 import com.cordiact.core.action.ApprovalDecision
 import com.cordiact.core.action.ApprovalRequest
 import com.cordiact.core.conversation.*
@@ -12,10 +14,14 @@ import com.cordiact.core.workspace.Workspace
 import com.cordiact.interaction.InteractionContext
 import com.cordiact.interaction.WorkspaceClientContributions
 import com.cordiact.model.providers.ModelProtocol
+import com.cordiact.model.providers.ConversationTurnService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -127,22 +133,38 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
             }
         }
         viewModelScope.launch {
-            app.transcriptChanges.collect {
-                val state = mutable.value
-                val session = state.sessionId ?: return@collect
-                val workspace = state.workspace ?: return@collect
-                if (calls.containsKey(session)) return@collect
-                val version = selectionVersion
-                val messages = try { withContext(Dispatchers.IO) { readTranscript(workspace.id, session) } }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { return@collect }
-                if (version == selectionVersion && mutable.value.sessionId == session && !calls.containsKey(session)) {
-                    val turns = reconcile(session, messages)
-                    mutable.update { it.copy(turns = turns) }
+            var automaticReviewVersion = app.automaticReviewTranscriptChanges.value
+            combine(app.transcriptChanges, app.automaticReviewTranscriptChanges) { _, version -> version }
+                .collectLatest { version ->
+                    refreshVisibleTranscript(waitForRun = version != automaticReviewVersion)
+                    automaticReviewVersion = version
                 }
-            }
         }
         refresh()
+    }
+
+    private suspend fun refreshVisibleTranscript(waitForRun: Boolean) {
+        val state = mutable.value
+        val session = state.sessionId ?: return
+        val workspace = state.workspace ?: return
+        val version = selectionVersion
+        fun stillVisible() = version == selectionVersion && mutable.value.sessionId == session
+        while (stillVisible()) {
+            if (calls.containsKey(session)) {
+                if (!waitForRun) return
+                mutable.first { !stillVisible() || !calls.containsKey(session) }
+                if (!stillVisible()) return
+            }
+            val messages = try { withContext(Dispatchers.IO) { readTranscript(workspace.id, session) } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { return }
+            if (stillVisible() && !calls.containsKey(session)) {
+                val turns = reconcile(session, messages)
+                mutable.update { it.copy(turns = turns) }
+                return
+            }
+            if (!waitForRun) return
+        }
     }
 
     fun refresh() {
@@ -182,19 +204,22 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
     }
 
     fun renameSession(id: String, title: String, onSuccess: () -> Unit = {}) =
-        mutateSession(id, { app.sessions.renameSession(id, title) }, onSuccess = onSuccess)
+        mutateSession({ app.sessions.renameSession(id, title) }) { onSuccess() }
 
     fun pinSession(id: String, pinned: Boolean) =
-        mutateSession(id, { app.sessions.setSessionPinned(id, pinned) })
+        mutateSession({ app.sessions.setSessionPinned(id, pinned) })
 
-    fun archiveSession(id: String) = mutateSession(id, { app.sessions.archiveSession(id) }, onSuccess = {
+    fun forkSession(id: String, workspaceId: String, throughReplyId: String? = null, onSuccess: (String) -> Unit) =
+        mutateSession({ app.turnService.forkSession(id, workspaceId, throughReplyId) }) { fork -> onSuccess(fork.id) }
+
+    fun archiveSession(id: String) = mutateSession({ app.sessions.archiveSession(id) }, onSuccess = {
         mutable.update { it.copy(undoArchivedSessionId = id) }
         // A new foreground conversation does not cancel the archived call or its child tasks.
         if (mutable.value.sessionId == id) newSession(mutable.value.workspace?.id)
     })
 
     fun restoreSession(id: String, onSuccess: () -> Unit = {}) =
-        mutateSession(id, { app.sessions.restoreSession(id) }, onSuccess = {
+        mutateSession({ app.sessions.restoreSession(id) }, onSuccess = {
             mutable.update { it.copy(undoArchivedSessionId = it.undoArchivedSessionId?.takeUnless { saved -> saved == id }) }
             onSuccess()
         })
@@ -206,19 +231,16 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
 
     fun dismissArchiveUndo() { mutable.update { it.copy(undoArchivedSessionId = null) } }
 
-    private fun mutateSession(id: String, operation: () -> ConversationSession, onSuccess: () -> Unit = {}) {
+    private fun mutateSession(operation: () -> ConversationSession, onSuccess: (ConversationSession) -> Unit = {}) {
         if (loadingSession) return
         loadingSession = true
         mutable.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            var succeeded = false
+            var result: ConversationSession? = null
             try {
-                withContext(Dispatchers.IO) {
-                    requireNotNull(app.sessions.getSession(id)) { "会话不存在" }
-                    operation()
-                }
+                val updated = withContext(Dispatchers.IO) { operation() }
                 reloadSessionMetadata()
-                succeeded = true
+                result = updated
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: SessionArchiveCleanupException) {
                 // The archive was already persisted; reflect it without claiming cleanup succeeded.
@@ -232,7 +254,7 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                 loadingSession = false
                 mutable.update { it.copy(loading = false) }
             }
-            if (succeeded) onSuccess()
+            result?.let(onSuccess)
         }
     }
 
@@ -264,7 +286,11 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
     private fun readTranscript(workspaceId: String, sessionId: String): List<StoredMessage> =
         app.sessions.messages(sessionId).map { message ->
             val parsedMeta = message.metadataJson?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+            val review = if (parsedMeta?.has("code_review") == true) message.metadataJson?.let { CodeReviewSnapshot.restore(it) } else null
+            val replyFailure = PersistedReplyFailure.parse(parsedMeta?.optString(PersistedReplyFailure.METADATA_FIELD))
             val phase = when {
+                replyFailure == PersistedReplyFailure.CANCELLED -> RunPhase.CANCELLED
+                replyFailure == PersistedReplyFailure.FAILED -> RunPhase.FAILED
                 parsedMeta?.optBoolean("outputLimitReached") == true -> RunPhase.TRUNCATED
                 parsedMeta?.optBoolean("toolLimitReached") == true -> RunPhase.PARTIAL
                 else -> RunPhase.COMPLETE
@@ -329,6 +355,13 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                     parsedMeta?.opt("subagent_preset_id") as? String,
                     parsedMeta?.opt("subagent_preset_source") as? String,
                 ) else null,
+                reviewSnapshot = when {
+                    message.role == MessageRole.USER && review !is AppliedPatchReviewEvidence -> review
+                    message.role == MessageRole.ASSISTANT && review is AppliedPatchReviewEvidence &&
+                        !parsedMeta?.optString("source_reply_id").isNullOrBlank() &&
+                        ConversationTurnService.isAppliedPatchReview(message.metadataJson) -> review
+                    else -> null
+                },
             )
         }
 
@@ -578,6 +611,7 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                                 else -> RunPhase.COMPLETE
                             },
                             now, input = event.inputTokens, output = event.outputTokens,
+                            savedReplyId = event.savedReplyId,
                         )
                         is ModelEvent.Failed -> TranscriptEvent.Finished(RunPhase.FAILED, now, "${event.code}: ${event.message}")
                         else -> null
@@ -601,9 +635,19 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                 else {
                     require(draft.attachments.isEmpty()) { "行为指令不能携带附件，请分开发送" }
                     val result = app.interactionService.dispatch(prepared, selectedModel,
-                        parameters = com.cordiact.core.composer.ComposerRules.parameters(draft.tuning), onEvent = callback)
+                        parameters = com.cordiact.core.composer.ComposerRules.parameters(draft.tuning),
+                        onCodeReviewInput = { review ->
+                            requestContext.ensureActive()
+                            review.snapshot?.let {
+                                events.trySend(OwnedEvent(session, turnId, TranscriptEvent.ReviewSnapshot(it)))
+                            }
+                        },
+                        onEvent = callback,
+                    )
                     viewModelScope.launch { composerController.clearSubmittedText(session, draft.text) }
-                    result.modelCall?.let(owner::attach) ?: run {
+                    if (result.modelCall != null) {
+                        owner.attach(requireNotNull(result.modelCall))
+                    } else if (!result.modelTerminalEvent) {
                         result.message?.let { events.trySend(OwnedEvent(session, turnId, TranscriptEvent.Answer(it))) }
                         events.trySend(OwnedEvent(session, turnId, TranscriptEvent.Finished(if (result.completed) RunPhase.COMPLETE else RunPhase.FAILED, System.currentTimeMillis(), if (result.completed) null else result.message)))
                     }
