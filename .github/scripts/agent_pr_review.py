@@ -82,7 +82,11 @@ def compact_json(data):
 def api_json(url, token, service, payload=None, limit=4_000_000):
     if not token:
         raise ReviewError(f"{service} token is missing.")
-    headers = {"Accept": "application/json", "Authorization": "Bearer " + token}
+    headers = {
+        "Accept": "application/json",
+        "Authorization": "Bearer " + token,
+        "User-Agent": "CordiAct-Agent-Review/1.0",
+    }
     if service == "GitHub":
         headers["Accept"] = "application/vnd.github+json"
         headers["X-GitHub-Api-Version"] = "2022-11-28"

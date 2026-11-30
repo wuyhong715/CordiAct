@@ -106,6 +106,15 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(payload["store"])
         self.assertNotIn("tools", payload)
 
+    def test_review_http_request_identifies_the_client(self):
+        with patch.object(review, "build_opener") as build_opener:
+            opener = build_opener.return_value
+            opener.open.return_value.__enter__.return_value.read.return_value = b"{}"
+            review.api_json(review.responses_endpoint(MODEL_BASE), "fixture", "Review model", {})
+        request, = opener.open.call_args.args
+        self.assertEqual(request.get_header("User-agent"), "CordiAct-Agent-Review/1.0")
+        self.assertIs(build_opener.call_args.args[0], review.NoRedirects)
+
     def test_unfinished_or_refused_model_response_is_an_error(self):
         responses = [
             {"status": "incomplete"},
