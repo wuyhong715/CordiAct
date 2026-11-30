@@ -22,10 +22,10 @@ python3 tools/check-architecture-governance.py
 - `core`：工作区、工具、审批、执行策略、会话与插件契约
 - `interaction`：工作区级引用与交互解析
 - `model-providers`：DeepSeek / Anthropic / Gemini / OpenAI Responses / 兼容端点适配
-- `deepseek-harness`：DeepSeek 动作提交适配器契约（尚未被 app 消费）
+- `deepseek-harness`：固定旧版本的只读 Follow；原生双向会话适配器位于 `core.remote`，由 Android 工作台接入。
 - `search-providers`、`mcp-client`、`subagent`：搜索、MCP 与子 Agent 运行时
 
-客户端 DIY 扩展目前覆盖工作区布局、插件设置、声明式工具与命令、隔离文本脚本、技能与上下文、搜索和模型 Provider、回合与工具策略、前台会话及子 Agent 预设、文本工作流、会话视图及组件和签名插件目录。插件 SDK 与签发工具位于 [`plugin-sdk`](plugin-sdk/README.md)。Remote 适配器仍未接入。
+客户端 DIY 扩展目前覆盖工作区布局、插件设置、声明式工具与命令、隔离文本脚本、技能与上下文、搜索和模型 Provider、回合与工具策略、前台会话及子 Agent 预设、文本工作流、会话视图及组件和签名插件目录。插件 SDK 与签发工具位于 [`plugin-sdk`](plugin-sdk/README.md)。新建会话可选择 CordiAct 本体、Codex CLI 或 DeepSeek Harness。远端入口连接宿主服务，审批与执行状态以宿主为准。
 
 ## Agent 编写插件
 

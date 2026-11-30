@@ -20,13 +20,15 @@ internal data class RemoteWorkspaceState(
     val prompts: List<RemoteInteraction> = emptyList(),
     val draft: String = "",
     val uncertain: Boolean = false,
+    val historyChecked: Boolean = false,
     val message: String? = null,
 )
 
 /** Commands and projection updates are serialized on the UI scope. Network and vault I/O use IO. */
 internal class RemoteWorkbenchModel(
     private val scope: CoroutineScope,
-    private val store: RemoteConnectionStore,
+    private val store: RemoteWorkbenchStore,
+    private val backendFor: (RemoteEndpoint) -> SessionBackend = ::openRemoteBackend,
 ) : AutoCloseable {
     private val mutable = MutableStateFlow(RemoteWorkspaceState())
     val state = mutable.asStateFlow()
@@ -36,6 +38,7 @@ internal class RemoteWorkbenchModel(
     private var command: Job? = null
     private var epoch = 0L
     private var opening: String? = null
+    private var reconciledKey: String? = null
     private val interactions = mutableMapOf<String, LinkedHashMap<String, RemoteInteraction>>()
     private val duringOpen = mutableListOf<RemoteEvent>()
 
@@ -47,13 +50,15 @@ internal class RemoteWorkbenchModel(
             val endpoint = withContext(Dispatchers.IO) {
                 RemoteEndpoint(target.kind, target.url, typedToken ?: store.token(target), allowAnswers, tunnel)
             }
-            val client = openRemoteBackend(endpoint)
+            val client = backendFor(endpoint)
             backend = client
             subscription = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 client.events.collect { if (client === backend) receive(it) }
             }
-            withContext(Dispatchers.IO) { client.connect(); store.remember(target, typedToken) }
-            val sessions = withContext(Dispatchers.IO) { client.list() }
+            val sessions = withContext(Dispatchers.IO) {
+                client.connect()
+                client.list().also { store.remember(target, typedToken) }
+            }
             mutable.value = mutable.value.copy(connected = true, sessions = sessions)
             val last = store.lastSession(target)
             if (last != null && sessions.any { it.id == last }) openSession(client, target, last)
@@ -79,9 +84,10 @@ internal class RemoteWorkbenchModel(
             val snapshot = withContext(Dispatchers.IO) { client.open(id) }
             check(snapshot.id == id) { "宿主返回了不同的会话" }
             val key = target.sessionKey(id)
+            reconciledKey = key
             store.select(target, id)
             mutable.value = mutable.value.copy(session = snapshot, draft = store.draft(key),
-                uncertain = store.uncertain(key), prompts = interactions[id]?.values?.toList().orEmpty())
+                uncertain = store.uncertain(key), historyChecked = true, prompts = interactions[id]?.values?.toList().orEmpty())
             val buffered = duringOpen.toList()
             opening = null
             buffered.forEach(::receive)
@@ -91,9 +97,11 @@ internal class RemoteWorkbenchModel(
     fun showList() {
         if (mutable.value.busy) return
         address?.let { store.select(it, null) }
+        reconciledKey = null
         mutable.value = mutable.value.copy(session = null, draft = "", uncertain = false, prompts = emptyList())
     }
     fun edit(text: String) {
+        if (mutable.value.busy) return
         val key = currentKey() ?: return
         store.edit(key, text)
         mutable.value = mutable.value.copy(draft = text)
@@ -104,13 +112,15 @@ internal class RemoteWorkbenchModel(
         val key = requireNotNull(currentKey())
         val client = requireNotNull(backend)
         check(before.connected && !store.uncertain(key) && before.draft.isNotBlank())
+        reconciledKey = null
         withContext(Dispatchers.IO) { store.markSending(key) }
-        mutable.value = mutable.value.copy(uncertain = true)
+        mutable.value = mutable.value.copy(uncertain = true, historyChecked = false)
         withContext(Dispatchers.IO) { client.send(id, before.draft); store.settle(key, clearDraft = true) }
         mutable.value = mutable.value.copy(draft = "", uncertain = false)
     }
     fun acknowledgeUncertain() = runCommand {
         val key = requireNotNull(currentKey())
+        check(mutable.value.connected && reconciledKey == key) { "先读取宿主记录，再确认发送结果" }
         withContext(Dispatchers.IO) { store.settle(key, clearDraft = false) }
         mutable.value = mutable.value.copy(uncertain = false)
     }
@@ -135,10 +145,11 @@ internal class RemoteWorkbenchModel(
             is RemoteEvent.Disconnected -> {
                 interactions.clear()
                 opening = null
+                reconciledKey = null
                 duringOpen.clear()
                 epoch++
                 command?.cancel()
-                mutable.value = current.copy(connected = false, prompts = emptyList(), busy = false, message = event.message)
+                mutable.value = current.copy(connected = false, historyChecked = false, prompts = emptyList(), busy = false, message = event.message)
             }
             is RemoteEvent.Interaction -> {
                 interactions.getOrPut(event.sessionId) { linkedMapOf() }[event.interaction.id] = event.interaction
@@ -200,6 +211,7 @@ internal class RemoteWorkbenchModel(
         backend?.close()
         backend = null
         opening = null
+        reconciledKey = null
         duringOpen.clear()
         interactions.clear()
     }

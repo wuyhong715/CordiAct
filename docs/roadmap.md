@@ -1,6 +1,19 @@
-# CordiAct 长期开发路线图：开放的运行时，可验证的开发工作台
+# CordiAct 开发工作台路线与验收
 
-**状态：建议方案，尚未等同于产品承诺。** 基线：CordiAct `71e26bc09aed`，DeepSeek Harness `d98f5d685192`，Codex `357fe240c915`。阶段按退出条件推进；周期按一名主力开发者的相对工作量估算，不是交付日期。环境与复跑方法见[开发环境](development.md)。
+当前路线以 CordiAct `fbceeaaa` 的实现为起点。协议基线为 Codex `86581fda` 和 DeepSeek Harness `841f76d3`。每个提交的结果以对应 GitHub Actions 运行记录为准。
+
+| 阶段 | 用户入口和数据归属 | 回归证据 |
+|---|---|---|
+| M0 兼容 | 既有手机会话继续使用原有本体存储，已有签名包和只读 Follow 授权各按原范围加载。 | `SessionLifecycleTest`、`ExtensionPackageTest`、旧版 DSH 的独立固定版本工作流 |
+| M1 本体开发 | 导入为手机工作副本。Agent 可按任务授权修改多份已有 UTF-8 文件，在隔离式 QuickJS 中执行项目测试，从项目页导出补丁。首个验证器支持小型同步 CommonJS 项目。Termux 是可选扩展。 | [从失败到通过的实机验收样例](testing/mobile-javascript-development.md)以及 Android 模拟器的 `OnDeviceProjectDevelopmentTest` |
+| M2 插件工作台 | TypeScript 包可提供会话状态工具、工作台组件和测试报告视图。选中的报告视图随工作区布局导入、导出与回退。 | [SDK、示例和打包入口](../plugin-sdk/README.md)、`WorkspaceClientContributionsTest`、`WorkbenchProfilesTest` |
+| M3 Codex | 从手机连接已认证 App Server，选择宿主已有线程或新建线程，发送、审批、中断、重连。主机持有文件、线程及执行状态。 | [固定版本真实宿主工作流](../.github/workflows/native-remote.yml)及 `RemoteSessionBackendTest` |
+| M4 Harness | 通过原生 Gateway 连接，可发现、创建和续聊宿主会话。只读 Follow 配置继续使用独立的旧协议。 | 同一真实宿主工作流中的 Harness 问答与历史恢复用例 |
+| M5 持续开发 | 本体项目页展示任务范围、剩余预算、变更状态、验证修订以及相关子 Agent 和作业。进程重启后显式恢复任务授权。 | `ProjectChangeSetsTest` 的预算和恢复用例，以及 M1 的设备夹具 |
+
+## 早期路线存档
+
+以下内容保留原设计时的参考提交、工期和取舍，便于追溯已有实现。当前交付目标和验收入口见上表。
 
 ## 1. 要做成什么
 

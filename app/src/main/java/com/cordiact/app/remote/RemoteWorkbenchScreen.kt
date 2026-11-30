@@ -25,14 +25,14 @@ private val RemoteBackendKind.label: String
     }
 
 @Composable
-internal fun RemoteWorkbenchScreen(workspace: String, onBack: () -> Unit) {
+internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackendKind, onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { RemoteConnectionStore(context) }
     val scope = rememberCoroutineScope()
     val model = remember(workspace, store) { RemoteWorkbenchModel(scope, store) }
     DisposableEffect(model) { onDispose { model.close() } }
     val state by model.state.collectAsStateWithLifecycle()
-    var kind by rememberSaveable(workspace) { mutableStateOf(RemoteBackendKind.CODEX) }
+    var kind by rememberSaveable(workspace, initialKind) { mutableStateOf(initialKind) }
     var url by rememberSaveable(workspace, kind) { mutableStateOf(store.lastUrl(workspace, kind)) }
     var token by remember(workspace, kind, url) { mutableStateOf("") }
     var answers by rememberSaveable(workspace, kind) { mutableStateOf(true) }
@@ -133,7 +133,7 @@ internal fun RemoteWorkbenchScreen(workspace: String, onBack: () -> Unit) {
                     enabled = !state.busy, maxLines = 4, modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     if (session.active) TextButton(enabled = !state.busy, onClick = model::interrupt) { Text("中断回合") }
-                    if (state.uncertain) TextButton(enabled = !state.busy, onClick = model::acknowledgeUncertain) { Text("已核对，保留草稿") }
+                    if (state.uncertain) TextButton(enabled = !state.busy && state.historyChecked, onClick = model::acknowledgeUncertain) { Text("已核对，保留草稿") }
                     Button(enabled = !state.busy && !state.uncertain && state.draft.isNotBlank(), onClick = model::send) { Text("发送") }
                 }
             }

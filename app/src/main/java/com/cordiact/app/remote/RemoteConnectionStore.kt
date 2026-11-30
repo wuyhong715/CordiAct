@@ -20,28 +20,40 @@ private fun digest(vararg parts: String): String {
     return hash.digest().joinToString("") { "%02x".format(it) }
 }
 
+internal interface RemoteWorkbenchStore {
+    fun token(address: RemoteAddress): String?
+    fun remember(address: RemoteAddress, newToken: String?)
+    fun lastSession(address: RemoteAddress): String?
+    fun select(address: RemoteAddress, sessionId: String?)
+    fun draft(key: String): String
+    fun edit(key: String, text: String)
+    fun uncertain(key: String): Boolean
+    fun markSending(key: String)
+    fun settle(key: String, clearDraft: Boolean)
+}
+
 /** URLs, native session IDs and drafts are app-private. Tokens use the host credential vault. */
-internal class RemoteConnectionStore(context: Context) {
+internal class RemoteConnectionStore(context: Context) : RemoteWorkbenchStore {
     private val prefs = context.getSharedPreferences("remote-workbench-v1", Context.MODE_PRIVATE)
     private val credentials = AndroidSystemCredentials.get(context)
 
     fun lastUrl(workspace: String, kind: RemoteBackendKind): String =
         prefs.getString("url." + digest(workspace, kind.name), "").orEmpty()
-    fun token(address: RemoteAddress) = credentials.read("remote", address.key)
-    fun remember(address: RemoteAddress, newToken: String?) {
+    override fun token(address: RemoteAddress) = credentials.read("remote", address.key)
+    override fun remember(address: RemoteAddress, newToken: String?) {
         if (newToken != null) credentials.set("remote", address.key, newToken)
         prefs.edit().putString("url." + digest(address.workspace, address.kind.name), address.url).apply()
     }
-    fun lastSession(address: RemoteAddress) = prefs.getString("last." + address.key, null)
-    fun select(address: RemoteAddress, sessionId: String?) {
+    override fun lastSession(address: RemoteAddress) = prefs.getString("last." + address.key, null)
+    override fun select(address: RemoteAddress, sessionId: String?) {
         prefs.edit().putString("last." + address.key, sessionId).apply()
     }
-    fun draft(key: String) = prefs.getString("draft.$key", "").orEmpty()
-    fun edit(key: String, text: String) { prefs.edit().putString("draft.$key", text).apply() }
-    fun uncertain(key: String) = prefs.getBoolean("pending.$key", false)
+    override fun draft(key: String) = prefs.getString("draft.$key", "").orEmpty()
+    override fun edit(key: String, text: String) { prefs.edit().putString("draft.$key", text).apply() }
+    override fun uncertain(key: String) = prefs.getBoolean("pending.$key", false)
     /** Commit before sending. A killed process cannot cause a silent replay of this submission. */
-    fun markSending(key: String) = check(prefs.edit().putBoolean("pending.$key", true).commit())
-    fun settle(key: String, clearDraft: Boolean) {
+    override fun markSending(key: String) = check(prefs.edit().putBoolean("pending.$key", true).commit())
+    override fun settle(key: String, clearDraft: Boolean) {
         val editor = prefs.edit().remove("pending.$key")
         if (clearDraft) editor.remove("draft.$key")
         check(editor.commit())

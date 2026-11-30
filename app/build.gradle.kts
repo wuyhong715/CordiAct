@@ -16,6 +16,9 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
             version = "3.22.1"
         }
     }
+    sourceSets.named("androidTest") {
+        assets.srcDir(rootProject.file("docs/testing/fixtures/mobile-javascript-project"))
+    }
     buildFeatures {
         compose = true
         aidl = true
