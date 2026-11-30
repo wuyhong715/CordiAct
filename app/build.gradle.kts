@@ -18,7 +18,7 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
     }
     sourceSets.named("androidTest") {
         assets.srcDir(rootProject.file("docs/testing/fixtures/mobile-javascript-project"))
-        assets.srcDir(layout.buildDirectory.dir("generated/androidTest/plugin-fixtures"))
+        assets.srcDir(file("build/generated/androidTest/plugin-fixtures"))
     }
     buildFeatures {
         compose = true
