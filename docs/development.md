@@ -40,6 +40,26 @@ sh .cordiact-dev/gradle.sh jvm test --offline --console=plain
 2. 不新增与主入口平行的 stub 构建作为通过证据。独立 JVM 项目的 Kotlin 插件版本需与[根项目](../build.gradle.kts)保持一致；新增生产 JVM 模块需更新[独立 JVM 设置](../verification/jvm/settings.gradle.kts)。
 3. 项目指令、补丁和远端适配等未来改动按[长期路线图](roadmap.md)与[开发能力验收场景](testing/development-capability-benchmark.md)补确定性测试，再做外部端点或真机验证。不要提交本机 SDK、缓存、密钥或 APK。
 
+## PR 自动审查与 Actions 凭据
+
+在 GitHub 的 Settings → Environments 中建立以下环境，将部署分支限制为 `main`。迁移时先在目标环境配置并验证，再移除同名仓库级或组织级 Secret 在本仓库的授权。
+
+| Environment | Secret 与触发方式 |
+| --- | --- |
+| `pr-review` | 配置专供审查使用的 OpenAI 项目 Key `CORDIACT_REVIEW_API_KEY`。可选变量 `CORDIACT_REVIEW_MODEL`，默认 `gpt-5-mini`。 |
+| `live-models` | 迁移 `CORDIACT_LIVE_OPENAI_KEY`、`CORDIACT_LIVE_DEEPSEEK_KEY`、`CORDIACT_LIVE_ANTHROPIC_KEY`、`CORDIACT_LIVE_GEMINI_KEY`。在 `main` 手动运行 Model interoperability 并勾选 `run_live`。四个模型名变量仍可自定义。 |
+| `release-signing` | 迁移 `CORDIACT_BETA_KEYSTORE_BASE64`、`CORDIACT_BETA_STORE_PASSWORD`、`CORDIACT_BETA_KEY_ALIAS`、`CORDIACT_BETA_KEY_PASSWORD`。签名与分发见 [Beta 放行清单](beta-readiness.md)。 |
+
+[Agent PR review](../.github/workflows/agent-pr-review.yml) 自动审查目标为 `main` 的同仓非草稿 PR。Fork PR 可由维护者从 `main` 手动运行，填写 PR 编号和完整 head SHA。手动运行默认启用 `dry_run`，会调用模型并在 Actions 摘要记录覆盖文件数和发现数量。取消勾选可在当前提交下发布最多五条行内发现。结果供人工审查参考。
+
+审查代码来自 `main`，向 OpenAI Responses API 发送筛查后的有界文本差异。输入上限为约 80 KB，优先覆盖工作流、工具权限、存储、插件和宿主相关文件。疑似凭据会阻止发送，二进制及不完整或超出预算的补丁会计入未覆盖范围。分析任务的 GitHub 令牌仅供读取，模型 Key 仅进入模型调用步骤。发布任务使用独立的 GitHub 写权限，并再次核对提交和行号。无 Key、未覆盖全部差异与模型错误均可在 Actions 摘要查看。
+
+无需模型 Key 即可运行审查边界的夹具测试。
+
+```sh
+python3 -B .github/scripts/test_agent_pr_review.py
+```
+
 ## 工作区生成设置
 
 `.cordiact/models.toml` 的 `[generation]` 可为工作区设定生成参数。每轮开始读取一次，覆盖前台对话、唤醒回合和委派回合。有效设置在整轮工具调用和重试中固定，显式回合参数优先。工作区输出上限受模型上下文预算约束。文件校验失败时沿用模型默认值，工作区默认设置页会标出配置错误。

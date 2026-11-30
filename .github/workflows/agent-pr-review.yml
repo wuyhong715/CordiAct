@@ -1,0 +1,85 @@
+name: Agent PR review
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number
+        required: true
+        type: number
+      head_sha:
+        description: Exact 40-character PR head SHA
+        required: true
+        type: string
+      dry_run:
+        description: Review the diff and report counts without posting
+        required: true
+        default: true
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: agent-pr-review-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request_target' &&
+       !github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: pr-review
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      review: ${{ steps.review.outputs.review }}
+    steps:
+      - name: Check out trusted review code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/agent_pr_review.py
+          sparse-checkout-cone-mode: false
+      - name: Prepare a commit-bound diff
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/agent_pr_review.py prepare
+      - name: Review with the model
+        if: steps.prepare.outputs.prepared == 'true'
+        id: review
+        env:
+          CORDIACT_REVIEW_API_KEY: ${{ secrets.CORDIACT_REVIEW_API_KEY }}
+          CORDIACT_REVIEW_MODEL: ${{ vars.CORDIACT_REVIEW_MODEL }}
+        run: python3 -B .github/scripts/agent_pr_review.py analyze
+
+  publish:
+    needs: analyze
+    if: needs.analyze.outputs.review != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted review code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/agent_pr_review.py
+          sparse-checkout-cone-mode: false
+      - name: Publish findings for the reviewed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_RESULT: ${{ needs.analyze.outputs.review }}
+        run: python3 -B .github/scripts/agent_pr_review.py publish

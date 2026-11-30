@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check required files
         run: |
           test -f README.md
@@ -20,11 +22,15 @@ jobs:
           test -f docs/ARCHITECTURE.md
       - name: Check architecture governance baseline
         run: python3 tools/check-architecture-governance.py
+      - name: Test automated PR review
+        run: python3 -B .github/scripts/test_agent_pr_review.py
 
   plugin-sdk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -52,6 +58,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
