@@ -145,6 +145,16 @@ internal fun WorkbenchLayoutEditor(
                     id to if (id == library.selectedId) "${profile.name} · 当前" else profile.name
                 }
                 LayoutChoice("布局方案", selectedId, choices, !busy) { id -> changeDraft(id, checkNotNull(library.get(id))) }
+                library.previous?.let { revision ->
+                    TextButton(enabled = !busy, onClick = {
+                        runEdit("无法恢复上一个方案。") {
+                            val restored = library.rollback()
+                            onSave(restored)
+                            changeDraft(restored.selectedId, restored.selected)
+                            status = "已恢复上一个布局方案。"
+                        }
+                    }) { Text("恢复上一个方案 · ${revision.profile.name}") }
+                }
             }
             item {
                 OutlinedTextField(

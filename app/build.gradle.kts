@@ -71,6 +71,7 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
 
 dependencies {
     implementation(project(":core"))
+    implementation("com.google.code.gson:gson:2.11.0")
     implementation(project(":interaction"))
     implementation(project(":model-providers"))
     implementation(project(":search-providers"))

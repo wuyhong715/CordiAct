@@ -30,6 +30,8 @@ class AutomationReadiness(private val context: Context, private val runtime: Aut
                         ReadinessStep("permission", "运行命令权限", allowed),
                         ReadinessStep("execution", "外部命令与连通测试", tested)))
             }
+            "project-javascript" -> Readiness(id, "JavaScript 项目验证", ReadinessState.READY,
+                "已随应用提供隔离式 QuickJS。绑定项目后可运行 CommonJS 测试。", "READY")
             "browser" -> status(id, Build.VERSION.SDK_INT >= 26 && WebView.getCurrentWebViewPackage() != null,
                 "WebView 已安装", "未找到 WebView 运行时", "WEBVIEW_UNAVAILABLE")
             "ssh" -> status(id, runtime.sshHostStore.list().any { it.pinnedFingerprint?.startsWith("SHA256:") == true },
@@ -44,5 +46,5 @@ class AutomationReadiness(private val context: Context, private val runtime: Aut
     suspend fun all(): List<Readiness> = withContext(Dispatchers.IO) { (IDS + "root").map(::probe) }
     private fun status(id: String, ready: Boolean, yes: String, no: String, reason: String) =
         Readiness(id, id, if (ready) ReadinessState.READY else ReadinessState.NEEDS_ACTION, if (ready) yes else no, if (ready) "READY" else reason)
-    companion object { val IDS = listOf("ssh", "termux", "screen", "browser", "privilege") }
+    companion object { val IDS = listOf("ssh", "termux", "screen", "browser", "privilege", "project-javascript") }
 }

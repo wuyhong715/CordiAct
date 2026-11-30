@@ -516,7 +516,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
 
     override fun onCreate() {
         super.onCreate()
-        if (Process.isIsolated()) {
+        if (Process.myUid() != applicationInfo.uid) {
             // Android creates the Application class in every process. The sandbox UID must not
             // initialize the host graph, SQLite helpers, providers, credentials, or plugin registry.
             Log.i(TAG, "Isolated service process: skipping host application initialization")

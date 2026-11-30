@@ -33,6 +33,12 @@ data class SessionProjectTurn(
 ) {
     fun modelContext(): String = buildString {
         append("Development tool paths are project-relative. Default directory: `").append(selection.cwd).append('`')
+        append("\nFor a multi-file development task, inspect revisions, present a plan, and use the project change-set tools if available.")
+        append(" Request task authorization once for the exact files and expected number of applications.")
+        append(" Prepare a change set before applying it, and report conflicts or partial results.")
+        append(" Use project_task_status to resume or report a task before requesting new authorization.")
+        append(" Pass the task ID to the JavaScript verifier if available, and report the snapshot revision.")
+        append(" Use finish_project_task when the work and verification evidence are ready to hand back.")
         for (source in instructions) {
             val text = source.text?.trim()?.takeIf(String::isNotBlank) ?: continue
             append("\n\n# ").append(source.path).append('\n').append(text)

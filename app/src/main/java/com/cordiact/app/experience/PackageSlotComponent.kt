@@ -7,6 +7,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -17,8 +19,13 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.cordiact.core.plugin.ExtensionPackageComponentNode
+import com.cordiact.core.plugin.VerificationViewContent
 import com.cordiact.interaction.InteractionContext
 import com.cordiact.interaction.WorkspaceClientContributions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 
 internal class PackageSlotComponent(private val publication: WorkspaceClientContributions.SlotComponent) : ClientComponent {
     @Composable
@@ -29,8 +36,49 @@ internal class PackageSlotComponent(private val publication: WorkspaceClientCont
             val opened = menu
             DropdownMenu(expanded = opened != null, onDismissRequest = { menu = null }) {
                 if (opened != null) key(opened) {
-                    Nodes(publication.description.nodes, host, { menu === opened }) { menu = null }
+                    if (publication.description.script == null) {
+                        Nodes(publication.description.nodes, host, { menu === opened }) { menu = null }
+                    } else {
+                        ScriptedContent(host.landscape) { menu === opened }
+                    }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun ScriptedContent(landscape: Boolean, visible: () -> Boolean) {
+        var frame by remember { mutableStateOf<VerificationViewContent?>(null) }
+        var failure by remember { mutableStateOf(false) }
+        var waiting by remember { mutableStateOf(true) }
+        val scope = rememberCoroutineScope()
+        suspend fun render(state: String, action: String?) {
+            try {
+                val next = runInterruptible(Dispatchers.IO) { publication.render(state, action, landscape) }
+                if (visible() && publication.isCurrent()) frame = next
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (visible() && publication.isCurrent()) failure = true
+            } finally {
+                waiting = false
+            }
+        }
+        LaunchedEffect(landscape) { render(frame?.state.orEmpty(), null) }
+        if (waiting) Text("正在生成插件视图…", Modifier.padding(16.dp))
+        if (failure) {
+            Text("插件视图无法加载。", Modifier.padding(16.dp))
+            return
+        }
+        frame?.let { displayed ->
+            displayed.lines.forEach { line -> Text(line, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+            displayed.actions.forEach { action ->
+                DropdownMenuItem(text = { Text(action.label) }, enabled = !waiting, onClick = {
+                    if (!waiting && visible() && publication.isCurrent()) {
+                        waiting = true
+                        scope.launch { render(displayed.state, action.id) }
+                    }
+                })
             }
         }
     }

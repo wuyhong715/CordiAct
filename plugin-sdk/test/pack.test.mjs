@@ -196,3 +196,27 @@ test('check prints the compiled capability summary without an output path', () =
   assert.ok(checked.contributions.includes('agent.session-preset.publish'));
   assert.ok(checked.capabilities.includes('tool.script.execute'));
 });
+
+test('packs a stateful Agent tool and a programmable verification view', () => {
+  const packed = JSON.parse(packExtension(fileURLToPath(new URL('../examples/test-report.json', import.meta.url))));
+  assert.equal(packed.schemaVersion, 20);
+  assert.deepEqual(packed.capabilities, [
+    'tool.publish', 'tool.script.execute', 'ui.components.publish', 'ui.component-script.execute', 'ui.verification-view.publish',
+  ]);
+  const component = runInNewContext(packed.client.components[0].source);
+  const opened = JSON.parse(component('{"state":"","action":"toggle","landscape":false}'));
+  assert.equal(opened.state, 'expanded');
+  assert.equal(opened.actions[0].label, 'Hide help');
+  const record = runInNewContext(packed.tools[0].source);
+  assert.deepEqual(JSON.parse(record('{"text":"example","state":"1"}')), { text: 'Note 2: example', state: '2' });
+  const view = runInNewContext(packed.client.verificationView.source);
+  const report = { status: 'FAILED', entry: 'tests.js', revision: 'a', cases: [
+    { name: 'first', passed: true }, { name: 'second', passed: false },
+  ] };
+  const initial = JSON.parse(view(JSON.stringify({ report, state: '', action: null })));
+  assert.deepEqual(initial.lines, ['Fail · second']);
+  const expanded = JSON.parse(view(JSON.stringify({ report, state: initial.state, action: 'toggle-cases' })));
+  assert.deepEqual(expanded.lines, ['Pass · first', 'Fail · second']);
+  const source = JSON.parse(view(JSON.stringify({ report, state: expanded.state, action: 'view-source' })));
+  assert.equal(source.openSource, true);
+});

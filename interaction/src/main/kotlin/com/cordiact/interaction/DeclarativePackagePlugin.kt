@@ -63,7 +63,7 @@ class DeclarativePackagePlugin(
             }
             if (manifest.client != null) {
                 checkNotNull(clientContributions) { "Host does not provide declarative client slots" }
-                    .register(context, manifest, commandPublications, admitted)
+                    .register(context, manifest, commandPublications, admitted, scriptRuntime)
             }
             if (!manifest.agent?.skills.isNullOrEmpty() || manifest.agent?.context != null || !manifest.agent?.subagents.isNullOrEmpty() || !manifest.agent?.presets.isNullOrEmpty()) {
                 checkNotNull(agentContributions) { "Host does not provide Agent contributions" }.register(context, manifest, admitted, sessionPresetPublicationId, retireSessionPresetPublication)

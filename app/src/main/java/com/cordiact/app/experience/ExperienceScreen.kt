@@ -76,6 +76,7 @@ fun ExperienceScreen(viewModel: ExperienceViewModel) {
             layoutReadFailed = true
         }
     }
+    var remoteOpen by rememberSaveable(workspaceId) { mutableStateOf(false) }
     val profile = profiles?.selected ?: WorkbenchProfiles.presets.getValue(WorkbenchProfiles.CLASSIC)
     val dark = when (profile.theme) {
         WorkbenchTheme.LIGHT -> false
@@ -83,8 +84,11 @@ fun ExperienceScreen(viewModel: ExperienceViewModel) {
         WorkbenchTheme.SYSTEM -> isSystemInDarkTheme()
     }
     ExperienceTheme(darkTheme = dark, accent = profile.accent) {
-        ExperienceContent(
+        if (remoteOpen && workspaceId != null) {
+            com.cordiact.app.remote.RemoteWorkbenchScreen(workspaceId) { remoteOpen = false }
+        } else ExperienceContent(
             viewModel, state, profiles, layoutReadFailed,
+            onOpenRemote = { remoteOpen = true },
             onSaveLayout = { next ->
                 val owner = checkNotNull(workspaceId)
                 val previous = checkNotNull(profiles)
@@ -110,6 +114,7 @@ private fun ExperienceContent(
     state: ExperienceState,
     profiles: WorkbenchProfiles?,
     layoutReadFailed: Boolean,
+    onOpenRemote: () -> Unit,
     onSaveLayout: suspend (WorkbenchProfiles) -> Unit,
     onRestoreLayouts: suspend () -> Unit,
 ) {
@@ -337,6 +342,29 @@ private fun ExperienceContent(
                     { patches.recent(owner.workspaceId, owner.sessionId) }
                 },
                 openHostTask = if (ownerPending || tasks == null) null else ({ showHostTask = true }),
+                exportPatch = { expected ->
+                    requireEditable()
+                    projects.withExpected(owner.workspaceId, owner.sessionId, expected) { project ->
+                        settingsApp.conversationCatalog.projectImports.exportChanges(requireNotNull(project))
+                    }
+                },
+                readDevelopment = settingsApp.conversationCatalog.projectChangeSets?.let { changes -> { selection ->
+                    requireTaskOwner()
+                    changes.developmentStatus(selection)
+                } },
+                cancelDevelopment = settingsApp.conversationCatalog.projectChangeSets?.let { changes -> { selection, id ->
+                    requireTaskOwner()
+                    val cancelled = changes.closeTask(selection, id, cancel = true)
+                    if (cancelled.state == com.cordiact.core.development.ProjectTaskState.CANCELLED) {
+                        settingsApp.turnService.cancelTurn(owner.sessionId)
+                    }
+                    changes.developmentStatus(selection)
+                } },
+                readDevelopmentActivity = {
+                    requireTaskOwner()
+                    sessionAgentActivity(settingsApp, owner.sessionId) to
+                        settingsApp.conversationCatalog.jobRegistry.list(owner.sessionId).sortedByDescending { it.startedAtMillis }
+                },
             )
         }
     }
@@ -455,6 +483,11 @@ private fun ExperienceContent(
     BackHandler(!landscape && pluginDetailOwner != null && !overview, onBack = closeSessionPluginDetail)
     BackHandler(inspected != null && !overview) { inspected = null }
     val clientSlots = settingsApp.conversationCatalog.clientComponentSlots
+    val saveVerificationProvider: (suspend (String?) -> Unit)? = if (profiles == null) null else { provider ->
+        if (profiles.selected.verificationView != provider) {
+            onSaveLayout(profiles.apply(profiles.selectedId, profiles.selected.copy(verificationView = provider)))
+        }
+    }
     val toolbarComponents: @Composable () -> Unit = {
         val create: (() -> Unit)? = if (state.loading || switchPending || overview) null else ({
             val current = viewModel.state.value
@@ -463,6 +496,17 @@ private fun ExperienceContent(
             ) viewModel.newSession(tabWorkspace)
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (tabWorkspace != null) {
+                IconButton(onClick = onOpenRemote) { AppGlyph(GlyphName.Connections, "远端会话") }
+            }
+            if (!ownerPending && tabWorkspace != null && tabSession != null) {
+                ProjectVerificationButton(
+                    settingsApp, tabWorkspace, tabSession,
+                    state.turns.lastOrNull()?.completedReplyId, state.running,
+                    clientSnapshot.verificationViews(tabWorkspace), layout.verificationView,
+                    onProvider = saveVerificationProvider,
+                )
+            }
             if (!ownerPending && tabWorkspace != null && tabSession != null && !state.archived) {
                 SessionPackagePresetPicker(settingsApp, tabWorkspace, tabSession, !state.running && !state.loading && !overview)
             }
