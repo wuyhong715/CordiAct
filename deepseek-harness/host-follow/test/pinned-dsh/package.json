@@ -4,7 +4,10 @@
   "private": true,
   "description": "Isolated dependencies for the CordiAct fixed-version Host profile test",
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh": "0.2.3-alpha.1",
     "esbuild": "0.27.7"
+  },
+  "overrides": {
+    "undici": "8.12.4"
   }
 }
