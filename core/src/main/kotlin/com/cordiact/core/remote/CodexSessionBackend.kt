@@ -159,9 +159,12 @@ internal class CodexSessionBackend(
         suspend fun call(method: String, params: JsonObject, beforeResult: (JsonObject) -> Unit = {}): JsonObject {
             val id = UUID.randomUUID().toString()
             val waiter = RequestWaiter(CompletableDeferred(), beforeResult)
-            requests[id] = waiter
             try {
-                socket.send(json("method" to method, "id" to id, "params" to params).toString())
+                synchronized(lifecycle) {
+                    if (connection !== this) throw RemoteProtocolException("Codex connection changed")
+                    requests[id] = waiter
+                    socket.send(json("method" to method, "id" to id, "params" to params).toString())
+                }
                 return withTimeout(30_000) { waiter.result.await() }
             } finally {
                 requests.remove(id, waiter)
@@ -295,8 +298,12 @@ internal class CodexSessionBackend(
                     json("answers" to answers)
                 }
             }
-            if (!interactions.remove(id, request)) throw RemoteProtocolException("This interaction is no longer pending")
-            socket.send(json("id" to request.wireId, "result" to result).toString())
+            synchronized(lifecycle) {
+                if (connection !== this || !interactions.remove(id, request)) {
+                    throw RemoteProtocolException("This interaction is no longer pending")
+                }
+                socket.send(json("id" to request.wireId, "result" to result).toString())
+            }
             emit(RemoteEvent.InteractionClosed(request.thread, id))
         }
 

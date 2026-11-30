@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,7 +32,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.cordiact.core.development.DevelopmentException
+import com.cordiact.app.experience.model.RunPhase
+import com.cordiact.core.development.AppliedPatchReviewEvidence
 import com.cordiact.core.development.ChangeSetState
+import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.ImportedProjectReviewEvidence
 import com.cordiact.core.development.ProjectDevelopmentStatus
 import com.cordiact.core.development.ProjectPatchOperation
 import com.cordiact.core.development.ProjectTaskReceipt
@@ -69,6 +74,7 @@ internal fun SessionProjectDialog(
     readDevelopment: ((SessionProjectSelection) -> ProjectDevelopmentStatus)? = null,
     cancelDevelopment: ((SessionProjectSelection, String) -> ProjectDevelopmentStatus)? = null,
     readDevelopmentActivity: (() -> Pair<List<WorkbenchEntry>, List<JobSnapshot>>)? = null,
+    latestProjectReview: ((SessionProjectStatus) -> Pair<RunPhase, CodeReviewSnapshot>?)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<SessionProjectStatus?>(null) }
@@ -78,19 +84,21 @@ internal fun SessionProjectDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<InstructionPreview?>(null) }
     var patchResults by remember { mutableStateOf<List<ProjectPatchOperation>?>(null) }
-    var exportSelection by remember { mutableStateOf<SessionProjectSelection?>(null) }
+    var exportSelectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var exported by remember { mutableStateOf(false) }
     var development by remember { mutableStateOf<ProjectDevelopmentStatus?>(null) }
     var activity by remember { mutableStateOf<Pair<List<WorkbenchEntry>, List<JobSnapshot>>?>(null) }
     val contentResolver = LocalContext.current.contentResolver
     val patchDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-diff")) { destination ->
-        val selection = exportSelection
-        exportSelection = null
-        if (destination != null && selection != null && exportPatch != null) {
+        val selectionId = exportSelectionId
+        exportSelectionId = null
+        if (destination != null && selectionId != null && exportPatch != null) {
             busy = true
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
+                        val latest = read()
+                        val selection = checkNotNull(latest.selection?.takeIf { latest.isCurrent && it.selectionId == selectionId })
                         val patch = exportPatch(selection)
                         checkNotNull(contentResolver.openOutputStream(destination, "wt")).use { it.write(patch) }
                     }
@@ -159,6 +167,7 @@ internal fun SessionProjectDialog(
     development?.let { snapshot ->
         ProjectDevelopmentDialog(
             snapshot, busy, error, activity?.first.orEmpty(), activity?.second.orEmpty(),
+            status?.let { latestProjectReview?.invoke(it) },
             onBack = { development = null; error = null },
             onCancel = cancelDevelopment?.let { cancel ->
                 { task ->
@@ -296,7 +305,7 @@ internal fun SessionProjectDialog(
                         TextButton(enabled = controlsEnabled, onClick = {
                             error = null
                             exported = false
-                            exportSelection = selection
+                            exportSelectionId = selection.selectionId
                             patchDestination.launch("cordiact-project.patch")
                         }) { Text("导出项目补丁") }
                     }
@@ -392,6 +401,7 @@ private fun ProjectDevelopmentDialog(
     error: String?,
     agents: List<WorkbenchEntry>,
     jobs: List<JobSnapshot>,
+    review: Pair<RunPhase, CodeReviewSnapshot>?,
     onBack: () -> Unit,
     onCancel: ((ProjectTaskReceipt) -> Unit)?,
 ) {
@@ -443,6 +453,16 @@ private fun ProjectDevelopmentDialog(
                         Text("$label · ${change.paths.joinToString()}\n${change.id}")
                     }
                 }
+                review?.let { (phase, evidence) ->
+                    val label = when (phase) {
+                        RunPhase.RUNNING -> "正在审查"
+                        RunPhase.COMPLETE -> "已完成 · 结果见会话"
+                        RunPhase.TRUNCATED, RunPhase.PARTIAL -> "结果不完整"
+                        RunPhase.FAILED -> "失败"
+                        RunPhase.CANCELLED -> "已取消"
+                    }
+                    Text("项目代码审查 · $label · ${evidence.fileCount} 个文件")
+                }
                 if (agents.isNotEmpty()) Text("会话子 Agent", style = MaterialTheme.typography.titleSmall)
                 agents.take(8).forEach { agent -> Text("${agent.title} · ${agent.status}") }
                 if (jobs.isNotEmpty()) Text("会话作业", style = MaterialTheme.typography.titleSmall)
@@ -458,4 +478,13 @@ private fun ProjectDevelopmentDialog(
             }
         },
     )
+}
+
+internal fun com.cordiact.app.experience.model.TranscriptTurn.belongsToProject(status: SessionProjectStatus): Boolean {
+    val project = status.project?.takeIf { status.isCurrent } ?: return false
+    return when (val evidence = reviewSnapshot) {
+        is ImportedProjectReviewEvidence -> evidence.path == project.relativeRoot
+        is AppliedPatchReviewEvidence -> evidence.projectId == project.id
+        else -> false
+    }
 }

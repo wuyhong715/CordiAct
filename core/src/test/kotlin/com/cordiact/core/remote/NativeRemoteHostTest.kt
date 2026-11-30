@@ -38,10 +38,14 @@ class NativeRemoteHostTest {
             val events = Channel<RemoteEvent>(Channel.UNLIMITED)
             val observer = launch(start = CoroutineStart.UNDISPATCHED) { backend.events.collect { events.send(it) } }
             try {
-                backend.connect()
-                backend.list()
-                val created = backend.create(directory)
-                backend.send(created.id, "CordiAct protocol fixture")
+                try { backend.connect() } catch (failure: Exception) { throw RemoteProtocolException("connect: ${failure.message}") }
+                try { backend.list() } catch (failure: Exception) { throw RemoteProtocolException("list: ${failure.message}") }
+                val created = try { backend.create(directory) } catch (failure: Exception) {
+                    throw RemoteProtocolException("create: ${failure.message}")
+                }
+                try { backend.send(created.id, "CordiAct protocol fixture") } catch (failure: Exception) {
+                    throw RemoteProtocolException("send: ${failure.message}")
+                }
                 withTimeout(75_000) {
                     var answered = false
                     var completed = false

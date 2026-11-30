@@ -354,16 +354,20 @@ private fun ExperienceContent(
                 } },
                 cancelDevelopment = settingsApp.conversationCatalog.projectChangeSets?.let { changes -> { selection, id ->
                     requireTaskOwner()
-                    val cancelled = changes.closeTask(selection, id, cancel = true)
-                    if (cancelled.state == com.cordiact.core.development.ProjectTaskState.CANCELLED) {
-                        settingsApp.turnService.cancelTurn(owner.sessionId)
-                    }
+                    // Task authorization is independent from the foreground conversation.
+                    // Revoking it must not stop an unrelated turn in this session.
+                    changes.closeTask(selection, id, cancel = true)
                     changes.developmentStatus(selection)
                 } },
                 readDevelopmentActivity = {
                     requireTaskOwner()
                     sessionAgentActivity(settingsApp, owner.sessionId) to
                         settingsApp.conversationCatalog.jobRegistry.list(owner.sessionId).sortedByDescending { it.startedAtMillis }
+                },
+                latestProjectReview = { project ->
+                    state.turns.lastOrNull { it.belongsToProject(project) }?.let { review ->
+                        review.reviewSnapshot?.let { review.phase to it }
+                    }
                 },
             )
         }

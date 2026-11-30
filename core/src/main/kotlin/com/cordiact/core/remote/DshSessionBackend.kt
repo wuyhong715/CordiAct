@@ -130,6 +130,7 @@ internal class DshSessionBackend(
         @Volatile private var socketReady = false
         val isReady get() = socketReady && connection === this
         private val streams = ConcurrentHashMap<String, Stream>()
+        private val httpCalls = ConcurrentHashMap.newKeySet<Call>()
         private val interests = ConcurrentHashMap<String, Follow>()
         private val pending = ConcurrentHashMap<String, Interaction>()
         val summaries = ConcurrentHashMap<String, RemoteSession>()
@@ -172,6 +173,7 @@ internal class DshSessionBackend(
         }
 
         suspend fun call(method: String, args: JsonObject): JsonObject {
+            if (connection !== this) throw RemoteProtocolException("Harness connection changed")
             val id = UUID.randomUUID().toString()
             val payload = json(
                 "type" to "client-request", "rpcId" to id, "method" to method,
@@ -200,9 +202,12 @@ internal class DshSessionBackend(
                     "assistantStream" to true,
                     "maxMessages" to 100,
                 )), follow::receive, follow::failed)
-                withTimeout(TIMEOUT_MS) { follow.opening.await() }
+                // Return the opening baseline. Events can arrive immediately after the
+                // snapshot, and must be delivered through the event flow instead of
+                // changing the value returned by this cold open operation.
+                val baseline = withTimeout(TIMEOUT_MS) { follow.opening.await() }
                 ensureEvents()
-                return follow.currentSnapshot()
+                return baseline
             } catch (failure: Throwable) {
                 interests.remove(sessionId, follow)
                 follow.streamId?.let(::cancelStream)
@@ -382,6 +387,7 @@ internal class DshSessionBackend(
         fun dispose() {
             socketReady = false
             scope.cancel()
+            httpCalls.forEach(Call::cancel)
             if (::socket.isInitialized) socket.close()
             pending.clear()
             streams.clear()
@@ -394,9 +400,17 @@ internal class DshSessionBackend(
             withTimeout(TIMEOUT_MS) {
                 suspendCancellableCoroutine { continuation ->
                     val call = http.newCall(request)
+                    synchronized(lifecycle) {
+                        if (connection !== this@Connection) {
+                            continuation.resumeWithException(RemoteProtocolException("Harness connection changed"))
+                            return@suspendCancellableCoroutine
+                        }
+                        httpCalls.add(call)
+                    }
                     continuation.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
+                            httpCalls.remove(call)
                             continuation.resumeWithException(RemoteProtocolException("Harness HTTP request failed"))
                         }
 
@@ -414,6 +428,8 @@ internal class DshSessionBackend(
                                 continuation.resumeWithException(RemoteProtocolException("Harness response was interrupted"))
                             } catch (failure: RuntimeException) {
                                 continuation.resumeWithException(failure)
+                            } finally {
+                                httpCalls.remove(call)
                             }
                         }
                     })
@@ -597,7 +613,8 @@ internal fun parseDshRpc(response: HttpResult, id: String): JsonObject {
     }
     val result = raw.record("result") ?: throw RemoteProtocolException("Missing Harness result")
     if (result.flag("ok") != true) {
-        throw RemoteProtocolException("Harness rejected the request (${result.record("error")?.text("code") ?: "unknown"})")
+        val error = result.record("error")
+        throw RemoteProtocolException("Harness rejected the request (${error?.text("code") ?: "unknown"}: ${error?.text("message") ?: "no message"})")
     }
     return result.record("value") ?: json()
 }

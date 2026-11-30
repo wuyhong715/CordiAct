@@ -82,13 +82,6 @@ const listen = server => new Promise((accept, reject) => {
 })
 const stop = server => new Promise(accept => server.close(accept))
 
-async function reservePort() {
-  const reservation = createServer()
-  const port = await listen(reservation)
-  await stop(reservation)
-  return port
-}
-
 function start(command, args, childEnv) {
   const child = spawn(command, args, { cwd: work, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
   const result = { child, exited: false, output: '' }
@@ -116,8 +109,6 @@ try {
   const modelUrl = `http://127.0.0.1:${modelPort}`
   let connection
   if (kind === 'CODEX') {
-    const port = await reservePort()
-    const url = `http://127.0.0.1:${port}`
     const token = randomBytes(32).toString('hex')
     const tokenFile = join(root, 'token')
     await writeFile(tokenFile, token, { mode: 0o600 })
@@ -131,6 +122,8 @@ sandbox_mode = "read-only"
 trust_level = "trusted"
 [features]
 code_mode = false
+tool_suggest = false
+recommended_plugins = false
 [analytics]
 enabled = false
 [model_providers.fixture]
@@ -140,15 +133,13 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 `)
-    host = start(binary, ['--listen', `ws://127.0.0.1:${port}`, '--ws-auth', 'capability-token',
-      '--ws-token-file', tokenFile], { ...env, CODEX_HOME: hostHome })
-    connection = await waitFor(host, async () => {
-      try {
-        await fetch(url, { signal: AbortSignal.timeout(500) })
-        return { url, token }
-      } catch {
-        return undefined
-      }
+    host = start(binary, ['--listen', 'ws://127.0.0.1:0', '--ws-auth', 'capability-token',
+      '--ws-token-file', tokenFile, '--disable-plugin-startup-tasks-for-tests'], {
+      ...env, CODEX_HOME: hostHome, RUST_LOG: 'warn',
+    })
+    connection = await waitFor(host, async output => {
+      const port = /ws:\/\/127\.0\.0\.1:([1-9]\d*)/u.exec(output)?.[1]
+      return port && { url: `http://127.0.0.1:${port}`, token }
     })
   } else {
     const patch = join(root, 'native-tools.patch.json')

@@ -145,9 +145,10 @@ private fun Map<String, ToolValue>.required(key: String) =
     requireNotNull((get(key) as? ToolValue.StringValue)?.value) { "$key is required" }
 
 private fun ProjectChangeSet.result(includeDiff: Boolean = false): ToolResult = ToolResult(buildMap {
+    val filePaths = this@result.entries.map { it.path }
     put("changeId", ToolValue.StringValue(id))
     put("state", ToolValue.StringValue(state.name))
-    put("files", ToolValue.ArrayValue(entries.map { ToolValue.StringValue(it.path) }))
+    put("files", ToolValue.ArrayValue(filePaths.map { ToolValue.StringValue(it) }))
     if (includeDiff) put("diff", ToolValue.StringValue(unifiedDiff()))
 })
 

@@ -31,7 +31,11 @@ internal class RemoteSocket(
         if (finished.compareAndSet(false, true)) {
             val connected = opened.isCompleted && !opened.isCancelled
             opened.cancel()
-            if (!connected || !socket.close(1000, null)) socket.cancel()
+            // A remote stream can still have server-side producers after the client has
+            // retired its local generation. Cancel the transport immediately so a close
+            // cannot leave an event stream holding the host connection open.
+            socket.close(1000, null)
+            socket.cancel()
         }
     }
 

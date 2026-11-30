@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.Job
 
 internal class PackageSlotComponent(private val publication: WorkspaceClientContributions.SlotComponent) : ClientComponent {
     @Composable
@@ -52,19 +53,27 @@ internal class PackageSlotComponent(private val publication: WorkspaceClientCont
         var failure by remember { mutableStateOf(false) }
         var waiting by remember { mutableStateOf(true) }
         val scope = rememberCoroutineScope()
-        suspend fun render(state: String, action: String?) {
+        var renderJob by remember { mutableStateOf<Job?>(null) }
+        var renderGeneration by remember { mutableStateOf(0) }
+        suspend fun render(state: String, action: String?, generation: Int) {
             try {
                 val next = runInterruptible(Dispatchers.IO) { publication.render(state, action, landscape) }
-                if (visible() && publication.isCurrent()) frame = next
+                if (generation == renderGeneration && visible() && publication.isCurrent()) frame = next
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (visible() && publication.isCurrent()) failure = true
+                if (generation == renderGeneration && visible() && publication.isCurrent()) failure = true
             } finally {
-                waiting = false
+                if (generation == renderGeneration) waiting = false
             }
         }
-        LaunchedEffect(landscape) { render(frame?.state.orEmpty(), null) }
+        LaunchedEffect(landscape) {
+            renderJob?.cancel()
+            val generation = renderGeneration + 1
+            renderGeneration = generation
+            waiting = true
+            renderJob = launch { render(frame?.state.orEmpty(), null, generation) }
+        }
         if (waiting) Text("正在生成插件视图…", Modifier.padding(16.dp))
         if (failure) {
             Text("插件视图无法加载。", Modifier.padding(16.dp))
@@ -75,8 +84,11 @@ internal class PackageSlotComponent(private val publication: WorkspaceClientCont
             displayed.actions.forEach { action ->
                 DropdownMenuItem(text = { Text(action.label) }, enabled = !waiting, onClick = {
                     if (!waiting && visible() && publication.isCurrent()) {
+                        renderJob?.cancel()
+                        val generation = renderGeneration + 1
+                        renderGeneration = generation
                         waiting = true
-                        scope.launch { render(displayed.state, action.id) }
+                        renderJob = scope.launch { render(displayed.state, action.id, generation) }
                     }
                 })
             }
