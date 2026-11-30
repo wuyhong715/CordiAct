@@ -9,8 +9,14 @@ import com.cordiact.core.conversation.ToolHistorySource
 import com.cordiact.core.plugin.ExtensionPackageSessionAction
 import com.cordiact.core.plugin.ExtensionPackageSettingsPage
 import com.cordiact.core.plugin.PluginContext
+import com.cordiact.core.plugin.ExtensionPackageVerificationView
+import com.cordiact.core.plugin.PackageScriptRuntime
+import com.cordiact.core.plugin.PackageScriptSession
+import com.cordiact.core.plugin.VerificationViewReport
+import com.cordiact.core.plugin.VerificationViewContent
 import com.cordiact.core.plugin.extensionPackageSpec
 import java.util.Collections
+import java.util.concurrent.locks.ReentrantLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -44,8 +50,27 @@ class WorkspaceClientContributions(
         val description: ExtensionPackageComponent,
         private val workspaceId: String,
         private val actions: Map<String, SessionAction>,
+        private val worker: PackageScriptSession?,
         private val active: () -> Boolean,
     ) {
+        private val calls = ReentrantLock()
+        fun isCurrent(): Boolean = active()
+
+        fun render(state: String, action: String?, landscape: Boolean): VerificationViewContent {
+            val script = checkNotNull(description.script)
+            calls.lockInterruptibly()
+            try {
+                check(active()) { "Client component was withdrawn" }
+                val output = checkNotNull(worker).evaluate(
+                    script.toByteArray(), VerificationViewContent.componentInput(state, action, landscape),
+                )
+                check(active()) { "Client component was withdrawn" }
+                return VerificationViewContent.decode(output, allowSource = false)
+            } finally {
+                calls.unlock()
+            }
+        }
+
         fun offer(actionId: String, context: InteractionContext): SessionActionOffer? {
             if (context.workspaceId != workspaceId || !active()) return null
             return actions[actionId]?.let { SessionActionOffer(context, it) }
@@ -77,6 +102,33 @@ class WorkspaceClientContributions(
         }
     }
 
+    class VerificationView internal constructor(
+        val ownerPluginId: String,
+        val profileKey: String,
+        private val declaration: ExtensionPackageVerificationView,
+        private val worker: PackageScriptSession,
+        private val active: () -> Boolean,
+    ) {
+        val title = declaration.title
+        private val calls = ReentrantLock()
+        fun isCurrent(): Boolean = active()
+
+        /** No script receives a host handle. An action may only target this report's own entrypoint. */
+        fun render(report: VerificationViewReport, state: String, action: String?): VerificationViewContent {
+            calls.lockInterruptibly()
+            try {
+                check(active()) { "Verification view was withdrawn" }
+                val content = VerificationViewContent.decode(worker.evaluate(
+                    declaration.script.toByteArray(), report.input(state, action),
+                ))
+                check(active()) { "Verification view was withdrawn" }
+                return if (action == null || report.status == "PASSED") content.copy(openSource = false) else content
+            } finally {
+                calls.unlock()
+            }
+        }
+    }
+
     data class MessageNode(val source: String, val card: ToolResultCard)
 
     class Snapshot internal constructor(private val groups: List<Group>) {
@@ -88,6 +140,9 @@ class WorkspaceClientContributions(
             groups.asSequence().filter { it.workspaceId == context.workspaceId && it.active() }
                 .flatMap { it.actions.asSequence() }.map { SessionActionOffer(context, it) }.toList(),
         )
+
+        fun verificationViews(workspaceId: String): List<VerificationView> = groups.asSequence()
+            .filter { it.workspaceId == workspaceId && it.active() }.mapNotNull { it.verificationView }.toList()
 
         fun messageNodes(workspaceId: String, event: ExtensionPackageMessageEvent): List<MessageNode> =
             groups.asSequence().filter { it.workspaceId == workspaceId && it.active() }
@@ -104,6 +159,7 @@ class WorkspaceClientContributions(
         val actions: List<SessionAction>,
         val messageNodes: Map<ExtensionPackageMessageEvent, MessageNode>,
         val toolResultCards: Map<ToolHistoryProvenance, ToolResultCard>,
+        val verificationView: VerificationView?,
         val componentSlots: Set<com.cordiact.core.plugin.ExtensionPackageComponentSlot>,
         val active: () -> Boolean,
     )
@@ -125,6 +181,7 @@ class WorkspaceClientContributions(
     internal fun register(
         context: PluginContext, manifest: ExtensionPackageManifest,
         commandPublications: Map<String, CommandDescriptor>, admitted: () -> Boolean,
+        scriptRuntime: PackageScriptRuntime? = null,
     ) {
         val client = manifest.client ?: return
         context.scope.requireOpen()
@@ -139,6 +196,14 @@ class WorkspaceClientContributions(
             requireNotNull(commandPublications[action.description.command]).also {
                 require(it.name == action.description.command && it.ownerPluginId == instance.pluginId)
             }
+        }
+        val active = { context.isContributionActive() && admitted() }
+        val verificationView = client.verificationView?.let {
+            val runtime = checkNotNull(scriptRuntime) { "Isolated script runtime unavailable" }
+            VerificationView(
+                instance.pluginId, "${instance.pluginId}@${manifest.version}#${manifest.sha256}", it,
+                context.scope.own(runtime.open(instance)), active,
+            )
         }
         val registration = Registration(context, admitted, Group(
             workspaceId = workspace,
@@ -156,8 +221,9 @@ class WorkspaceClientContributions(
                 ToolHistoryProvenance(instance.pluginId, "extension.${instance.pluginId}.${view.selector}",
                     ToolHistorySource.HOST_REGISTRATION, ToolHistoryFormat.BOUNDED_SUMMARY_V1, manifest.sha256) to ToolResultCard(view.title, view.lines)
             },
+            verificationView = verificationView,
             componentSlots = client.components.mapTo(linkedSetOf()) { it.slot },
-            active = { context.isContributionActive() && admitted() },
+            active = active,
         ), actionCommands)
         synchronized(lock) {
             check(instance !in registrations) { "Client contributions already registered: $instance" }
@@ -179,7 +245,11 @@ class WorkspaceClientContributions(
             checkNotNull(publishPanel) { "Host does not provide declarative workbench panels" }(context, publication, admitted)
         }
         client.components.forEach { component ->
-            val publication = SlotComponent(component, workspace, actionsById, registration::isActive)
+            val worker = component.script?.let {
+                val runtime = checkNotNull(scriptRuntime) { "Isolated script runtime unavailable" }
+                context.scope.own(runtime.open(instance))
+            }
+            val publication = SlotComponent(component, workspace, actionsById, worker, registration::isActive)
             checkNotNull(publishComponent) { "Host does not provide declarative slot components" }(context, publication, admitted)
         }
     }

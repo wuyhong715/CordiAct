@@ -3,6 +3,7 @@ package com.cordiact.app.sandbox
 import android.app.Service
 import android.content.Intent
 import android.os.Binder
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -40,7 +41,7 @@ class PackageScriptWorkerService : Service() {
             require(sourceDigest == sha256Hex(source)) { "Script digest mismatch" }
             val remaining = deadlineNanos - SystemClock.elapsedRealtimeNanos()
             require(deadlineNanos > 0 && remaining in 1..TimeUnit.MILLISECONDS.toNanos(EXECUTION_MILLIS))
-            check(used.compareAndSet(false, true)) { "Script worker was already used" }
+            check(used.compareAndSet(false, true)) { "Script worker is busy or was already used" }
 
             watchdog.postDelayed(killWorker, TimeUnit.NANOSECONDS.toMillis(remaining) + WATCHDOG_GRACE_MILLIS)
             try {
@@ -52,28 +53,35 @@ class PackageScriptWorkerService : Service() {
                 return checkNotNull(output) { "Script evaluation failed" }
             } finally {
                 watchdog.removeCallbacks(killWorker)
+                // Pre-29 uses one service instance. Each admitted call still creates a fresh QuickJS runtime.
+                if (legacy) used.set(false)
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        check(Process.isIsolated()) { "Package script worker requires an isolated process" }
+        check(isIsolatedWorker()) { "Package script worker requires an isolated process" }
         System.loadLibrary("cordiact_qjs_poc")
     }
 
     override fun onBind(intent: Intent?): IBinder = worker
 
     override fun onUnbind(intent: Intent?): Boolean {
-        if (Process.isIsolated()) killWorker.run()
+        if (!legacy && isIsolatedWorker()) killWorker.run()
         return false
     }
 
     private fun enforceOwner() {
-        if (!Process.isIsolated() || Binder.getCallingUid() != applicationInfo.uid) {
+        if (!isIsolatedWorker() || Binder.getCallingUid() != applicationInfo.uid) {
             throw SecurityException("Script worker accepts calls from the owning app into an isolated UID")
         }
     }
+
+    private val legacy get() = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+
+    private fun isIsolatedWorker(): Boolean =
+        if (legacy) Process.myUid() != applicationInfo.uid else Process.isIsolated()
 
     private external fun nativeEvaluate(source: ByteArray, input: ByteArray, deadlineNanos: Long): ByteArray?
 

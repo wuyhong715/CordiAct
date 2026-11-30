@@ -32,7 +32,8 @@ class BuiltinCapabilityInventory(
             capability == "search" -> Readiness("search", "联网搜索", ReadinessState.READY, "模式和服务请到搜索设置配置", "CONFIGURED")
             else -> probe(capability)
         }
-        val titles = mapOf("ssh" to "SSH", "termux" to "Termux", "screen" to "屏幕自动化", "browser" to "离屏浏览器", "privilege" to "特权命令")
+        val titles = mapOf("ssh" to "SSH", "termux" to "Termux", "screen" to "屏幕自动化", "browser" to "离屏浏览器", "privilege" to "特权命令",
+            "project-javascript" to "JavaScript 项目验证")
         return entry.copy(capabilityId = capability, workspaceId = workspaceId,
             workspaceEnabled = enabled(workspaceId, capability),
             readiness = readiness.copy(title = titles[capability] ?: readiness.title))

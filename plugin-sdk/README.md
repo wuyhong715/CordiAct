@@ -87,3 +87,13 @@
 用 `npx cordiact-catalog check-policy root-output/cordiact-signed-catalog-v1.txt` 检查公共策略。签名 Beta 可以通过 GitHub Actions 仓库变量 `CORDIACT_BETA_CATALOG_POLICY_BASE64` 接收该文件原字节的 Base64。工作流校验策略并核对 APK 内的资产与配置一致。客户端在「设置 → 插件与连接 → 工作区插件包」按现有流程刷新签名根和索引、预览精确版本并确认安装。
 
 用户也可以在同一页面的「自管签名目录」导入公共策略，核对根指纹后确认。这样独立作者可分享由客户端导入的策略和制品站点，使用同一个 APK 安装和更新。
+
+### Programmable test results
+
+`examples/test-report.json` combines a verification view with a stateful Agent tool. Pack and install it in a workspace, run a JavaScript project test, then open the test results from the session toolbar. Use the view chooser to switch to **Failing tests**. The choice is stored with the current workbench profile, including the exact package release and digest.
+
+A verification view receives bounded test evidence from the built-in JavaScript verifier. Its function takes the last state and a user-selected action, and returns text rows, buttons, and new state. A button can ask the host to open the test's own source file. The script does not receive a filesystem handle or select a path.
+
+A `text_script` with `useState: true` receives the preceding state string for the current session and returns `{text, state}`. State is limited to 256 characters and up to 64 recent sessions per tool. It is reset when that plugin instance is stopped or upgraded. Calls still use the ordinary tool permission path.
+
+An existing client slot can also declare an `entry` instead of `nodes`. The isolated component receives display orientation, previous state, and the clicked action ID. It renders text and buttons through the host, with state local to the opened component.

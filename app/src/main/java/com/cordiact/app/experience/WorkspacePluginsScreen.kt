@@ -564,6 +564,8 @@ private fun ManifestDetails(manifest: ExtensionPackageManifest) {
             ExtensionPackageCapability.UI_SESSION_ACTION_PUBLISH -> "在会话菜单中提供命令填入动作"
             ExtensionPackageCapability.UI_WORKBENCH_PANEL_PUBLISH -> "在工作台中显示面板"
             ExtensionPackageCapability.UI_WORKBENCH_CONTROLS_PUBLISH -> "提供可展开的工作台区块和草稿填入按钮"
+            ExtensionPackageCapability.UI_VERIFICATION_VIEW_PUBLISH -> "在隔离进程中渲染测试结果与操作"
+            ExtensionPackageCapability.UI_COMPONENT_SCRIPT_EXECUTE -> "在隔离进程中运行界面组件脚本"
             ExtensionPackageCapability.UI_COMPONENTS_PUBLISH -> "在工作区和会话界面提供组件"
             ExtensionPackageCapability.UI_SETTINGS_FIELDS_PUBLISH -> "提供本插件的工作区设置"
             ExtensionPackageCapability.AGENT_SESSION_PRESET_PUBLISH -> "提供前台会话预设"
@@ -604,6 +606,7 @@ private fun ManifestDetails(manifest: ExtensionPackageManifest) {
         views.messages.forEach { view -> Text("消息节点 ${view.selector.wireName} · ${view.title}") }
         views.toolResults.forEach { view -> Text("工具结果卡 ${view.selector} · ${view.title}") }
     }
+    manifest.client?.verificationView?.let { Text("测试视图 · ${it.title}") }
     manifest.client?.components?.forEach { component ->
         val location = when (component.slot) {
             com.cordiact.core.plugin.ExtensionPackageComponentSlot.SESSION_TOOLBAR -> "会话工具栏"

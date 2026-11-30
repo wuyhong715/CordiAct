@@ -8,6 +8,10 @@ import com.cordiact.core.plugin.ExtensionPackageChange
 import com.cordiact.core.plugin.ExtensionPackageInstaller
 import com.cordiact.core.plugin.InMemoryExtensionPackageStore
 import com.cordiact.core.plugin.PluginKernel
+import com.cordiact.core.plugin.ExtensionPackageSource
+import com.cordiact.core.plugin.PackageScriptRuntime
+import com.cordiact.core.plugin.PackageScriptSession
+import com.cordiact.core.plugin.VerificationViewReport
 import com.cordiact.core.plugin.PluginToolContributions
 import com.cordiact.core.plugin.WorkspaceExtensionPackages
 import com.cordiact.core.plugin.WorkspacePackageRuntime
@@ -15,6 +19,8 @@ import com.cordiact.core.security.EffectiveSecurityProfile
 import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotSame
 import kotlin.test.assertNotNull
@@ -22,6 +28,46 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WorkspaceClientContributionsTest {
+    @Test
+    fun `programmed verification view only acts on a visible live workspace offer`() {
+        val commands = InteractionCommandRegistry { true }
+        val catalog = WorkspaceClientContributions(commands)
+        val manifest = ExtensionPackageSource.compile("""
+            {"schemaVersion":18,"id":"review","version":"1.0.0","title":"Review","description":"Test report",
+            "host":{"api":1,"minVersion":"0.1.0"},"capabilities":["ui.verification-view.publish"],"tools":[],"commands":[],
+            "client":{"verificationView":{"title":"Review","source":"(input) => input"}}}
+        """.trimIndent().encodeToByteArray())
+        var closed = false
+        val runtime = PackageScriptRuntime {
+            object : PackageScriptSession {
+                override fun evaluate(source: ByteArray, input: ByteArray) =
+                    """{"state":"expanded","lines":["Details"],"openSource":true}""".encodeToByteArray()
+
+                override fun close() { closed = true }
+            }
+        }
+        val plugin = DeclarativePackagePlugin(
+            manifest, PluginKernel(), PluginToolContributions(InMemoryToolDefinitionRegistry()),
+            PluginCommandContributions(commands), manifest.capabilities, workspaceId = "workspace",
+            clientContributions = catalog, scriptRuntime = runtime,
+        )
+        plugin.onRegister()
+        plugin.onEnable()
+        catalog.refreshAdmission()
+        val snapshot = catalog.snapshot.value
+        val view = snapshot.verificationViews("workspace").single()
+        val report = VerificationViewReport("FAILED", "revision", "test.js", emptyList(), "project")
+        assertTrue(snapshot.verificationViews("second-workspace").isEmpty())
+        assertFalse(view.render(report, "", null).openSource)
+        assertTrue(view.render(report, "expanded", "open-source").openSource)
+        assertFalse(view.render(report.copy(status = "PASSED"), "expanded", "open-source").openSource)
+
+        plugin.onDisable()
+        assertTrue(closed)
+        assertTrue(snapshot.verificationViews("workspace").isEmpty())
+        assertFails { view.render(report, "", null) }
+    }
+
     @Test
     fun `slot components publish to their host and withdraw their draft action with the package`() {
         val f = Fixture()

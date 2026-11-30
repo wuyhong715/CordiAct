@@ -23,5 +23,5 @@ class CapabilitySettingsStore(context: Context) {
             }
         })
     }
-    companion object { val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search") }
+    companion object { val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search", "project-javascript") }
 }

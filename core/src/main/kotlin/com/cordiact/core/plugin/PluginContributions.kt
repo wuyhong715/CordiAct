@@ -12,6 +12,8 @@ import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.tool.ToolValueType
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.util.concurrent.locks.ReentrantLock
 import java.nio.ByteBuffer
 
 /**
@@ -44,6 +46,8 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
         for (tool in manifest.tools) {
             val operation = tool.operation
             val script = tool.script?.toByteArray(Charsets.UTF_8)
+            val scopedState = if (tool.useState) StatefulTool() else null
+            if (scopedState != null) context.effect { scopedState.close() }
             val definition = ToolDefinition(
                 ToolDescriptor(
                     id = "extension.${spec.id}.${tool.name}",
@@ -62,14 +66,21 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
                     defaultEnabled = true,
                     concurrencySafe = script == null,
                 ),
-            ) { _, arguments ->
+            ) { invocation, arguments ->
                 val result = if (operation == null && script == null) tool.text else {
                     val input = (arguments.values["text"] as? ToolValue.StringValue)?.value
                         ?: throw ToolManagerException(
                             ToolManagerException.Code.INVALID_ARGUMENT, "text is required and must be a string",
                         )
                     if (script == null) applyBoundedTextTransform(requireNotNull(operation), input)
-                    else {
+                    else if (scopedState != null) {
+                        val sessionId = invocation.sessionId ?: throw ToolManagerException(
+                            ToolManagerException.Code.INVALID_ARGUMENT, "A stateful package tool requires a session",
+                        )
+                        scopedState.run(sessionId, input, script, checkNotNull(scriptSession)) {
+                            context.isContributionActive() && admitted()
+                        }
+                    } else {
                         check(context.isContributionActive() && admitted()) { "Script tool was withdrawn" }
                         val payload = if (tool.useSettings) {
                             val values = checkNotNull(readSettings).invoke()
@@ -101,6 +112,47 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
             }
             val hasCard = manifest.client?.conversation?.toolResults.orEmpty().any { it.selector == tool.name }
             register(context, definition, ToolEffectClass.PURE, manifest.sha256.takeIf { hasCard }, admitted)
+        }
+    }
+
+    private class StatefulTool {
+        private val lock = ReentrantLock()
+        private val states = LinkedHashMap<String, String>(16, 0.75f, true)
+
+        fun run(
+            sessionId: String, input: String, script: ByteArray, worker: PackageScriptSession, current: () -> Boolean,
+        ): String {
+            lock.lockInterruptibly()
+            try {
+                check(current()) { "Script tool was withdrawn" }
+                val payload = encodeScriptInput(JsonObject().apply {
+                    addProperty("text", input)
+                    addProperty("state", states[sessionId].orEmpty())
+                }.toString())
+                val output = worker.evaluate(script.copyOf(), payload)
+                require(output.size in 1..PACKAGE_SCRIPT_MAX_TEXT_BYTES) { "Script output exceeds the byte limit" }
+                val result = JsonParser.parseString(output.decodeToString(throwOnInvalidSequence = true)).asJsonObject
+                require(result.keySet() == setOf("text", "state")) { "Unexpected stateful tool response" }
+                val text = result.get("text").also { require(it.isJsonPrimitive && it.asJsonPrimitive.isString) }.asString
+                val next = result.get("state").also { require(it.isJsonPrimitive && it.asJsonPrimitive.isString) }.asString
+                require(next.length <= 256 && next.none(Char::isISOControl)) { "Invalid stateful tool state" }
+                check(current()) { "Script tool was withdrawn" }
+                states[sessionId] = next
+                if (states.size > 64) states.remove(states.keys.first())
+                return text
+            } finally {
+                lock.unlock()
+            }
+        }
+
+        fun close() {
+            // Scope withdrawal precedes cleanup. Avoid waiting on an isolated worker during stop.
+            if (!lock.tryLock()) return
+            try {
+                states.clear()
+            } finally {
+                lock.unlock()
+            }
         }
     }
 

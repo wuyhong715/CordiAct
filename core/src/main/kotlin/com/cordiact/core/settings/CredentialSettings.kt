@@ -18,7 +18,7 @@ interface ManagedCredentials {
 class CredentialSettings(private val credentials: ManagedCredentials, private val audit: AuditLog) {
     fun list() = credentials.list()
     fun clear(expected: ManagedCredentialMeta): CredentialClearReceipt {
-        require(expected.namespace in setOf("model", "search", "ssh", "mcp")) { "UNMANAGED_CREDENTIAL_NAMESPACE" }
+        require(expected.namespace in setOf("model", "search", "ssh", "mcp", "remote")) { "UNMANAGED_CREDENTIAL_NAMESPACE" }
         val correlation = UUID.randomUUID().toString()
         fun record(phase: AuditPhase, outcome: AuditOutcome, reason: String) = audit.append(AuditEventDraft(
             category = AuditCategory.CREDENTIAL, phase = phase, outcome = outcome,
