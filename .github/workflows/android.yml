@@ -55,6 +55,16 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Build and test
         run: ./gradlew test assembleDebug --no-daemon
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: plugin-sdk/package-lock.json
+      - name: Pack public SDK verification plugin for instrumentation
+        run: |
+          npm --prefix plugin-sdk ci
+          mkdir -p app/build/generated/androidTest/plugin-fixtures
+          node plugin-sdk/bin/cordiact-pack.mjs plugin-sdk/examples/test-report.json app/build/generated/androidTest/plugin-fixtures/sdk-test-report.json
       - name: Assemble instrumentation APK without requiring an emulator
         run: ./gradlew :app:assembleDebugAndroidTest --no-daemon
       - name: Assemble release and verify debug probes are absent

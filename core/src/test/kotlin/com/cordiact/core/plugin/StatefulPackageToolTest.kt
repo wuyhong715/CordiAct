@@ -33,10 +33,14 @@ class StatefulPackageToolTest {
                 override fun close() = Unit
             }
         }
-        kernel.register(instance, object : ContextPlugin {
+        val plugin = object : ContextPlugin {
             override fun start(context: PluginContext) = tools.registerDeclarativePackage(context, manifest, scriptRuntime = runtime)
-        })
+        }
+        kernel.register(instance, plugin)
         kernel.enable(instance)
+        val otherInstance = PluginInstanceId("pkg.counter", "other-workspace")
+        kernel.register(otherInstance, plugin)
+        kernel.enable(otherInstance)
         val toolId = "extension.pkg.counter.count"
         val old = requireNotNull(registry.getIn(toolId, "workspace", "first"))
         val args = ToolArguments(mapOf("text" to ToolValue.StringValue("count")))
@@ -47,7 +51,13 @@ class StatefulPackageToolTest {
         assertEquals(ToolValue.StringValue("1"), call("first"))
         assertEquals(ToolValue.StringValue("2"), call("first"))
         assertEquals(ToolValue.StringValue("1"), call("second"))
+        val otherWorkspace = requireNotNull(registry.getIn(toolId, "other-workspace", "first"))
+        assertEquals(
+            ToolValue.StringValue("1"),
+            otherWorkspace.executor.invoke(ToolInvocationContext("other-workspace", sessionId = "first"), args).values["text"],
+        )
         assertFails { call(null) }
+        kernel.disable(otherInstance)
         kernel.disable(instance)
         assertNull(registry.getIn(toolId, "workspace", "first"))
         assertFails { old.executor.invoke(ToolInvocationContext("workspace", sessionId = "first"), args) }

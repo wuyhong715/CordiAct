@@ -12,6 +12,44 @@ import org.junit.Test
 
 class RemoteWorkbenchModelTest {
     @Test
+    fun disablingAConnectorClosesOnlyThatWorkspacesClients() = runBlocking {
+        val disabled = mutableSetOf<Pair<String, String>>()
+        val clients = mutableListOf<FakeBackend>()
+        val definitions = builtinRemoteConnectors.map { connector ->
+            connector.copy(open = { FakeBackend().also(clients::add) })
+        }
+        val registry = RemoteConnectorRegistry({ workspace, capability -> (workspace to capability) !in disabled }, definitions)
+        val codex = RemoteEndpoint(RemoteBackendKind.CODEX, "https://codex.example")
+        val harness = RemoteEndpoint(RemoteBackendKind.DEEPSEEK_HARNESS, "https://harness.example")
+
+        val first = registry.open("one", codex).also { it.connect() }
+        val second = registry.open("two", codex).also { it.connect() }
+        val other = registry.open("one", harness).also { it.connect() }
+        try {
+            disabled += "one" to "remote-codex"
+            registry.capabilityChanged("one", "remote-codex")
+            assertFalse(first.isConnected)
+            assertTrue(second.isConnected)
+            assertTrue(other.isConnected)
+            assertEquals(listOf(RemoteBackendKind.DEEPSEEK_HARNESS), registry.available("one").map { it.kind })
+            assertTrue(runCatching { registry.open("one", codex) }.isFailure)
+
+            disabled.clear()
+            registry.capabilityChanged("one", "remote-codex")
+            registry.open("one", codex).use { reopened ->
+                reopened.connect()
+                assertTrue(reopened.isConnected)
+                assertFalse(first.isConnected)
+                assertEquals(4, clients.size)
+            }
+        } finally {
+            first.close()
+            second.close()
+            other.close()
+        }
+    }
+
+    @Test
     fun reauthenticationRestoresAmbiguousDraftWithoutResending() = runBlocking {
         val address = RemoteAddress("workspace", RemoteBackendKind.CODEX, "https://host.example")
         val store = MemoryStore()

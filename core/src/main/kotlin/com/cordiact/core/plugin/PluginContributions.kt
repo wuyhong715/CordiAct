@@ -77,7 +77,7 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
                         val sessionId = invocation.sessionId ?: throw ToolManagerException(
                             ToolManagerException.Code.INVALID_ARGUMENT, "A stateful package tool requires a session",
                         )
-                        scopedState.run(sessionId, input, script, checkNotNull(scriptSession)) {
+                        scopedState.run(invocation.workspaceId, sessionId, input, script, checkNotNull(scriptSession)) {
                             context.isContributionActive() && admitted()
                         }
                     } else {
@@ -117,17 +117,18 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
 
     private class StatefulTool {
         private val lock = ReentrantLock()
-        private val states = LinkedHashMap<String, String>(16, 0.75f, true)
+        private data class Key(val workspaceId: String, val sessionId: String)
+        private val states = LinkedHashMap<Key, String>(16, 0.75f, true)
 
         fun run(
-            sessionId: String, input: String, script: ByteArray, worker: PackageScriptSession, current: () -> Boolean,
+            workspaceId: String, sessionId: String, input: String, script: ByteArray, worker: PackageScriptSession, current: () -> Boolean,
         ): String {
             lock.lockInterruptibly()
             try {
                 check(current()) { "Script tool was withdrawn" }
                 val payload = encodeScriptInput(JsonObject().apply {
                     addProperty("text", input)
-                    addProperty("state", states[sessionId].orEmpty())
+                    addProperty("state", states[Key(workspaceId, sessionId)].orEmpty())
                 }.toString())
                 val output = worker.evaluate(script.copyOf(), payload)
                 require(output.size in 1..PACKAGE_SCRIPT_MAX_TEXT_BYTES) { "Script output exceeds the byte limit" }
@@ -137,7 +138,7 @@ class PluginToolContributions(private val registry: InMemoryToolDefinitionRegist
                 val next = result.get("state").also { require(it.isJsonPrimitive && it.asJsonPrimitive.isString) }.asString
                 require(next.length <= 256 && next.none(Char::isISOControl)) { "Invalid stateful tool state" }
                 check(current()) { "Script tool was withdrawn" }
-                states[sessionId] = next
+                states[Key(workspaceId, sessionId)] = next
                 if (states.size > 64) states.remove(states.keys.first())
                 return text
             } finally {

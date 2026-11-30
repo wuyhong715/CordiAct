@@ -28,7 +28,7 @@ internal data class RemoteWorkspaceState(
 internal class RemoteWorkbenchModel(
     private val scope: CoroutineScope,
     private val store: RemoteWorkbenchStore,
-    private val backendFor: (RemoteEndpoint) -> SessionBackend = ::openRemoteBackend,
+    private val backendFor: (RemoteEndpoint) -> SessionBackend,
 ) : AutoCloseable {
     private val mutable = MutableStateFlow(RemoteWorkspaceState())
     val state = mutable.asStateFlow()

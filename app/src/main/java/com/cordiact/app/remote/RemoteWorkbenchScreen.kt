@@ -29,10 +29,21 @@ internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackend
     val context = LocalContext.current.applicationContext
     val store = remember(context) { RemoteConnectionStore(context) }
     val scope = rememberCoroutineScope()
-    val model = remember(workspace, store) { RemoteWorkbenchModel(scope, store) }
+    val connectors = (context as com.cordiact.app.CordiActApplication).remoteConnectors
+    val connectorRevision by connectors.revision.collectAsStateWithLifecycle()
+    val available = remember(workspace, connectorRevision) { connectors.available(workspace) }
+    val model = remember(workspace, store, connectors) {
+        RemoteWorkbenchModel(scope, store) { endpoint -> connectors.open(workspace, endpoint) }
+    }
     DisposableEffect(model) { onDispose { model.close() } }
     val state by model.state.collectAsStateWithLifecycle()
     var kind by rememberSaveable(workspace, initialKind) { mutableStateOf(initialKind) }
+    LaunchedEffect(available, kind) {
+        if (available.none { it.kind == kind }) {
+            model.disconnect()
+            onBack()
+        }
+    }
     var url by remember(workspace, kind) { mutableStateOf(store.lastUrl(workspace, kind)) }
     var token by remember(workspace, kind, url) { mutableStateOf("") }
     var answers by rememberSaveable(workspace, kind) { mutableStateOf(true) }
@@ -60,7 +71,8 @@ internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackend
             if (configuring || !state.connected) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RemoteBackendKind.entries.forEach { item ->
+                        available.forEach { connector ->
+                            val item = connector.kind
                             FilterChip(selected = item == kind, onClick = { kind = item }, enabled = !state.busy, label = { Text(item.label) })
                         }
                     }

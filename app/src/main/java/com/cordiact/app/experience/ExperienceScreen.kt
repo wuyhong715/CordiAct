@@ -374,6 +374,11 @@ private fun ExperienceContent(
             )
         }
     }
+    val connectorRegistry = settingsApp.remoteConnectors
+    val connectorRevision by connectorRegistry.revision.collectAsStateWithLifecycle()
+    val remoteConnectors = remember(tabWorkspace, connectorRevision) {
+        tabWorkspace?.let(connectorRegistry::available).orEmpty()
+    }
     var choosingSource by rememberSaveable(tabWorkspace) { mutableStateOf(false) }
     fun newConversation() {
         if (tabWorkspace == null) viewModel.newSession() else choosingSource = true
@@ -388,12 +393,12 @@ private fun ExperienceContent(
                         choosingSource = false
                         viewModel.newSession(tabWorkspace, closeAfterSelection)
                     }) { Text("CordiAct · 手机工作区") }
-                    for (kind in RemoteBackendKind.entries) {
+                    for (connector in remoteConnectors) {
                         TextButton(onClick = {
                             choosingSource = false
                             closeAfterSelection()
-                            onOpenRemote(kind)
-                        }) { Text(if (kind == RemoteBackendKind.CODEX) "Codex CLI · 远端宿主" else "DeepSeek Harness · 远端宿主") }
+                            onOpenRemote(connector.kind)
+                        }) { Text("${connector.title} · 远端宿主") }
                     }
                 }
             },
@@ -528,8 +533,8 @@ private fun ExperienceContent(
             ) newConversation()
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (tabWorkspace != null) {
-                IconButton(onClick = { onOpenRemote(RemoteBackendKind.CODEX) }) { AppGlyph(GlyphName.Connections, "远端会话") }
+            remoteConnectors.firstOrNull()?.let { connector ->
+                IconButton(onClick = { onOpenRemote(connector.kind) }) { AppGlyph(GlyphName.Connections, "远端会话") }
             }
             if (!ownerPending && tabWorkspace != null && tabSession != null) {
                 ProjectVerificationButton(

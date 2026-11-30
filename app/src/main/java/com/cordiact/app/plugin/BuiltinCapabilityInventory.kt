@@ -21,6 +21,13 @@ class BuiltinCapabilityInventory(
                 publishedToolIds = tools.sorted(), readOnlyReason = PluginInventoryEntry.ReadOnlyReason.MANAGEMENT_REQUIRED,
                 capabilityId = capability,
             )
+        } + com.cordiact.app.remote.builtinRemoteConnectors.map { connector ->
+            PluginInventoryEntry(
+                spec = PluginSpec("core.${connector.capability}", "0.1.0", PluginTarget.ANDROID_NATIVE),
+                origin = PluginOrigin.BUNDLED_SYSTEM, state = PluginState.ENABLED,
+                publishedToolIds = emptyList(), readOnlyReason = PluginInventoryEntry.ReadOnlyReason.MANAGEMENT_REQUIRED,
+                capabilityId = connector.capability,
+            )
         }
 
     fun project(workspaceId: String, entry: PluginInventoryEntry): PluginInventoryEntry {

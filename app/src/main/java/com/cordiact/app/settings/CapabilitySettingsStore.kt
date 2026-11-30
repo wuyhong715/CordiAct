@@ -23,5 +23,8 @@ class CapabilitySettingsStore(context: Context) {
             }
         })
     }
-    companion object { val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search", "project-javascript") }
+    companion object {
+        val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search", "project-javascript") +
+            com.cordiact.app.remote.builtinRemoteConnectors.map { it.capability }
+    }
 }
