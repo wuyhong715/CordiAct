@@ -58,7 +58,10 @@ internal class PackageSlotComponent(private val publication: WorkspaceClientCont
         suspend fun render(state: String, action: String?, generation: Int) {
             try {
                 val next = runInterruptible(Dispatchers.IO) { publication.render(state, action, landscape) }
-                if (generation == renderGeneration && visible() && publication.isCurrent()) frame = next
+                if (generation == renderGeneration && visible() && publication.isCurrent()) {
+                    frame = next
+                    failure = false
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

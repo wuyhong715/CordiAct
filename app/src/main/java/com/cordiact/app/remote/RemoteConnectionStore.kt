@@ -41,8 +41,11 @@ internal class RemoteConnectionStore(context: Context) : RemoteWorkbenchStore {
         prefs.getString("url." + digest(workspace, kind.name), "").orEmpty()
     override fun token(address: RemoteAddress) = credentials.read("remote", address.key)
     override fun remember(address: RemoteAddress, newToken: String?) {
+        val url = com.cordiact.core.remote.RemoteEndpoint(
+            address.kind, address.url, allowLoopbackCleartext = true,
+        ).validatedUrl()
         if (newToken != null) credentials.set("remote", address.key, newToken)
-        prefs.edit().putString("url." + digest(address.workspace, address.kind.name), address.url).apply()
+        prefs.edit().putString("url." + digest(address.workspace, address.kind.name), url).apply()
     }
     override fun lastSession(address: RemoteAddress) = prefs.getString("last." + address.key, null)
     override fun select(address: RemoteAddress, sessionId: String?) {

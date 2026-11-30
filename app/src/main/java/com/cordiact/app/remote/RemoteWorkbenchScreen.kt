@@ -33,7 +33,7 @@ internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackend
     DisposableEffect(model) { onDispose { model.close() } }
     val state by model.state.collectAsStateWithLifecycle()
     var kind by rememberSaveable(workspace, initialKind) { mutableStateOf(initialKind) }
-    var url by rememberSaveable(workspace, kind) { mutableStateOf(store.lastUrl(workspace, kind)) }
+    var url by remember(workspace, kind) { mutableStateOf(store.lastUrl(workspace, kind)) }
     var token by remember(workspace, kind, url) { mutableStateOf("") }
     var answers by rememberSaveable(workspace, kind) { mutableStateOf(true) }
     var tunnel by rememberSaveable(workspace, kind) { mutableStateOf(false) }
@@ -51,7 +51,7 @@ internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackend
                 TextButton(onClick = ::back) { Text("返回") }
                 Column(Modifier.weight(1f)) {
                     Text(session?.title?.takeIf { state.connected && !configuring } ?: "远端会话", style = MaterialTheme.typography.titleMedium)
-                    if (!configuring) Text("${kind.label} · ${session?.directory ?: url}", style = MaterialTheme.typography.labelMedium, maxLines = 2)
+                    if (state.connected && !configuring) Text("${kind.label} · ${session?.directory ?: url}", style = MaterialTheme.typography.labelMedium, maxLines = 2)
                 }
                 if (!configuring && !state.busy) TextButton(onClick = { model.disconnect(); configuring = true }) { Text("连接设置") }
             }

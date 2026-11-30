@@ -21,7 +21,7 @@
       ]
     },
     {
-      "id": "harness-action-submission",
+      "id": "harness-hosted",
       "status": "contract-only",
       "executionTarget": "harness-hosted",
       "evidence": [

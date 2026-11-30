@@ -19,6 +19,12 @@ class RemoteEndpoint(
     val answerInteractions: Boolean = true,
     val allowLoopbackCleartext: Boolean = false,
 ) {
+    /** Accept the same credential-free endpoint syntax for the transport and persisted settings. */
+    fun validatedUrl(): String {
+        parse()
+        return url
+    }
+
     internal fun parse(): HttpUrl {
         val normalized = when {
             url.startsWith("wss://") -> "https://" + url.removePrefix("wss://")
