@@ -32,7 +32,7 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
             com.cordiact.app.file.DEVELOPMENT_INSTRUCTIONS_TOOL_ID,
         ) -> ToolEffectClass.BOUNDED_WORKSPACE_READ
         ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
-            toolId in setOf("cordi_remote_sessions", "cordi_remote_progress") -> ToolEffectClass.BOUNDED_WORKSPACE_READ
+            toolId in setOf("cordi_remote_sessions", "cordi_remote_progress", "cordi_remote_diff") -> ToolEffectClass.BOUNDED_WORKSPACE_READ
         ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
             toolId == "cordi_remote_interrupt" -> ToolEffectClass.COMMAND
         ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&

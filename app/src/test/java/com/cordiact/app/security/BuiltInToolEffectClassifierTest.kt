@@ -69,6 +69,7 @@ class BuiltInToolEffectClassifierTest {
         val classifier = BuiltInToolEffectClassifier()
         val owner = com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID
         assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, classifier.classify("cordi_remote_progress", owner))
+        assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, classifier.classify("cordi_remote_diff", owner))
         assertEquals(ToolEffectClass.COMMAND, classifier.classify("cordi_remote_interrupt", owner))
         assertEquals(ToolEffectClass.UNKNOWN, classifier.classify("cordi_remote_interrupt", "third-party"))
     }
