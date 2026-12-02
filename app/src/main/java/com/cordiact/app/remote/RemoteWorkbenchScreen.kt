@@ -221,6 +221,9 @@ internal fun RemoteWorkbenchScreen(
                 CompletionEditor(null, session.id, workspace, state.draft, !state.busy && !state.uncertain, model::edit, model::send,
                     maxLines = 4, workbenchCommands = model.availableCommands(state))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    if (WorkbenchCommand.FORK in model.availableCommands(state)) {
+                        TextButton(enabled = !state.busy, onClick = model::fork) { Text("创建分支") }
+                    }
                     if (session.active && session.writable) TextButton(enabled = !state.busy, onClick = model::interrupt) { Text("中断回合") }
                     if (state.uncertain) TextButton(enabled = !state.busy && state.historyChecked, onClick = model::acknowledgeUncertain) { Text("已核对，保留草稿") }
                     Button(enabled = !state.busy && !state.uncertain && state.draft.isNotBlank() &&

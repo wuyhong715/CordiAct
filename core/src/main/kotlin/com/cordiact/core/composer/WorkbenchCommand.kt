@@ -4,6 +4,7 @@ enum class WorkbenchCommand(val verb: String, val description: String, val usage
     HELP("help", "查看可用指令"),
     NEW("new", "新建会话"),
     RESUME("resume", "打开已有会话"),
+    FORK("fork", "从当前会话创建分支"),
     STATUS("status", "查看会话状态"),
     STOP("stop", "中断当前回合"),
     MODEL("model", "选择模型", "[模型 ID]"),

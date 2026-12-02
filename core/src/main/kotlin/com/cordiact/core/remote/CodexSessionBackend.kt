@@ -76,6 +76,11 @@ internal class CodexSessionBackend(
         return requireConnection().session("thread/start", json("cwd" to directory?.takeIf(String::isNotBlank)))
     }
 
+    override suspend fun fork(sessionId: String): RemoteSession {
+        connect()
+        return requireConnection().session("thread/fork", json("threadId" to sessionId))
+    }
+
     override suspend fun open(sessionId: String): RemoteSession {
         connect()
         return requireConnection().session("thread/resume", json("threadId" to sessionId))
@@ -97,6 +102,7 @@ internal class CodexSessionBackend(
             WorkbenchCommand.REVIEW,
             WorkbenchCommand.DIFF,
             WorkbenchCommand.PLAN,
+            WorkbenchCommand.FORK,
         )
     }
 

@@ -48,6 +48,9 @@ internal class ClaudeSessionBackend(
     override suspend fun create(directory: String?): RemoteSession =
         decode(rpc("sessions", json("directory" to directory)))
 
+    override suspend fun fork(sessionId: String): RemoteSession =
+        decode(rpc("sessions/$sessionId/fork"))
+
     override suspend fun inspect(sessionId: String): RemoteSession = snapshot(sessionId).session
 
     override suspend fun open(sessionId: String): RemoteSession {
@@ -117,7 +120,7 @@ internal class ClaudeSessionBackend(
     }
 
     override suspend fun commands(sessionId: String): Set<WorkbenchCommand> {
-        val capabilities = linkedSetOf(WorkbenchCommand.DIFF)
+        val capabilities = linkedSetOf(WorkbenchCommand.DIFF, WorkbenchCommand.FORK)
         if (inspect(sessionId).writable) {
             capabilities.add(WorkbenchCommand.PLAN)
             if (models(sessionId).isNotEmpty()) capabilities.add(WorkbenchCommand.MODEL)

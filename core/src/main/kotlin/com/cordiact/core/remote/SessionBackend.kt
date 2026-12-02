@@ -97,6 +97,8 @@ interface SessionBackend : AutoCloseable {
     suspend fun connect()
     suspend fun list(): List<RemoteSession>
     suspend fun create(directory: String?): RemoteSession
+    suspend fun fork(sessionId: String): RemoteSession =
+        throw RemoteProtocolException("此宿主不支持从会话创建分支")
     suspend fun open(sessionId: String): RemoteSession
     /** Read saved history without taking ownership of the remote session or its approvals. */
     suspend fun inspect(sessionId: String): RemoteSession =

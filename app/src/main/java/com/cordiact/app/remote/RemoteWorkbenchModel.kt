@@ -162,6 +162,21 @@ internal class RemoteWorkbenchModel(
         invoke(WorkbenchCommand.MODEL.verb, model.id)
     }
 
+    fun fork() = runCommand {
+        val current = mutable.value
+        val source = requireNotNull(current.session)
+        val client = requireNotNull(backend)
+        check(WorkbenchCommand.FORK in availableCommands(current)) { "当前宿主不支持会话分支" }
+        val child = withContext(Dispatchers.IO) { client.fork(source.id) }
+        mutable.value = current.copy(
+            sessions = listOf(child) + current.sessions.filterNot { it.id == child.id },
+            session = null,
+            draft = "",
+            detail = "已从「${source.title}」创建分支",
+        )
+        openSession(client, requireNotNull(address), child.id)
+    }
+
     fun dismissDetail() {
         mutable.value = mutable.value.copy(detail = null, models = null)
     }
@@ -180,6 +195,13 @@ internal class RemoteWorkbenchModel(
                 clearCommandDraft()
                 address?.let { store.select(it, null) }
                 mutable.value = mutable.value.copy(session = null, prompts = emptyList(), commands = emptySet(), uncertain = false)
+                return
+            }
+            WorkbenchCommand.FORK -> {
+                clearCommandDraft()
+                val child = withContext(Dispatchers.IO) { client.fork(session.id) }
+                mutable.value = current.copy(sessions = listOf(child) + current.sessions.filterNot { it.id == child.id }, session = null)
+                openSession(client, requireNotNull(address), child.id)
                 return
             }
             WorkbenchCommand.HELP -> mutable.value = current.copy(detail = availableCommands(current)

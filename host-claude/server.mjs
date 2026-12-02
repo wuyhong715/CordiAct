@@ -284,6 +284,13 @@ export async function createClaudeHost({ projects, token, sdk, tls, approvalsMs 
       state.active.controller.abort()
       return {}
     }
+    if (action === 'fork') {
+      const forked = await sdk.forkSession(state.id, { dir: state.directory })
+      const child = register(forked.sessionId, state.directory, `${state.title} (fork)`, true, true)
+      child.managed = true
+      await persist()
+      return metadata(child)
+    }
     if (action === 'reply') {
       const interaction = pending.get(input.id)
       if (!interaction || interaction.state !== state || interaction.turn !== state.active) throw new RequestError(409, 'Interaction expired')
