@@ -468,17 +468,23 @@ private fun ExperienceContent(
             WorkbenchCommand.TASKS -> {
                 val jobs = settingsApp.conversationCatalog.jobRegistry.list(session)
                     .sortedByDescending { it.startedAtMillis }
+                val childRuns = settingsApp.conversationStore.runsOf(session).associateBy { it.sessionId }
+                val children = settingsApp.conversationStore.listChildren(session).map { child ->
+                    val run = childRuns[child.id]
+                    val state = run?.state?.name?.lowercase() ?: "untracked"
+                    "$state · ${run?.label?.takeIf(String::isNotBlank) ?: child.title.ifBlank { "子 Agent" }} · ${child.id.take(8)}"
+                }
                 val taskArgument = argument.removePrefix("stop ").trim()
                 if (argument.startsWith("stop ")) {
                     val target = jobs.singleOrNull { it.id == taskArgument || it.id.startsWith(taskArgument) }
                     localCommandResult = if (target == null) "未找到任务 $taskArgument"
                     else settingsApp.conversationCatalog.jobRegistry.kill(target.id)?.let { "已请求停止 ${it.label} · ${it.id.take(8)}" }
                         ?: "任务 ${target.id.take(8)} 已结束或不可停止"
-                } else if (jobs.isEmpty()) localCommandResult = "当前会话没有后台任务"
-                else localCommandResult = jobs.take(24).joinToString("\n") { job ->
+                } else if (jobs.isEmpty() && children.isEmpty()) localCommandResult = "当前会话没有后台任务"
+                else localCommandResult = (children + jobs.take(24).map { job ->
                     val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
                     "${job.state.name.lowercase()} · ${job.label} · ${job.id.take(8)}$progress"
-                }
+                }).take(24).joinToString("\n")
             }
             WorkbenchCommand.STOP -> viewModel.stop()
             WorkbenchCommand.MODEL -> viewModel.composerController.popover(com.cordiact.app.experience.composer.ComposerPopover.Model)
