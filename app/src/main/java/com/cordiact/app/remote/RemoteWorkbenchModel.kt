@@ -39,25 +39,30 @@ internal class RemoteWorkbenchModel(
     private var epoch = 0L
     private var opening: String? = null
     private var reconciledKey: String? = null
+    /** Credential used by the currently active backend generation, if any. */
+    private var activeToken: String? = null
     private val interactions = mutableMapOf<String, LinkedHashMap<String, RemoteInteraction>>()
     private val duringOpen = mutableListOf<RemoteEvent>()
 
     fun connect(target: RemoteAddress, typedToken: String?, allowAnswers: Boolean, tunnel: Boolean) {
         close()
         mutable.value = RemoteWorkspaceState()
-        address = target
         runCommand {
-            val endpoint = withContext(Dispatchers.IO) {
-                RemoteEndpoint(target.kind, target.url, typedToken ?: store.token(target), allowAnswers, tunnel)
-            }
-            val client = backendFor(endpoint)
+            RemoteEndpoint(target.kind, target.url, allowLoopbackCleartext = tunnel).validatedUrl()
+            val savedToken = if (typedToken == null) withContext(Dispatchers.IO) { store.token(target) } else null
+            val credential = typedToken ?: savedToken
+            val client = backendFor(RemoteEndpoint(target.kind, target.url, credential, allowAnswers, tunnel))
+            activeToken = credential
+            address = target
             backend = client
             subscription = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 client.events.collect { if (client === backend) receive(it) }
             }
             val sessions = withContext(Dispatchers.IO) {
                 client.connect()
-                client.list().also { store.remember(target, typedToken) }
+                client.list().also {
+                    if (typedToken == null) store.rememberExisting(target) else store.remember(target, typedToken)
+                }
             }
             mutable.value = mutable.value.copy(connected = true, sessions = sessions)
             val last = store.lastSession(target)
@@ -193,6 +198,34 @@ internal class RemoteWorkbenchModel(
         command = scope.launch {
             try { action() }
             catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: RemoteAuthenticationException) {
+                val target = address
+                val credential = activeToken
+                if (target != null && credential != null && epoch == generation) {
+                    try {
+                        withContext(Dispatchers.IO) { store.forgetRejectedToken(target, credential) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        mutable.value = mutable.value.copy(
+                            connected = false, historyChecked = false, prompts = emptyList(),
+                            message = "远端认证失败，无法清除已保存的连接令牌",
+                        )
+                    }
+                    activeToken = null
+                }
+                if (epoch == generation) {
+                    subscription?.cancel()
+                    backend?.close()
+                    backend = null
+                    interactions.clear()
+                    reconciledKey = null
+                    mutable.value = mutable.value.copy(
+                        connected = false, historyChecked = false, prompts = emptyList(),
+                        message = mutable.value.message ?: failure.message?.take(300) ?: "远端认证失败",
+                    )
+                }
+            }
             catch (e: Exception) {
                 if (epoch == generation) mutable.value = mutable.value.copy(message = e.message?.take(300) ?: "远端操作失败")
             } finally {
@@ -210,9 +243,11 @@ internal class RemoteWorkbenchModel(
         subscription?.cancel()
         backend?.close()
         backend = null
+        address = null
         opening = null
         reconciledKey = null
         duringOpen.clear()
         interactions.clear()
+        activeToken = null
     }
 }

@@ -97,6 +97,9 @@ interface SessionBackend : AutoCloseable {
 
 class RemoteProtocolException(message: String) : IllegalStateException(message)
 
+/** The host rejected the credential during authentication. */
+class RemoteAuthenticationException(message: String) : IllegalStateException(message)
+
 fun openRemoteBackend(endpoint: RemoteEndpoint): SessionBackend = openRemoteBackend(endpoint, remoteHttpClient)
 
 private val remoteHttpClient = OkHttpClient.Builder()

@@ -427,7 +427,7 @@ private fun ProjectDevelopmentDialog(
                     if (task.plan.isNotBlank()) SelectionContainer { Text(task.plan) }
                     Text("可修改 ${task.paths.size} 个文件，剩余 ${task.applicationsRemaining} 次应用")
                     if (task.verificationEntry != null) {
-                        Text("测试入口 ${task.verificationEntry}，剩余 ${task.verificationBudget - task.verificationsUsed} 次验证")
+                        Text("测试入口 ${task.verificationEntry}，剩余 ${(task.verificationBudget - task.verificationsUsed).coerceAtLeast(0)} 次验证")
                     }
                     task.latestVerification?.let { result ->
                         val label = when (result.status) {

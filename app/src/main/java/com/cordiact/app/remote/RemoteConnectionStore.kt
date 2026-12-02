@@ -1,8 +1,10 @@
 package com.cordiact.app.remote
 
 import android.content.Context
+import android.net.Uri
 import com.cordiact.app.security.AndroidSystemCredentials
 import com.cordiact.core.remote.RemoteBackendKind
+import com.cordiact.core.remote.RemoteEndpoint
 import java.security.MessageDigest
 
 internal data class RemoteAddress(val workspace: String, val kind: RemoteBackendKind, val url: String) {
@@ -22,7 +24,10 @@ private fun digest(vararg parts: String): String {
 
 internal interface RemoteWorkbenchStore {
     fun token(address: RemoteAddress): String?
+    /** Null explicitly removes the credential for this address. */
     fun remember(address: RemoteAddress, newToken: String?)
+    fun rememberExisting(address: RemoteAddress)
+    fun forgetRejectedToken(address: RemoteAddress, rejectedToken: String)
     fun lastSession(address: RemoteAddress): String?
     fun select(address: RemoteAddress, sessionId: String?)
     fun draft(key: String): String
@@ -37,15 +42,37 @@ internal class RemoteConnectionStore(context: Context) : RemoteWorkbenchStore {
     private val prefs = context.getSharedPreferences("remote-workbench-v1", Context.MODE_PRIVATE)
     private val credentials = AndroidSystemCredentials.get(context)
 
-    fun lastUrl(workspace: String, kind: RemoteBackendKind): String =
-        prefs.getString("url." + digest(workspace, kind.name), "").orEmpty()
+    fun lastUrl(workspace: String, kind: RemoteBackendKind): String {
+        val key = "url." + digest(workspace, kind.name)
+        val raw = prefs.getString(key, "").orEmpty()
+        if (raw.isBlank()) return raw
+        val parsed = Uri.parse(raw)
+        if (parsed.host != null && parsed.queryParameterNames.contains("token")) {
+            val clean = parsed.buildUpon().clearQuery().build().toString()
+            // An old build could have persisted a launch token in this preference. Remove the
+            // query synchronously before returning it. The user can re-enter the token and it
+            // will then be stored in the credential vault.
+            check(prefs.edit().putString(key, clean).commit())
+            return clean
+        }
+        return raw
+    }
     override fun token(address: RemoteAddress) = credentials.read("remote", address.key)
     override fun remember(address: RemoteAddress, newToken: String?) {
-        val url = com.cordiact.core.remote.RemoteEndpoint(
+        val url = RemoteEndpoint(
             address.kind, address.url, allowLoopbackCleartext = true,
         ).validatedUrl()
         credentials.set("remote", address.key, newToken)
         prefs.edit().putString("url." + digest(address.workspace, address.kind.name), url).apply()
+    }
+    override fun rememberExisting(address: RemoteAddress) {
+        val url = RemoteEndpoint(address.kind, address.url, allowLoopbackCleartext = true).validatedUrl()
+        prefs.edit().putString("url." + digest(address.workspace, address.kind.name), url).apply()
+    }
+    override fun forgetRejectedToken(address: RemoteAddress, rejectedToken: String) {
+        synchronized(credentials) {
+            if (token(address) == rejectedToken) credentials.set("remote", address.key, null)
+        }
     }
     override fun lastSession(address: RemoteAddress) = prefs.getString("last." + address.key, null)
     override fun select(address: RemoteAddress, sessionId: String?) {

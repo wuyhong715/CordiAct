@@ -184,7 +184,7 @@ private fun ProjectTaskReceipt.toolValues(): Map<String, ToolValue> = buildMap {
     put("plan", ToolValue.StringValue(plan))
     put("files", ToolValue.ArrayValue(paths.sorted().map { ToolValue.StringValue(it) }))
     put("applicationsRemaining", ToolValue.NumberValue(applicationsRemaining.toDouble()))
-    put("verificationsRemaining", ToolValue.NumberValue((verificationBudget - verificationsUsed).toDouble()))
+    put("verificationsRemaining", ToolValue.NumberValue((verificationBudget - verificationsUsed).coerceAtLeast(0).toDouble()))
     verificationEntry?.let { put("entry", ToolValue.StringValue(it)) }
     latestVerification?.let {
         put("verification", ToolValue.ObjectValue(mapOf(

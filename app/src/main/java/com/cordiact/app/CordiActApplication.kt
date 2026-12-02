@@ -93,8 +93,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         private set
     lateinit var conversationCatalog: BundledConversationPlugins
         private set
+    private val workspaceCapabilitySettings by lazy { com.cordiact.app.settings.CapabilitySettingsStore(this) }
     internal val remoteConnectors by lazy {
-        com.cordiact.app.remote.RemoteConnectorRegistry(com.cordiact.app.settings.CapabilitySettingsStore(this)::enabled)
+        com.cordiact.app.remote.RemoteConnectorRegistry(workspaceCapabilitySettings::enabled)
     }
 
     /**
@@ -1184,7 +1185,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     }
 
     fun hasPluginCapabilityConsent(workspaceId: String, capability: String): Boolean {
-        if (com.cordiact.app.remote.builtinRemoteConnectors.any { it.capability == capability }) return true
+        if (com.cordiact.app.remote.builtinRemoteConnectors.any { it.capability == capability }) {
+            return workspaceCapabilitySettings.enabled(workspaceId, capability)
+        }
         val records = pluginLifecycle.manager.all().filter {
             com.cordiact.core.settings.WorkspaceCapabilityPolicy.capabilityFor(it.spec.id) == capability
         }

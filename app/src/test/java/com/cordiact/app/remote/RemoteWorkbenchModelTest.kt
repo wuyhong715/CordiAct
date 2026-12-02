@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -91,6 +92,43 @@ class RemoteWorkbenchModelTest {
         }
     }
 
+    @Test
+    fun onlyARejectedSavedTokenIsRemoved() = runBlocking {
+        val address = RemoteAddress("workspace", RemoteBackendKind.CODEX, "https://host.example")
+        val store = MemoryStore()
+        val failures = ArrayDeque(listOf(
+            RemoteAuthenticationException("Unauthorized"),
+            RemoteProtocolException("Connection lost"),
+            RemoteAuthenticationException("Unauthorized"),
+        ))
+        RemoteWorkbenchModel(this, store) { FakeBackend(connectFailure = failures.removeFirst()) }.use { model ->
+            model.connect(address, "replacement", true, false)
+            model.awaitIdle()
+            assertEquals("old", store.token(address))
+            model.connect(address, null, true, false)
+            model.awaitIdle()
+            assertEquals("old", store.token(address))
+            model.connect(address, null, true, false)
+            model.awaitIdle()
+            assertNull(store.token(address))
+        }
+    }
+
+    @Test
+    fun authenticationFailureAfterConnectRemovesTheActiveSavedToken() = runBlocking {
+        val address = RemoteAddress("workspace", RemoteBackendKind.DEEPSEEK_HARNESS, "https://host.example")
+        val store = MemoryStore()
+        val backend = FakeBackend()
+        RemoteWorkbenchModel(this, store) { backend }.use { model ->
+            model.connect(address, null, true, false)
+            model.awaitIdle()
+            backend.listFailure = RemoteAuthenticationException("Unauthorized")
+            model.refresh()
+            model.awaitIdle()
+            assertNull(store.token(address))
+        }
+    }
+
     private suspend fun RemoteWorkbenchModel.awaitIdle() {
         withTimeout(5_000) { state.first { !it.busy } }
     }
@@ -98,6 +136,8 @@ class RemoteWorkbenchModelTest {
     private class FakeBackend(
         private val failSend: Boolean = false,
         private val failList: Boolean = false,
+        var listFailure: Exception? = null,
+        private val connectFailure: Exception? = null,
     ) : SessionBackend {
         private val session = RemoteSession("thread", "Title")
         override val events = MutableSharedFlow<RemoteEvent>()
@@ -105,8 +145,12 @@ class RemoteWorkbenchModelTest {
             private set
         val sent = mutableListOf<Pair<String, String>>()
 
-        override suspend fun connect() { isConnected = true }
+        override suspend fun connect() {
+            connectFailure?.let { throw it }
+            isConnected = true
+        }
         override suspend fun list(): List<RemoteSession> {
+            listFailure?.let { throw it }
             check(!failList) { "Invalid credential" }
             return listOf(session)
         }
@@ -125,13 +169,17 @@ class RemoteWorkbenchModelTest {
     }
 
     private class MemoryStore : RemoteWorkbenchStore {
-        private var savedToken = "old"
+        private var savedToken: String? = "old"
         private var last: String? = null
         private val drafts = mutableMapOf<String, String>()
         private val pending = mutableSetOf<String>()
 
         override fun token(address: RemoteAddress) = savedToken
-        override fun remember(address: RemoteAddress, newToken: String?) { if (newToken != null) savedToken = newToken }
+        override fun remember(address: RemoteAddress, newToken: String?) { savedToken = newToken }
+        override fun rememberExisting(address: RemoteAddress) = Unit
+        override fun forgetRejectedToken(address: RemoteAddress, rejectedToken: String) {
+            if (savedToken == rejectedToken) savedToken = null
+        }
         override fun lastSession(address: RemoteAddress) = last
         override fun select(address: RemoteAddress, sessionId: String?) { last = sessionId }
         override fun draft(key: String) = drafts[key].orEmpty()

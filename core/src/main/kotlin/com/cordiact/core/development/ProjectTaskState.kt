@@ -21,7 +21,7 @@ data class ProjectTaskReceipt(
     val state: ProjectTaskState,
     val latestVerification: ProjectTaskVerification? = null,
 ) {
-    val applicationsRemaining: Int get() = applicationBudget - applicationsUsed
+    val applicationsRemaining: Int get() = (applicationBudget - applicationsUsed).coerceAtLeast(0)
     val verificationBudget: Int get() = if (verificationEntry == null) 0 else applicationBudget + 2
 
     internal fun belongsTo(selection: SessionProjectSelection): Boolean =

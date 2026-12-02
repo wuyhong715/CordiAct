@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cordiact.app.CordiActApplication
+import com.cordiact.app.conversation.BundledConversationPlugins
 import com.cordiact.core.conversation.MessageRole
 import com.cordiact.core.plugin.VerificationViewContent
 import com.cordiact.core.plugin.VerificationViewReport
@@ -48,21 +49,26 @@ internal fun ProjectVerificationButton(
         report = withContext(Dispatchers.IO) {
             val session = app.sessions.getSession(sessionId)
             if (session?.workspaceId != workspaceId) return@withContext null
+            val projectStatus = runCatching {
+                app.conversationCatalog.sessionProjects.status(workspaceId, sessionId)
+            }.getOrNull() ?: return@withContext null
+            val projectId = projectStatus.project?.takeIf { projectStatus.isCurrent }?.id ?: return@withContext null
             app.sessions.messages(sessionId).asReversed().asSequence().filter { it.role == MessageRole.ASSISTANT }
-                .firstNotNullOfOrNull { VerificationViewReport.latest(it.metadataJson) }
+                .mapNotNull { VerificationViewReport.latest(it.metadataJson) }
+                .firstOrNull { it.projectId == projectId }
         }
     }
     val currentReport = report ?: return
     var show by remember(workspaceId, sessionId) { mutableStateOf(false) }
     IconButton(onClick = { show = true }) { AppGlyph(GlyphName.Preview, "测试结果") }
     if (show) key(workspaceId, sessionId, currentReport) {
-        ProjectVerificationDialog(app, workspaceId, sessionId, currentReport, views, provider, onProvider) { show = false }
+        ProjectVerificationDialog(app.conversationCatalog, workspaceId, sessionId, currentReport, views, provider, onProvider) { show = false }
     }
 }
 
 @Composable
-private fun ProjectVerificationDialog(
-    app: CordiActApplication,
+internal fun ProjectVerificationDialog(
+    catalog: BundledConversationPlugins,
     workspaceId: String,
     sessionId: String,
     report: VerificationViewReport,
@@ -80,9 +86,9 @@ private fun ProjectVerificationDialog(
     val scope = rememberCoroutineScope()
     suspend fun readSource(): String = withContext(Dispatchers.IO) {
         runCatching {
-            app.conversationCatalog.sessionProjects.withCurrentScope(workspaceId, sessionId) { selected ->
+            catalog.sessionProjects.withCurrentScope(workspaceId, sessionId) { selected ->
                 check(selected != null && selected.id == report.projectId)
-                val page = app.conversationCatalog.workspaceDevelopment.readLines(
+                val page = catalog.workspaceDevelopment.readLines(
                     workspaceId, report.entry, 1, 100, null, selected,
                 )
                 page.lines.mapIndexed { index, line -> "${index + 1}  $line" }.joinToString("\n") +

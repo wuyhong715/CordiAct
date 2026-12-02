@@ -222,7 +222,7 @@ class ProjectChangeSets(
         return when {
             task.processId != processId -> recordTask(task, ProjectTaskState.PAUSED)
             System.currentTimeMillis() >= task.expiresAtMillis -> recordTask(task, ProjectTaskState.EXPIRED)
-            task.applicationsRemaining == 0 -> task.takeIf { it.state == ProjectTaskState.BUDGET_EXHAUSTED }
+            task.applicationsRemaining <= 0 -> task.takeIf { it.state == ProjectTaskState.BUDGET_EXHAUSTED }
                 ?: recordTask(task, ProjectTaskState.BUDGET_EXHAUSTED)
             else -> task
         }
@@ -336,10 +336,11 @@ class ProjectChangeSets(
         val originals = observations.count { (entry, file) -> file.bytes.contentEquals(entry.before.encodeToByteArray()) }
         val replacements = observations.count { (entry, file) -> file.bytes.contentEquals(entry.after.encodeToByteArray()) }
         val state = when {
-            replacements == observations.size -> ChangeSetState.APPLIED
             originals + replacements < observations.size -> ChangeSetState.CONFLICT
-            originals == observations.size && operation.state == ChangeSetState.UNDOING -> ChangeSetState.UNDONE
-            originals == observations.size -> ChangeSetState.PREPARED
+            operation.state == ChangeSetState.UNDOING && originals == observations.size -> ChangeSetState.UNDONE
+            operation.state == ChangeSetState.UNDOING && replacements == observations.size -> ChangeSetState.APPLIED
+            operation.state == ChangeSetState.APPLYING && replacements == observations.size -> ChangeSetState.APPLIED
+            operation.state == ChangeSetState.APPLYING && originals == observations.size -> ChangeSetState.PREPARED
             else -> ChangeSetState.PARTIAL
         }
         return record(operation, state)

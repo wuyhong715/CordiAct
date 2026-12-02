@@ -141,6 +141,9 @@ internal class DshSessionBackend(
                 .addQueryParameter("interactions", if (endpoint.answerInteractions) "answer" else "none")
                 .build()).build()
             val response = execute(request, MAX_RPC_BYTES)
+            if (response.code == 401 || response.code == 403) {
+                throw RemoteAuthenticationException("Harness authentication failed (HTTP ${response.code})")
+            }
             require(response.code == 302) { "Harness authentication failed (HTTP ${response.code})" }
             credential = response.cookies.mapNotNull { Cookie.parse(request.url, it) }
                 .singleOrNull { it.name.startsWith("dsh-auth-") && it.matches(route("api/remote.mux")) }
@@ -151,7 +154,10 @@ internal class DshSessionBackend(
                 socket = RemoteSocket(http, upgrade, ::receive, ::disconnected)
             }
             withTimeout(TIMEOUT_MS) { socket.awaitOpen() }
-            socketReady = true
+            synchronized(lifecycle) {
+                check(connection === this && !closed) { "Remote backend is closed" }
+                socketReady = true
+            }
         }
 
         private suspend fun ensureEvents() {
@@ -181,6 +187,9 @@ internal class DshSessionBackend(
             )
             val response = execute(request("api/$method").post(payload.toString().toRequestBody(JSON_TYPE)).build(),
                 MAX_RPC_BYTES)
+            if (response.code == 401 || response.code == 403) {
+                throw RemoteAuthenticationException("Harness credential was rejected (HTTP ${response.code})")
+            }
             val result = parseDshRpc(response, id)
             if (connection !== this) throw RemoteProtocolException("Harness connection changed during the request")
             return result
@@ -375,12 +384,16 @@ internal class DshSessionBackend(
         }
 
         private fun disconnected(message: String) {
-            synchronized(lifecycle) { if (connection === this) connection = null else return }
+            val wasReady = synchronized(lifecycle) {
+                if (connection !== this) return
+                connection = null
+                socketReady.also { socketReady = false }
+            }
             eventIdentity.completeExceptionally(RemoteProtocolException(message))
             interests.values.forEach { it.opening.completeExceptionally(RemoteProtocolException(message)) }
             dispose()
             synchronized(lifecycle) {
-                if (!closed && connection == null) eventStream.tryEmit(RemoteEvent.Disconnected(message))
+                if (wasReady && !closed && connection == null) eventStream.tryEmit(RemoteEvent.Disconnected(message))
             }
         }
 

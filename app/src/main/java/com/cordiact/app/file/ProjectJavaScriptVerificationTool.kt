@@ -82,6 +82,16 @@ private fun registerProjectJavaScriptVerification(
                 parseJavaScriptReport(output.decodeToString())
             }
         } catch (interrupted: InterruptedException) {
+            if (taskId != null) {
+                // The execution may have reached the isolated worker before cancellation. Keep
+                // the consumed budget and make the outcome visible as unknown instead of leaving
+                // a task that appears to have no verification attempt.
+                runCatching {
+                    requireNotNull(changes).finishVerification(
+                        selection, taskId, ProjectTaskVerification(entry, snapshot.revision, "UNKNOWN"),
+                    )
+                }
+            }
             Thread.currentThread().interrupt()
             throw interrupted
         } catch (failure: Exception) {
@@ -129,7 +139,9 @@ internal fun javascriptProgram(snapshot: JavaScriptVerificationSnapshot): ByteAr
         (function () {
             const files = JSON.parse(${gson.toJson(gson.toJson(snapshot.modules))});
             const entry = ${gson.toJson(snapshot.entry)};
-            const own = Object.hasOwn;
+            // Keep the runner compatible with the pinned QuickJS-NG version as well as newer
+            // JavaScript engines. Object.hasOwn was added after the oldest supported runtime.
+            const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
             const cache = Object.create(null);
             const makeFunction = Function;
             const stringify = JSON.stringify;

@@ -41,7 +41,10 @@ internal class CodexSessionBackend(
                     "name" to "cordiact", "title" to "CordiAct", "version" to "0.1.0",
                 )))
                 active.notify("initialized")
-                active.ready = true
+                synchronized(lifecycle) {
+                    if (connection !== active) throw RemoteProtocolException("Codex connection changed during initialization")
+                    active.ready = true
+                }
             } catch (failure: Throwable) {
                 active.dispose()
                 synchronized(lifecycle) { if (connection === active) connection = null }
@@ -314,13 +317,16 @@ internal class CodexSessionBackend(
         }
 
         private fun disconnected(message: String) {
-            synchronized(lifecycle) { if (connection === this) connection = null else return }
-            ready = false
+            val wasReady = synchronized(lifecycle) {
+                if (connection !== this) return
+                connection = null
+                ready.also { ready = false }
+            }
             requests.values.forEach { it.result.completeExceptionally(RemoteProtocolException(message)) }
             requests.clear()
             interactions.clear()
             synchronized(lifecycle) {
-                if (!closed && connection == null) eventStream.tryEmit(RemoteEvent.Disconnected(message))
+                if (wasReady && !closed && connection == null) eventStream.tryEmit(RemoteEvent.Disconnected(message))
             }
         }
 

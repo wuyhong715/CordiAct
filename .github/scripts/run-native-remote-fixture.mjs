@@ -88,7 +88,12 @@ const stop = server => new Promise(accept => server.close(accept))
 
 function start(command, args, childEnv) {
   const child = spawn(command, args, { cwd: work, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
-  const result = { child, exited: false, output: '' }
+  const result = {
+    child,
+    exited: false,
+    output: '',
+    closed: new Promise(resolve => child.once('close', () => resolve(true))),
+  }
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding('utf8')
     stream.on('data', chunk => { result.output = (result.output + chunk).slice(-64 * 1024) })
@@ -105,6 +110,15 @@ async function waitFor(host, ready) {
     await delay(200)
   }
   throw new Error('The pinned upstream Host did not become ready')
+}
+
+async function stopProcess(result) {
+  if (!result) return
+  const waitForClose = () => Promise.race([result.closed, delay(5000, false, { ref: false })])
+  if (!result.exited) result.child.kill()
+  if (await waitForClose()) return
+  if (!result.exited) result.child.kill('SIGKILL')
+  if (!await waitForClose()) throw new Error('The pinned upstream Host did not stop')
 }
 
 let host
@@ -178,8 +192,11 @@ stream_max_retries = 0
   })
   if (code !== 0) throw new Error(`Native remote test failed (${code})`)
 } finally {
-  host?.child.kill()
-  model.closeAllConnections()
-  await stop(model)
-  await rm(root, { recursive: true, force: true })
+  try {
+    await stopProcess(host)
+  } finally {
+    model.closeAllConnections()
+    await stop(model)
+  }
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }

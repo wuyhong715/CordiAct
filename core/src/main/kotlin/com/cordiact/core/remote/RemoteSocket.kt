@@ -38,9 +38,9 @@ internal class RemoteSocket(
         }
     }
 
-    private fun fail(socket: WebSocket, message: String) {
+    private fun fail(socket: WebSocket, message: String, failure: Exception = RemoteProtocolException(message)) {
         if (finished.compareAndSet(false, true)) {
-            opened.completeExceptionally(RemoteProtocolException(message))
+            opened.completeExceptionally(failure)
             socket.cancel()
             disconnected(message)
         }
@@ -70,8 +70,11 @@ internal class RemoteSocket(
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) =
             fail(webSocket, "Remote socket closed ($code)")
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-            fail(webSocket, response?.let { "Remote connection failed (HTTP ${it.code})" } ?: "Remote connection lost")
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            val message = response?.let { "Remote connection failed (HTTP ${it.code})" } ?: "Remote connection lost"
+            if (response?.code == 401 || response?.code == 403) fail(webSocket, message, RemoteAuthenticationException(message))
+            else fail(webSocket, message)
+        }
     }
 
     private companion object {

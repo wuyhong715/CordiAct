@@ -1,5 +1,6 @@
 package com.cordiact.app.remote
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,6 +51,7 @@ internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackend
     var tunnel by rememberSaveable(workspace, kind) { mutableStateOf(false) }
     var directory by rememberSaveable(workspace, kind, url) { mutableStateOf("") }
     var configuring by remember { mutableStateOf(true) }
+    var addressError by remember(workspace, kind, url) { mutableStateOf<String?>(null) }
     val session = state.session
     fun back() {
         if (session != null && state.connected && !configuring && !state.busy) model.showList() else onBack()
@@ -90,10 +92,19 @@ internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackend
                         Text("用此设备回答宿主审批和问题")
                     }
                     Button(enabled = url.isNotBlank() && !state.busy, onClick = {
+                        val entered = try {
+                            parseRemoteAddress(workspace, kind, url.trim())
+                        } catch (invalid: IllegalArgumentException) {
+                            addressError = invalid.message ?: "宿主地址无效"
+                            return@Button
+                        }
                         configuring = false
-                        model.connect(RemoteAddress(workspace, kind, url.trim()), token.trim().ifEmpty { null }, answers, tunnel)
+                        addressError = null
+                        model.connect(entered.first, token.trim().ifEmpty { entered.second }, answers, tunnel)
+                        url = entered.first.url
                         token = ""
                     }) { Text("连接") }
+                    addressError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             } else if (session == null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -151,6 +162,21 @@ internal fun RemoteWorkbenchScreen(workspace: String, initialKind: RemoteBackend
             }
         }
     }
+}
+
+private fun parseRemoteAddress(workspace: String, kind: RemoteBackendKind, value: String): Pair<RemoteAddress, String?> {
+    val normalized = when {
+        value.startsWith("wss://") -> "https://" + value.removePrefix("wss://")
+        value.startsWith("ws://") -> "http://" + value.removePrefix("ws://")
+        else -> value
+    }
+    val parsed = Uri.parse(normalized)
+    require(parsed.isHierarchical && parsed.host != null && parsed.userInfo == null && parsed.fragment == null) { "宿主地址无效" }
+    require(parsed.queryParameterNames.all { it == "token" }) { "宿主地址只能包含 token 参数" }
+    require(parsed.getQueryParameters("token").size <= 1) { "宿主地址只能包含一个 token" }
+    val embedded = parsed.queryParameter("token")
+    val clean = parsed.buildUpon().clearQuery().build().toString()
+    return RemoteAddress(workspace, kind, clean) to embedded
 }
 
 @Composable

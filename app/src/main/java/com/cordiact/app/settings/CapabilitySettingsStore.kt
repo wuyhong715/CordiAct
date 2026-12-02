@@ -7,7 +7,7 @@ import com.cordiact.core.settings.SettingsWriter
 class CapabilitySettingsStore(context: Context) {
     private val preferences = context.getSharedPreferences("workspace_capabilities_v1", Context.MODE_PRIVATE)
     @Synchronized fun enabled(workspaceId: String, capability: String): Boolean =
-        preferences.getBoolean("$workspaceId:$capability", true)
+        preferences.getBoolean("$workspaceId:$capability", capability !in REMOTE_IDS)
     @Synchronized fun revision(workspaceId: String): Long = preferences.getLong("$workspaceId:revision", 0)
     @Synchronized fun set(workspaceId: String, capability: String, enabled: Boolean, writer: SettingsWriter): Long {
         require(workspaceId.isNotBlank() && (capability in IDS || capability.matches(Regex("mcp\\.[a-zA-Z0-9_-]+"))))
@@ -24,7 +24,7 @@ class CapabilitySettingsStore(context: Context) {
         })
     }
     companion object {
-        val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search", "project-javascript") +
-            com.cordiact.app.remote.builtinRemoteConnectors.map { it.capability }
+        private val REMOTE_IDS = com.cordiact.app.remote.builtinRemoteConnectors.mapTo(hashSetOf()) { it.capability }
+        val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search", "project-javascript") + REMOTE_IDS
     }
 }
