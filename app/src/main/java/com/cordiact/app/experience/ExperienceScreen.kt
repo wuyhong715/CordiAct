@@ -173,6 +173,7 @@ private fun ExperienceContent(
     var sessionPluginsOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
     var sessionProjectOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
     var openedPublication by remember { mutableStateOf<PublishedTab?>(null) }
+    var showActivity by rememberSaveable(saveableKey) { mutableStateOf(false) }
     val composer by viewModel.composer.collectAsStateWithLifecycle()
     val settingsApp = LocalContext.current.applicationContext as com.cordiact.app.CordiActApplication
     var memoryOwner by remember { mutableStateOf<InteractionContext?>(null) }
@@ -668,6 +669,7 @@ private fun ExperienceContent(
             onSaveLayout(profiles.apply(profiles.selectedId, profiles.selected.copy(verificationView = provider)))
         }
     }
+    val activity = rememberWorkbenchActivity(settingsApp, state.workspace?.id, state.sessionId, state.runningSessionIds)
     val toolbarComponents: @Composable () -> Unit = {
         val create: (() -> Unit)? = if (state.loading || switchPending || overview) null else ({
             val current = viewModel.state.value
@@ -700,6 +702,12 @@ private fun ExperienceContent(
             if (!ownerPending && tabWorkspace != null && tabSession != null && !state.archived) {
                 SessionPackagePresetPicker(settingsApp, tabWorkspace, tabSession, !state.running && !state.loading && !overview)
             }
+            if (!landscape && (activity.agents.isNotEmpty() || activity.jobs.isNotEmpty())) {
+                val activeCount = activity.agents.count { it.active } + activity.jobs.count { it.active }
+                IconButton(onClick = { showActivity = true }) {
+                    AppGlyph(GlyphName.Bolt, "后台活动${activeCount.takeIf { it > 0 }?.let { " $it" }.orEmpty()}")
+                }
+            }
             clientSlots.Mount(ClientComponentSlot.SESSION_TOOLBAR, tabWorkspace, tabSession, landscape,
                 canInsertAction = canInsertSessionAction && !state.archived, onInsertAction = ::insertPluginDraft, onCreateSession = create)
         }
@@ -720,7 +728,6 @@ private fun ExperienceContent(
     }
     val workbench: @Composable () -> Unit = {
         if (landscape) {
-            val activity = rememberWorkbenchActivity(settingsApp, state.workspace?.id, state.sessionId, state.runningSessionIds)
             LandscapeWorkbench(state, pendingSessionId, committedKey.orEmpty(), activeTab is WorkTab.Plugin, activity,
                 onOverview = { showOverview(true); inspected = null },
                 onNew = ::newConversation,
@@ -908,6 +915,16 @@ private fun ExperienceContent(
     Box(Modifier.fillMaxSize()) {
         workbench()
         BackHandler(overview) { showOverview(false) }
+        if (showActivity && !landscape) {
+            MobileActivityDialog(
+                activity = activity,
+                onDismiss = { showActivity = false },
+                onOpenSession = { id -> showActivity = false; openSession(id) },
+                onCancelJob = { runId ->
+                    tabWorkspace?.let { workspaceId -> settingsApp.automationTasks.cancel(workspaceId, runId) }
+                },
+            )
+        }
         approvalId?.let { id ->
             val currentIds = state.currentApprovals.mapTo(hashSetOf()) { it.id }
             val sortedRequests = state.approvals.sortedBy { it.id !in currentIds }
