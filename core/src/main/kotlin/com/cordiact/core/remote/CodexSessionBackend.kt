@@ -1,5 +1,7 @@
 package com.cordiact.core.remote
 
+import com.cordiact.core.composer.WorkbenchCommand
+
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
@@ -39,7 +41,7 @@ internal class CodexSessionBackend(
                 active.start()
                 active.call("initialize", json("clientInfo" to json(
                     "name" to "cordiact", "title" to "CordiAct", "version" to "0.1.0",
-                )))
+                ), "capabilities" to json("experimentalApi" to true)))
                 active.notify("initialized")
                 synchronized(lifecycle) {
                     if (connection !== active) throw RemoteProtocolException("Codex connection changed during initialization")
@@ -74,9 +76,79 @@ internal class CodexSessionBackend(
         return requireConnection().session("thread/start", json("cwd" to directory?.takeIf(String::isNotBlank)))
     }
 
+    override suspend fun fork(sessionId: String): RemoteSession {
+        connect()
+        val active = requireConnection()
+        var child: RemoteSession? = null
+        active.call("thread/fork", json("threadId" to sessionId)) { result ->
+            val thread = result.record("thread") ?: throw RemoteProtocolException("Codex 未返回分支会话")
+            child = decodeCodexThread(thread)
+        }
+        return requireNotNull(child)
+    }
+
     override suspend fun open(sessionId: String): RemoteSession {
         connect()
         return requireConnection().session("thread/resume", json("threadId" to sessionId))
+    }
+
+    override suspend fun inspect(sessionId: String): RemoteSession {
+        connect()
+        val thread = requireConnection().call("thread/read", json("threadId" to sessionId, "includeTurns" to true))
+            .record("thread") ?: throw RemoteProtocolException("Codex 未返回会话")
+        return decodeCodexThread(thread).also { check(it.id == sessionId) }
+    }
+
+    override suspend fun commands(sessionId: String): Set<WorkbenchCommand> {
+        val active = requireConnection()
+        active.requireThread(sessionId)
+        return setOf(
+            WorkbenchCommand.MODEL,
+            WorkbenchCommand.COMPACT,
+            WorkbenchCommand.REVIEW,
+            WorkbenchCommand.DIFF,
+            WorkbenchCommand.PLAN,
+            WorkbenchCommand.FORK,
+        )
+    }
+
+    override suspend fun models(sessionId: String): List<RemoteModel> =
+        requireConnection().call("model/list", json()).items("data").mapNotNull { field ->
+            val row = field.obj() ?: return@mapNotNull null
+            val id = row.text("model") ?: return@mapNotNull null
+            RemoteModel(id, row.text("displayName") ?: id)
+        }
+
+    override suspend fun execute(sessionId: String, command: WorkbenchCommand, argument: String) {
+        val active = requireConnection()
+        active.requireThread(sessionId)
+        val params = json("threadId" to sessionId)
+        when (command) {
+            WorkbenchCommand.COMPACT -> active.call("thread/compact/start", params)
+            WorkbenchCommand.REVIEW -> active.call("review/start", params.apply {
+                add("target", json("type" to "uncommittedChanges"))
+            })
+            WorkbenchCommand.MODEL -> {
+                require(models(sessionId).any { it.id == argument }) { "请选择宿主提供的模型" }
+                active.call("thread/settings/update", params.apply { addProperty("model", argument) })
+                active.modelSettings[sessionId]?.addProperty("model", argument)
+            }
+            WorkbenchCommand.PLAN -> {
+                val settings = active.modelSettings[sessionId]?.deepCopy() ?: run {
+                    val model = models(sessionId).firstOrNull()?.id
+                        ?: throw RemoteProtocolException("Codex 未提供可用模型")
+                    json(
+                        "model" to model,
+                        "reasoning_effort" to com.google.gson.JsonNull.INSTANCE,
+                        "developer_instructions" to com.google.gson.JsonNull.INSTANCE,
+                    )
+                }
+                active.call("thread/settings/update", params.apply {
+                    add("collaborationMode", json("mode" to if (argument == "off") "default" else "plan", "settings" to settings))
+                })
+            }
+            else -> super.execute(sessionId, command, argument)
+        }
     }
 
     override suspend fun send(sessionId: String, text: String) {
@@ -137,6 +209,8 @@ internal class CodexSessionBackend(
             }
         }
 
+        val modelSettings = ConcurrentHashMap<String, JsonObject>()
+
         fun requireThread(sessionId: String) {
             require(sessionId in opened) { "Open the remote session first" }
         }
@@ -149,6 +223,12 @@ internal class CodexSessionBackend(
                 val requested = params.text("threadId")
                 require(requested == null || requested == session.id) { "Codex returned a different thread" }
                 snapshot = session
+                result.text("model")?.let { model ->
+                    modelSettings[session.id] = json("model" to model).apply {
+                        add("reasoning_effort", result.get("reasoningEffort") ?: com.google.gson.JsonNull.INSTANCE)
+                        add("developer_instructions", com.google.gson.JsonNull.INSTANCE)
+                    }
+                }
                 opened.add(session.id)
                 session.transcript.filter { it.kind == RemoteItemKind.TOOL || it.kind == RemoteItemKind.DIFF }
                     .takeLast(256).forEach { interactionDetails[session.id to it.id] = it }
@@ -372,6 +452,9 @@ internal fun decodeCodexThread(thread: JsonObject): RemoteSession {
         directory = thread.text("cwd"),
         transcript = items,
         active = thread.record("status")?.text("type") == "active" || turns.any { it.text("status") == "inProgress" },
+        pendingInteractions = thread.record("status")?.get("activeFlags")?.array()?.count {
+            it.str() in setOf("waitingOnApproval", "waitingOnUserInput")
+        },
     )
 }
 

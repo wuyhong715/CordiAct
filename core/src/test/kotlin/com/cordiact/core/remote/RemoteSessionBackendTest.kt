@@ -1,5 +1,6 @@
 package com.cordiact.core.remote
 
+import com.cordiact.core.composer.WorkbenchCommand
 import com.google.gson.JsonObject
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -42,6 +43,14 @@ class RemoteSessionBackendTest {
                     assertEquals("thread-1", backend.list().single().id)
                     val session = backend.open("thread-1")
                     assertEquals("Prior message", session.transcript.single().text)
+                    assertEquals(session.id, backend.inspect(session.id).id)
+                    assertTrue(WorkbenchCommand.PLAN in backend.commands(session.id))
+                    backend.execute(session.id, WorkbenchCommand.PLAN, "on")
+                    assertEquals("plan", first.commands.receive().second.record("collaborationMode")?.text("mode"))
+                    backend.execute(session.id, WorkbenchCommand.COMPACT, "")
+                    assertEquals("thread/compact/start", first.commands.receive().first)
+                    backend.execute(session.id, WorkbenchCommand.REVIEW, "")
+                    assertEquals("uncommittedChanges", first.commands.receive().second.record("target")?.text("type"))
                     backend.send(session.id, "Update the tests")
                     val streamed = queue.next<RemoteEvent.Item>()
                     assertEquals("Checking", streamed.item.text)
@@ -70,6 +79,22 @@ class RemoteSessionBackendTest {
                 } finally {
                     collector.cancelAndJoin()
                 }
+            }
+        }
+    }
+
+    @Test
+    fun codexForkUsesTheCurrentThreadAndReturnsTheChildSnapshot() = runBlocking {
+        loopbackServer { server ->
+            val fixture = CodexFixture()
+            server.enqueue(socketResponse(fixture))
+            openRemoteBackend(endpoint(server, RemoteBackendKind.CODEX, "secret")).use { backend ->
+                backend.connect()
+                backend.open("thread-1")
+                val fork = backend.fork("thread-1")
+                assertEquals("thread-2", fork.id)
+                assertEquals("Fork of Fixture", fork.title)
+                assertEquals("thread-1", fixture.forkRequest.receive())
             }
         }
     }
@@ -107,6 +132,10 @@ class RemoteSessionBackendTest {
                         "projections" to json("values" to json("title" to "Existing session")),
                     )).jsonArray())
                     "session/create" -> json("sessionId" to "session-1")
+                    "session/modelCatalog" -> json("groups" to listOf(json("id" to "provider",
+                        "models" to listOf(json("id" to "model")).jsonArray())).jsonArray())
+                    "session/selectModel", "commands/execute" -> json()
+                    "commands/list" -> listOf(json("name" to "plan"), json("name" to "compact")).jsonArray()
                     "session/prompt", "session/cancel", "\$events/result" -> json("accepted" to true)
                     else -> error("Unexpected RPC: $method")
                 }
@@ -126,6 +155,15 @@ class RemoteSessionBackendTest {
                     assertEquals("session/list", calls.receive().first)
                     val session = backend.open("session-1")
                     assertEquals("Prior message", session.transcript.single().text)
+                    assertEquals(setOf(WorkbenchCommand.PLAN, WorkbenchCommand.COMPACT, WorkbenchCommand.MODEL), backend.commands(session.id))
+                    assertEquals("session-1", calls.receive().second.text("agentId"))
+                    assertEquals("session/modelCatalog", calls.receive().first)
+                    backend.execute(session.id, WorkbenchCommand.COMPACT, "")
+                    assertEquals("commands/list", calls.receive().first)
+                    assertEquals("/compact", calls.receive().second.text("line"))
+                    backend.execute(session.id, WorkbenchCommand.MODEL, "provider/model")
+                    assertEquals("session/modelCatalog", calls.receive().first)
+                    assertEquals("model", calls.receive().second.record("request")?.text("model"))
                     backend.send(session.id, "Update tests")
                     val (method, args) = calls.receive()
                     assertEquals("session/prompt", method)
@@ -166,6 +204,8 @@ class RemoteSessionBackendTest {
         lateinit var remote: WebSocket
         val decision = Channel<String>(Channel.UNLIMITED)
         val interrupted = Channel<String>(Channel.UNLIMITED)
+        val commands = Channel<Pair<String, JsonObject>>(Channel.UNLIMITED)
+        val forkRequest = Channel<String>(Channel.UNLIMITED)
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             remote = webSocket
@@ -186,8 +226,20 @@ class RemoteSessionBackendTest {
                 "initialize" -> respond(id, json())
                 "initialized" -> Unit
                 "thread/list" -> respond(id, json("data" to listOf(thread).jsonArray()))
+                "thread/read" -> respond(id, json("thread" to thread))
+                "thread/fork" -> {
+                    forkRequest.trySend(requireNotNull(frame.record("params")).requiredText("threadId"))
+                    respond(id, json("thread" to json(
+                        "id" to "thread-2", "name" to "Fork of Fixture", "cwd" to "/repo",
+                        "turns" to emptyList<JsonObject>().jsonArray(),
+                    )))
+                }
+                "thread/settings/update", "thread/compact/start", "review/start" -> {
+                    commands.trySend(frame.requiredText("method") to requireNotNull(frame.record("params")))
+                    respond(id, json())
+                }
                 "thread/resume" -> {
-                    respond(id, json("thread" to thread))
+                    respond(id, json("thread" to thread, "model" to "fixture"))
                     if (replayOnOpen) approval()
                 }
                 "turn/start" -> {
@@ -260,6 +312,10 @@ class RemoteSessionBackendTest {
                     )))
                 }
             }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, reason)
         }
 
         fun requestApproval() {

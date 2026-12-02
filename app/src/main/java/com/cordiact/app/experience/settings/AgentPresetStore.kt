@@ -54,8 +54,9 @@ internal class AgentPresetStore(context: Context) {
 
     companion object {
         private val builtIns = listOf(
-            AgentPreset("general", "通用协作", "梳理需求与日常协作", instructions = "先明确目标，使用已有上下文，核对后再报告。",
-                capabilities = setOf("files", "search", "skills"), scope = "workspace", builtIn = true),
+            AgentPreset("general", "Cordi", "掌上开发与远端会话管理", instructions = "先明确目标，使用已有上下文，核对后再报告。",
+                capabilities = setOf("files", "search", "skills"), scope = "workspace", builtIn = true,
+                systemPrompt = "You are Cordi, CordiAct's built-in development assistant. Help users develop in their mobile workspace and manage their selected remote conversations. Use the remote session tools to locate a specific conversation, read its progress, and prepare an editable draft for the user to confirm."),
             AgentPreset("code", "代码实现", "在当前仓库开发与验证", effort = ReasoningEffort.HIGH,
                 instructions = "先读项目约定，小步修改，运行必要的验证。", capabilities = setOf("files", "terminal", "skills", "mcp"), scope = "workspace", builtIn = true),
         )

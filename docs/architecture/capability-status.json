@@ -55,6 +55,15 @@
         "RemoteSessionBackendTest",
         "Native remote interoperability / harness"
       ]
+    },
+    {
+      "id": "claude-remote-conversation",
+      "status": "implemented",
+      "executionTarget": "claude-hosted",
+      "evidence": [
+        "Claude host TLS and session lifecycle tests",
+        "Android remote workbench compilation"
+      ]
     }
   ]
 }

@@ -98,6 +98,21 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         com.cordiact.app.remote.RemoteConnectorRegistry(workspaceCapabilitySettings::enabled)
     }
 
+    internal val remoteDirectory by lazy {
+        com.cordiact.app.remote.RemoteDirectory(
+            com.cordiact.app.remote.RemoteConnectionStore(this),
+            remoteConnectors,
+            isForegroundSession = { sessionId ->
+                activeSessionId == sessionId &&
+                    sessions.getSession(sessionId)?.let { session ->
+                        session.kind == com.cordiact.core.conversation.SessionKind.USER &&
+                            session.archivedAtMillis == null &&
+                            workspaceManager.findSessionWorkspace(session.workspaceId) != null
+                    } == true
+            },
+        )
+    }
+
     /**
      * Live user-installed plugins, keyed by plugin id.
      *
@@ -399,6 +414,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         )
     }
 
+    internal fun closeBackgroundChild(parentSessionId: String, childSessionId: String) =
+        backgroundSubagents.closeFromHost(parentSessionId, childSessionId)
+
     /**
      * A child settled (or spoke). Queue it for the parent and decide whether to wake it.
      *
@@ -558,6 +576,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 )
             }
         }
+        remoteDirectory.registerTools(conversationCatalog.toolRegistry)
         automationRuntime = createAutomationRuntime()
         automationRuntime.registerTools(conversationCatalog.toolRegistry, conversationCatalog.jobRegistry)
         val capabilitySettings = com.cordiact.app.settings.CapabilitySettingsStore(this)
@@ -758,7 +777,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                         },
                     )
                 }
-            val prompt = if (envelope.command == null) envelope.submittedText else envelope.commandInput
+            val submitted = if (envelope.command == null) envelope.submittedText else envelope.commandInput
+            val prompt = if (conversationCatalog.isPlanning(envelope.context.workspaceId, envelope.context.sessionId))
+                "Plan mode is active. Inspect the project using read-only tools and propose implementation steps.\n\n$submitted"
+            else submitted
             val authoring = envelope.authoredPluginTurn?.takeIf {
                 envelope.command == null && it.isOpen && it.matches(envelope.context.workspaceId, envelope.context.sessionId)
             }

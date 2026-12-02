@@ -1,5 +1,7 @@
 package com.cordiact.core.remote
 
+import com.cordiact.core.composer.WorkbenchCommand
+
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
@@ -85,6 +87,64 @@ internal class DshSessionBackend(
     override suspend fun open(sessionId: String): RemoteSession {
         connect()
         return requireConnection().open(sessionId)
+    }
+
+    override suspend fun inspect(sessionId: String): RemoteSession {
+        require(!endpoint.answerInteractions) { "只读查询须使用观察连接" }
+        return open(sessionId)
+    }
+
+    override suspend fun commands(sessionId: String): Set<WorkbenchCommand> = buildSet {
+        val client = requireConnection()
+        client.requireSession(sessionId)
+        val names = optionalRemoteRequest { client.commandNames(sessionId) }.orEmpty()
+        if ("plan" in names) add(WorkbenchCommand.PLAN)
+        if ("compact" in names) add(WorkbenchCommand.COMPACT)
+        if (!optionalRemoteRequest { models(sessionId) }.isNullOrEmpty()) add(WorkbenchCommand.MODEL)
+        if (optionalRemoteRequest { client.changesSummary(sessionId) } != null) add(WorkbenchCommand.DIFF)
+    }
+
+    override suspend fun diff(sessionId: String): String? = requireConnection().readDiff(sessionId)
+
+    override suspend fun models(sessionId: String): List<RemoteModel> =
+        requireConnection().call("session/modelCatalog", json()).items("groups").flatMap { value ->
+            val group = value.obj() ?: return@flatMap emptyList()
+            val provider = group.text("id") ?: return@flatMap emptyList()
+            group.items("models").mapNotNull { field ->
+                val model = field.obj() ?: return@mapNotNull null
+                val id = model.text("id") ?: return@mapNotNull null
+                RemoteModel("$provider/$id", model.text("name") ?: "$provider/$id")
+            }
+        }
+
+    override suspend fun execute(sessionId: String, command: WorkbenchCommand, argument: String) {
+        val client = requireConnection()
+        client.requireSession(sessionId)
+        when (command) {
+            WorkbenchCommand.MODEL -> {
+                require(models(sessionId).any { it.id == argument }) { "请选择宿主提供的模型" }
+                client.call("session/selectModel", requestArgs(json("sessionId" to sessionId,
+                    "provider" to argument.substringBefore('/'), "model" to argument.substringAfter('/'))))
+            }
+            WorkbenchCommand.PLAN, WorkbenchCommand.COMPACT -> {
+                require(command.verb in client.commandNames(sessionId)) { "此宿主未注册该指令" }
+                val line = if (argument == "off") command.invocation + " off" else command.invocation
+                val result = client.call("commands/execute", json("agentId" to sessionId, "line" to line,
+                    "submittedAttachments" to com.google.gson.JsonArray()))
+                val value = result.record("result") ?: result
+                if (value.text("kind") == "error") throw RemoteProtocolException(value.text("text") ?: "Harness 指令执行失败")
+                value.text("text")?.let {
+                    eventStream.tryEmit(RemoteEvent.Item(sessionId, RemoteItem(UUID.randomUUID().toString(), RemoteItemKind.STATUS, it)))
+                }
+            }
+            else -> super.execute(sessionId, command, argument)
+        }
+    }
+
+    private suspend fun <T> optionalRemoteRequest(call: suspend () -> T): T? = try {
+        call()
+    } catch (_: RemoteProtocolException) {
+        null
     }
 
     override suspend fun send(sessionId: String, text: String) {
@@ -178,7 +238,9 @@ internal class DshSessionBackend(
             emit(RemoteEvent.Item(sessionId, RemoteItem("interaction-status", RemoteItemKind.STATUS, message)))
         }
 
-        suspend fun call(method: String, args: JsonObject): JsonObject {
+        suspend fun call(method: String, args: JsonObject): JsonObject = callValue(method, args).obj() ?: json()
+
+        suspend fun callValue(method: String, args: JsonObject): com.google.gson.JsonElement {
             if (connection !== this) throw RemoteProtocolException("Harness connection changed")
             val id = UUID.randomUUID().toString()
             val payload = json(
@@ -190,7 +252,7 @@ internal class DshSessionBackend(
             if (response.code == 401 || response.code == 403) {
                 throw RemoteAuthenticationException("Harness credential was rejected (HTTP ${response.code})")
             }
-            val result = parseDshRpc(response, id)
+            val result = parseDshRpcValue(response, id)
             if (connection !== this) throw RemoteProtocolException("Harness connection changed during the request")
             return result
         }
@@ -224,8 +286,54 @@ internal class DshSessionBackend(
             }
         }
 
+        suspend fun commandNames(sessionId: String): List<String> =
+            callValue("commands/list", json("agentId" to sessionId)).array().mapNotNull { it.obj()?.text("name") }
+
         fun requireSession(sessionId: String) {
             require(interests[sessionId]?.opening?.isCompleted == true) { "Open the remote session first" }
+        }
+
+        suspend fun changesSummary(sessionId: String): JsonObject? {
+            val coordinate = interests[sessionId]?.latestChange ?: return null
+            return changeRequest("api/changes.summary", sessionId, coordinate)?.apply { addProperty("seq", coordinate) }
+        }
+
+        suspend fun readDiff(sessionId: String): String? {
+            val summary = changesSummary(sessionId) ?: return null
+            val sequence = requireNotNull(summary.long("seq"))
+            val files = summary.items("files")
+            val text = StringBuilder().appendLine("DeepSeek Harness · 第 ${summary.long("turn")} 回合 · ${summary.text("cwd").orEmpty()}")
+            for ((index, entry) in files.take(20).withIndex()) {
+                val file = entry.obj() ?: continue
+                text.appendLine(file.text("display") ?: file.text("path").orEmpty())
+                val diff = changeRequest("api/changes.diff", sessionId, sequence, index)
+                when (diff?.text("kind")) {
+                    "text" -> for (entryHunk in diff.items("hunks")) {
+                        val hunk = entryHunk.obj() ?: continue
+                        text.appendLine("@@ -${hunk.long("oldStart")},${hunk.long("oldLines")} +${hunk.long("newStart")},${hunk.long("newLines")} @@")
+                        hunk.items("lines").mapNotNull { it.str() }.forEach { text.appendLine(it) }
+                    }
+                    "binary" -> text.appendLine("二进制文件")
+                    "oversized" -> text.appendLine("文件超过宿主比较上限")
+                    else -> text.appendLine("宿主比较已不可用")
+                }
+                if (text.length >= MAX_ITEM_CHARS) break
+            }
+            val total = summary.long("total") ?: files.size.toLong()
+            if (total > 20 || text.length >= MAX_ITEM_CHARS) {
+                return text.take(MAX_ITEM_CHARS - 40).toString() + "\n宿主报告 $total 个改动文件，当前显示部分内容。"
+            }
+            return text.toString()
+        }
+
+        private suspend fun changeRequest(path: String, sessionId: String, sequence: Long, index: Int? = null): JsonObject? {
+            val target = route(path).newBuilder()
+                .addQueryParameter("sessionId", sessionId)
+                .addQueryParameter("seq", sequence.toString())
+                .apply { if (index != null) addQueryParameter("index", index.toString()) }
+                .build()
+            val response = execute(request(path).url(target).build(), 2L * 1024 * 1024)
+            return if (response.code == 200) parseRemoteJson(response.body) else null
         }
 
         private fun route(path: String): HttpUrl =
@@ -456,6 +564,8 @@ internal class DshSessionBackend(
             private var cursor = -1L
             private val history = LinkedHashMap<String, RemoteItem>()
             private lateinit var initial: RemoteSession
+            @Volatile var latestChange: Long? = null
+                private set
             private var running = false
             private var attempt: String? = null
             private var assistantText = StringBuilder()
@@ -491,6 +601,7 @@ internal class DshSessionBackend(
                 require(header.text("id") == id) { "Harness session ID changed in the opening snapshot" }
                 val summary = summaries[id]
                 val history = frame.items("records").mapNotNull { it.obj()?.record("event") }
+                latestChange = history.lastOrNull { it.text("type") == "workspace/changes" }?.long("seq")
                 history.forEach(::rememberTool)
                 val lastTurn = history.lastOrNull { it.text("type") in TURN_EVENTS }?.text("type")
                 history.mapNotNull(::decodeDshItem).forEach { item -> this.history[item.id] = item }
@@ -520,6 +631,7 @@ internal class DshSessionBackend(
                 rememberTool(event)
                 decodeDshItem(event)?.let(::publishItem)
                 when (event.text("type")) {
+                    "workspace/changes" -> latestChange = event.long("seq")
                     "turn/start" -> {
                         running = true
                         emit(RemoteEvent.Status(id, true))
@@ -618,7 +730,9 @@ internal class DshSessionBackend(
 
 internal data class HttpResult(val code: Int, val cookies: List<String>, val body: String)
 
-internal fun parseDshRpc(response: HttpResult, id: String): JsonObject {
+internal fun parseDshRpc(response: HttpResult, id: String): JsonObject = parseDshRpcValue(response, id).obj() ?: json()
+
+private fun parseDshRpcValue(response: HttpResult, id: String): com.google.gson.JsonElement {
     if (response.code !in 200..299) throw RemoteProtocolException("Harness request failed (HTTP ${response.code})")
     val raw = parseRemoteJson(response.body)
     require(raw.text("type") == "server-response" && raw.text("rpcId") == id) {
@@ -629,7 +743,7 @@ internal fun parseDshRpc(response: HttpResult, id: String): JsonObject {
         val error = result.record("error")
         throw RemoteProtocolException("Harness rejected the request (${error?.text("code") ?: "unknown"}: ${error?.text("message") ?: "no message"})")
     }
-    return result.record("value") ?: json()
+    return result.get("value") ?: json()
 }
 
 internal fun requestArgs(req: JsonObject): JsonObject = json("request" to req)

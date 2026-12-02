@@ -32,7 +32,7 @@ class RemoteWorkbenchModelTest {
             assertFalse(first.isConnected)
             assertTrue(second.isConnected)
             assertTrue(other.isConnected)
-            assertEquals(listOf(RemoteBackendKind.DEEPSEEK_HARNESS), registry.available("one").map { it.kind })
+            assertEquals(listOf(RemoteBackendKind.DEEPSEEK_HARNESS, RemoteBackendKind.CLAUDE_CODE), registry.available("one").map { it.kind })
             assertTrue(runCatching { registry.open("one", codex) }.isFailure)
 
             disabled.clear()
@@ -126,6 +126,41 @@ class RemoteWorkbenchModelTest {
             model.refresh()
             model.awaitIdle()
             assertNull(store.token(address))
+        }
+    }
+
+    @Test
+    fun sendsOnlyTheConfirmedTextToTheConfirmedTarget() = runBlocking {
+        val address = RemoteAddress("workspace", RemoteBackendKind.CODEX, "https://host.example")
+        val backend = FakeBackend()
+        RemoteWorkbenchModel(this, MemoryStore()) { backend }.use { model ->
+            model.connect(address, null, true, false, "thread")
+            model.awaitIdle()
+            model.edit("/unknown")
+            model.send()
+            model.awaitIdle()
+            assertEquals("/unknown", model.state.value.draft)
+            assertTrue(backend.sent.isEmpty())
+
+            val target = RemoteTarget(address, "thread", null, "Title")
+            model.sendConfirmed(target.copy(address = address.copy(workspace = "other")), "wrong workspace") {
+                error("Wrong workspace accepted")
+            }
+            model.awaitIdle()
+            assertTrue(backend.sent.isEmpty())
+            model.sendConfirmed(target.copy(directory = "/wrong"), "wrong directory") {
+                error("Wrong directory accepted")
+            }
+            model.awaitIdle()
+            assertTrue(backend.sent.isEmpty())
+
+            model.edit("")
+            var accepted = 0
+            model.sendConfirmed(target, "edited text") { accepted++ }
+            model.sendConfirmed(target, "double click") { accepted++ }
+            model.awaitIdle()
+            assertEquals(1, accepted)
+            assertEquals(listOf("thread" to "edited text"), backend.sent)
         }
     }
 

@@ -65,6 +65,14 @@ class BuiltInToolEffectClassifierTest {
         assertEquals(ToolEffectClass.WORKSPACE_WRITE, classifier.classify("workspace.files.write_text", com.cordiact.core.file.FILE_MANAGER_PLUGIN_ID))
     }
 
+    @Test fun remoteSessionControlIsExplicitlyCommandGated() {
+        val classifier = BuiltInToolEffectClassifier()
+        val owner = com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID
+        assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, classifier.classify("cordi_remote_progress", owner))
+        assertEquals(ToolEffectClass.COMMAND, classifier.classify("cordi_remote_interrupt", owner))
+        assertEquals(ToolEffectClass.UNKNOWN, classifier.classify("cordi_remote_interrupt", "third-party"))
+    }
+
     @Test fun pluginAndMcpToolsPassTheEnvelopeButNotInReadOnly() {
         val policy = EnvelopeToolAccessPolicy(BuiltInToolEffectClassifier())
         assertTrue(policy.evaluate(context(EffectiveSecurityProfile.fullAccess("ws")), "plugin_manager", "core.plugin-manager") is ToolAccessDecision.Allow)

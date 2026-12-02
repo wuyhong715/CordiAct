@@ -124,6 +124,7 @@ class ProjectChangeSets(
 ) {
     private val processId = UUID.randomUUID().toString()
 
+    @Synchronized
     fun authorizeTask(
         selection: SessionProjectSelection,
         paths: Set<String>,
@@ -182,6 +183,7 @@ class ProjectChangeSets(
         }
     }
 
+    @Synchronized
     fun developmentStatus(selection: SessionProjectSelection): ProjectDevelopmentStatus =
         inProject(selection) { project ->
             ProjectDevelopmentStatus(currentTask(selection), journal.recent(selection).map { saved ->
@@ -190,6 +192,7 @@ class ProjectChangeSets(
             })
         }
 
+    @Synchronized
     fun closeTask(selection: SessionProjectSelection, id: String, cancel: Boolean): ProjectTaskReceipt =
         inProject(selection) {
             val task = requireTask(selection, id)
@@ -198,6 +201,7 @@ class ProjectChangeSets(
             } else task
         }
 
+    @Synchronized
     fun beginVerification(selection: SessionProjectSelection, id: String, entry: String) {
         inProject(selection) {
             val task = requireTask(selection, id)
@@ -209,6 +213,7 @@ class ProjectChangeSets(
         }
     }
 
+    @Synchronized
     fun finishVerification(selection: SessionProjectSelection, id: String, outcome: ProjectTaskVerification) {
         inProject(selection) {
             val task = currentTask(selection)?.takeIf { it.id == id } ?: return@inProject
@@ -234,6 +239,7 @@ class ProjectChangeSets(
     private fun recordTask(task: ProjectTaskReceipt, state: ProjectTaskState): ProjectTaskReceipt =
         task.copy(state = state).also(journal::saveTask)
 
+    @Synchronized
     fun prepare(selection: SessionProjectSelection, edits: List<ProjectTextEdit>): ProjectChangeSet = inProject(selection) { project ->
         require(edits.size in 1..8 && edits.map { it.path }.distinct().size == edits.size) {
             "Supply 1–8 edits with distinct project file paths"
@@ -257,10 +263,12 @@ class ProjectChangeSets(
             }
     }
 
+    @Synchronized
     fun status(selection: SessionProjectSelection, id: String): ProjectChangeSet = inProject(selection) { project ->
         reconcile(project, owned(selection, id))
     }
 
+    @Synchronized
     fun change(
         selection: SessionProjectSelection,
         id: String,

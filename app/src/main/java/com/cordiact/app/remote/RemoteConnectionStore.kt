@@ -28,6 +28,7 @@ internal interface RemoteWorkbenchStore {
     fun remember(address: RemoteAddress, newToken: String?)
     fun rememberExisting(address: RemoteAddress)
     fun forgetRejectedToken(address: RemoteAddress, rejectedToken: String)
+    fun saveOptions(address: RemoteAddress, answer: Boolean, tunnel: Boolean) = Unit
     fun lastSession(address: RemoteAddress): String?
     fun select(address: RemoteAddress, sessionId: String?)
     fun draft(key: String): String
@@ -57,17 +58,38 @@ internal class RemoteConnectionStore(context: Context) : RemoteWorkbenchStore {
         }
         return raw
     }
+    fun addresses(workspace: String, kind: RemoteBackendKind): List<RemoteAddress> {
+        val last = lastUrl(workspace, kind)
+        val stored = prefs.getStringSet("hosts." + digest(workspace, kind.name), emptySet()).orEmpty()
+        return (listOf(last) + stored.sorted()).filter(String::isNotBlank).distinct().map { RemoteAddress(workspace, kind, it) }
+    }
+
+    fun answers(address: RemoteAddress) = prefs.getBoolean("answers." + address.key, true)
+    fun tunnel(address: RemoteAddress) = prefs.getBoolean("tunnel." + address.key, false)
+
+    override fun saveOptions(address: RemoteAddress, answer: Boolean, tunnel: Boolean) {
+        prefs.edit().putBoolean("answers." + address.key, answer).putBoolean("tunnel." + address.key, tunnel).apply()
+    }
+
+    private fun rememberAddress(address: RemoteAddress, url: String) {
+        synchronized(prefs) {
+            val key = digest(address.workspace, address.kind.name)
+            val hosts = prefs.getStringSet("hosts.$key", emptySet()).orEmpty()
+            prefs.edit().putString("url.$key", url).putStringSet("hosts.$key", hosts + url).apply()
+        }
+    }
+
     override fun token(address: RemoteAddress) = credentials.read("remote", address.key)
     override fun remember(address: RemoteAddress, newToken: String?) {
         val url = RemoteEndpoint(
             address.kind, address.url, allowLoopbackCleartext = true,
         ).validatedUrl()
         credentials.set("remote", address.key, newToken)
-        prefs.edit().putString("url." + digest(address.workspace, address.kind.name), url).apply()
+        rememberAddress(address, url)
     }
     override fun rememberExisting(address: RemoteAddress) {
         val url = RemoteEndpoint(address.kind, address.url, allowLoopbackCleartext = true).validatedUrl()
-        prefs.edit().putString("url." + digest(address.workspace, address.kind.name), url).apply()
+        rememberAddress(address, url)
     }
     override fun forgetRejectedToken(address: RemoteAddress, rejectedToken: String) {
         synchronized(credentials) {

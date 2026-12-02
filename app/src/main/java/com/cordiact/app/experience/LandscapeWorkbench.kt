@@ -26,7 +26,13 @@ import com.cordiact.core.action.ApprovalRequest
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
-internal data class WorkbenchEntry(val id: String, val title: String, val status: String, val active: Boolean = false)
+internal data class WorkbenchEntry(
+    val id: String,
+    val title: String,
+    val status: String,
+    val active: Boolean = false,
+    val canCancel: Boolean = false,
+)
 internal data class WorkbenchActivity(val agents: List<WorkbenchEntry> = emptyList(), val jobs: List<WorkbenchEntry> = emptyList())
 private enum class Detail(val label: String) { QUEUE("待处理"), AGENTS("子 Agent"), JOBS("后台任务"), TOOL("步骤详情"), ARTIFACT("产物预览") }
 internal const val LANDSCAPE_DOCK_MIN_WIDTH = 950
@@ -43,6 +49,8 @@ internal fun LandscapeWorkbench(
     onNew: () -> Unit,
     onOpenApproval: (String) -> Unit,
     ownerLabel: (ApprovalOwner?) -> String,
+    onOpenSession: (String) -> Unit = {},
+    onCancelJob: (String) -> Unit = {},
     tabs: @Composable (Modifier) -> Unit,
     body: @Composable ((ToolActivity) -> Unit, (String) -> Unit) -> Unit,
     composer: @Composable (Int) -> Unit,
@@ -105,7 +113,7 @@ internal fun LandscapeWorkbench(
                 inspectorComponents()
                 WorkbenchDetail(visibleDetail, state.approvals, failures,
                     tools.firstOrNull { it.id == tool?.id } ?: tool, artifacts.firstOrNull { it.id == artifactId },
-                    activity, ownerLabel, onOpenApproval, closeDetail, inspectTool,
+                    activity, ownerLabel, onOpenApproval, onOpenSession, onCancelJob, closeDetail, inspectTool,
                     Modifier.weight(1f).fillMaxWidth(), resultCardFor)
             }
         }
@@ -321,7 +329,8 @@ internal fun ArtifactBoard(artifacts: List<PreviewItem>, open: (PreviewItem) -> 
 @Composable
 private fun WorkbenchDetail(detail: Detail, approvals: List<ApprovalRequest>, failures: List<ToolActivity>,
     tool: ToolActivity?, artifact: PreviewItem?, activity: WorkbenchActivity, ownerLabel: (ApprovalOwner?) -> String,
-    onApproval: (String) -> Unit, onClose: () -> Unit, onTool: (ToolActivity) -> Unit, modifier: Modifier,
+    onApproval: (String) -> Unit, onOpenSession: (String) -> Unit, onCancelJob: (String) -> Unit,
+    onClose: () -> Unit, onTool: (ToolActivity) -> Unit, modifier: Modifier,
     resultCardFor: (ToolActivity) -> com.cordiact.interaction.ToolResultCard?,
 ) {
     val shape = RoundedCornerShape(19.dp)
@@ -360,7 +369,15 @@ private fun WorkbenchDetail(detail: Detail, approvals: List<ApprovalRequest>, fa
                     Detail.AGENTS, Detail.JOBS -> {
                         val entries = if (detail == Detail.AGENTS) activity.agents else activity.jobs
                         if (entries.isEmpty()) item { BoardNote(if (detail == Detail.AGENTS) "当前会话没有子 Agent" else "当前工作区没有后台任务记录") }
-                        items(entries, key = { it.id }) { entry -> DetailRow(entry.title, entry.status) }
+                        items(entries, key = { it.id }) { entry ->
+                            DetailRow(
+                                entry.title,
+                                entry.status,
+                                onClick = if (detail == Detail.AGENTS) ({ onOpenSession(entry.id) }) else null,
+                                actionLabel = "停止".takeIf { detail == Detail.JOBS && entry.canCancel },
+                                onAction = { onCancelJob(entry.id) },
+                            )
+                        }
                     }
                     Detail.ARTIFACT -> item { BoardNote("产物已不可用") }
                 }
@@ -369,11 +386,26 @@ private fun WorkbenchDetail(detail: Detail, approvals: List<ApprovalRequest>, fa
     }
 }
 
-@Composable private fun DetailRow(title: String, subtitle: String?, onClick: (() -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-        .padding(horizontal = 4.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        subtitle?.let { BoardNote(it) }
+@Composable private fun DetailRow(
+    title: String,
+    subtitle: String?,
+    onClick: (() -> Unit)? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            subtitle?.let { BoardNote(it) }
+        }
+        if (actionLabel != null && onAction != null) {
+            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 6.dp)) { Text(actionLabel) }
+        }
     }
 }
 

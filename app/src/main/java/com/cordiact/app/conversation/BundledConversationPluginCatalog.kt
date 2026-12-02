@@ -220,6 +220,7 @@ class BundledConversationPlugins private constructor(
         com.cordiact.core.attachment.NoopAttachmentAuditSink,
     private val projectScripts: com.cordiact.core.plugin.PackageScriptRuntime? = null,
     private val projectChangesDirectory: File? = null,
+    private val appContext: Context? = null,
 ) {
     val workspaceManager: WorkspaceManagerService get() = workspacePlugin
 
@@ -261,6 +262,24 @@ class BundledConversationPlugins private constructor(
     )
     lateinit var skillPlugin: SkillPlugin
         private set
+    private val planSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String>>()
+    private val planningPreferences by lazy {
+        appContext?.getSharedPreferences("cordiact.planning-mode", Context.MODE_PRIVATE)
+    }
+    private fun planningKey(workspace: String, session: String) = "$workspace:$session"
+    internal fun isPlanning(workspace: String, session: String): Boolean {
+        val key = workspace to session
+        if (key in planSessions) return true
+        val persisted = planningPreferences?.getBoolean(planningKey(workspace, session), false) == true
+        if (persisted) planSessions.add(key)
+        return persisted
+    }
+    internal fun setPlanning(workspace: String, session: String, enabled: Boolean) {
+        val key = workspace to session
+        if (enabled) planSessions.add(key) else planSessions.remove(key)
+        planningPreferences?.edit()?.putBoolean(planningKey(workspace, session), enabled)?.commit()
+    }
+
     lateinit var toolManagerPlugin: ToolManagerPlugin
         private set
     val toolManagerService: ToolManagerService get() = toolManagerPlugin
@@ -461,6 +480,7 @@ class BundledConversationPlugins private constructor(
         }
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
         registerSkillTools(registry, skillPlugin)
+        val classifier = com.cordiact.app.security.BuiltInToolEffectClassifier()
         toolManagerPlugin = ToolManagerPlugin(
             registry = registry,
             preferences = conversationStore,
@@ -472,9 +492,12 @@ class BundledConversationPlugins private constructor(
             toolPreflight = packageToolPolicies::preflight,
             catalogPolicy = com.cordiact.core.settings.WorkspaceDefaults(fileManager)::toolCatalogPolicy,
             sessionWorkspace = { id -> conversationStore.get(id)?.takeIf { it.archivedAtMillis == null }?.workspaceId },
-            accessPolicy = com.cordiact.core.security.EnvelopeToolAccessPolicy(
-                com.cordiact.app.security.BuiltInToolEffectClassifier(),
-            ),
+            accessPolicy = com.cordiact.core.security.EnvelopeToolAccessPolicy(classifier),
+            sessionToolAdmission = { workspace, session, definition ->
+                session == null || !isPlanning(workspace, session) ||
+                    classifier.classify(definition.descriptor.id, definition.descriptor.ownerPluginId) ==
+                    com.cordiact.core.security.ToolEffectClass.BOUNDED_WORKSPACE_READ
+            },
         )
 
         val searchPolicies = AndroidSearchPolicyStore(conversationStore, com.cordiact.core.settings.WorkspaceToolPreferences(fileManagerPlugin))
@@ -779,6 +802,7 @@ class BundledConversationPlugins private constructor(
                 attachmentAudit,
                 context?.let { com.cordiact.app.sandbox.AndroidPackageScriptRuntime(it, allowLegacyProjectWorker = true) },
                 File(privateRoot, "project-changes"),
+                context,
             )
         }
     }

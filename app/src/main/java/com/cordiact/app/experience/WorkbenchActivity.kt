@@ -37,8 +37,13 @@ internal fun rememberWorkbenchActivity(app: CordiActApplication, workspaceId: St
                                 TaskRunState.INTERRUPTED -> "已中断"
                                 TaskRunState.SKIPPED -> "已跳过"
                             }
-                            WorkbenchEntry(run.id, names[run.taskId] ?: "后台任务", status,
-                                run.state == TaskRunState.QUEUED || run.state == TaskRunState.RUNNING)
+                            WorkbenchEntry(
+                                run.id,
+                                names[run.taskId] ?: "后台任务",
+                                status,
+                                run.state == TaskRunState.QUEUED || run.state == TaskRunState.RUNNING,
+                                run.state == TaskRunState.QUEUED || run.state == TaskRunState.RUNNING,
+                            )
                         }.sortedByDescending { it.active }.let { rows -> rows.filter { it.active } + rows.filterNot { it.active }.take(12) }
                     }.orEmpty()
                     WorkbenchActivity(agents, jobs)

@@ -31,6 +31,12 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
             com.cordiact.app.file.DEVELOPMENT_PREVIEW_TOOL_ID,
             com.cordiact.app.file.DEVELOPMENT_INSTRUCTIONS_TOOL_ID,
         ) -> ToolEffectClass.BOUNDED_WORKSPACE_READ
+        ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
+            toolId in setOf("cordi_remote_sessions", "cordi_remote_progress") -> ToolEffectClass.BOUNDED_WORKSPACE_READ
+        ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
+            toolId == "cordi_remote_interrupt" -> ToolEffectClass.COMMAND
+        ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
+            toolId == "cordi_remote_draft" -> ToolEffectClass.PURE
         toolId in setOf("search.web", "search.fetch") -> ToolEffectClass.NETWORK
         toolId.startsWith("ssh_") -> ToolEffectClass.COMMAND
         toolId.startsWith("browser_") -> if (toolId in BROWSER_READ_ONLY) {

@@ -684,6 +684,7 @@ class ToolManagerPlugin(
     private val sessionWorkspace: (String) -> String? = { null },
     /** Workspace-configurable direct/deferred policy. The default keeps every tool direct. */
     private val catalogPolicy: (String) -> ToolCatalogPolicy = { ToolCatalogPolicy() },
+    private val sessionToolAdmission: (String, String?, ToolDefinition) -> Boolean = { _, _, _ -> true },
 ) : ManagedPlugin, ToolManagerService {
     override val spec: PluginSpec = toolManagerPluginSpec()
     @Volatile private var enabled = false
@@ -761,7 +762,7 @@ class ToolManagerPlugin(
         val candidates = if (session == null) registry.all() else registry.allIn(workspace, session)
         return candidates.filter { definition ->
             availability(workspace, definition).dispatchable &&
-                registry.isVisible(definition, activation)
+                registry.isVisible(definition, activation) && sessionToolAdmission(workspace, session, definition)
         }
     }
 
@@ -863,6 +864,9 @@ class ToolManagerPlugin(
                 if (generation != generationAtStart) {
                     throw failure(ToolManagerException.Code.TOOL_DISABLED, "Tool authorization changed")
                 }
+            }
+            if (!sessionToolAdmission(context.workspaceId, context.sessionId, definition)) {
+                throw failure(ToolManagerException.Code.APPROVAL_DENIED, "此会话处于只读计划模式")
             }
             val current = currentDefinition(context, toolId)
             if (current == null || current.registration !== definition.registration ||

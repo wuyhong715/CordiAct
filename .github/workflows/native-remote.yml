@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - "core/src/**/remote/**"
+      - "app/src/**/remote/**"
+      - "host-claude/**"
       - ".github/scripts/run-native-remote-fixture.mjs"
       - ".github/workflows/native-remote.yml"
 
@@ -79,3 +81,20 @@ jobs:
           pnpm run build:artifacts --profile official
       - name: Exercise a hosted question and reconnect
         run: node .github/scripts/run-native-remote-fixture.mjs DEEPSEEK_HARNESS .native-harness/apps/cli/lib/bin.js
+
+
+  claude-host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: host-claude/package-lock.json
+      - run: npm ci
+        working-directory: host-claude
+      - run: npm test
+        working-directory: host-claude

@@ -1,5 +1,7 @@
 package com.cordiact.core.remote
 
+import com.cordiact.core.composer.WorkbenchCommand
+
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -10,7 +12,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-enum class RemoteBackendKind { CODEX, DEEPSEEK_HARNESS }
+enum class RemoteBackendKind(val title: String) {
+    CODEX("Codex CLI"),
+    DEEPSEEK_HARNESS("DeepSeek Harness"),
+    CLAUDE_CODE("Claude Code"),
+}
 
 class RemoteEndpoint(
     val kind: RemoteBackendKind,
@@ -51,12 +57,14 @@ data class RemoteSession(
     val directory: String? = null,
     val transcript: List<RemoteItem> = emptyList(),
     val active: Boolean = false,
+    val writable: Boolean = true,
+    val pendingInteractions: Int? = null,
 )
 
 enum class RemoteItemKind { USER, ASSISTANT, TOOL, DIFF, STATUS }
 
 data class RemoteItem(val id: String, val kind: RemoteItemKind, val text: String)
-data class RemoteQuestion(val id: String, val text: String, val options: List<String> = emptyList())
+data class RemoteQuestion(val id: String, val text: String, val options: List<String> = emptyList(), val multiple: Boolean = false)
 data class RemoteInteraction(
     val id: String,
     val title: String,
@@ -89,11 +97,24 @@ interface SessionBackend : AutoCloseable {
     suspend fun connect()
     suspend fun list(): List<RemoteSession>
     suspend fun create(directory: String?): RemoteSession
+    suspend fun fork(sessionId: String): RemoteSession =
+        throw RemoteProtocolException("此宿主不支持从会话创建分支")
     suspend fun open(sessionId: String): RemoteSession
+    /** Read saved history without taking ownership of the remote session or its approvals. */
+    suspend fun inspect(sessionId: String): RemoteSession =
+        throw RemoteProtocolException("此宿主未提供只读历史")
+    suspend fun commands(sessionId: String): Set<WorkbenchCommand> = emptySet()
+    suspend fun models(sessionId: String): List<RemoteModel> = emptyList()
+    suspend fun diff(sessionId: String): String? = null
+    suspend fun execute(sessionId: String, command: WorkbenchCommand, argument: String) {
+        throw RemoteProtocolException("此会话不支持 ${command.invocation}")
+    }
     suspend fun send(sessionId: String, text: String)
     suspend fun interrupt(sessionId: String)
     suspend fun answer(interactionId: String, reply: RemoteReply)
 }
+
+data class RemoteModel(val id: String, val title: String)
 
 class RemoteProtocolException(message: String) : IllegalStateException(message)
 
@@ -113,6 +134,7 @@ internal fun openRemoteBackend(endpoint: RemoteEndpoint, http: OkHttpClient): Se
     when (endpoint.kind) {
         RemoteBackendKind.CODEX -> CodexSessionBackend(endpoint, http)
         RemoteBackendKind.DEEPSEEK_HARNESS -> DshSessionBackend(endpoint, http)
+        RemoteBackendKind.CLAUDE_CODE -> ClaudeSessionBackend(endpoint, http)
     }
 
 internal fun json(vararg fields: Pair<String, Any?>): JsonObject = JsonObject().apply {

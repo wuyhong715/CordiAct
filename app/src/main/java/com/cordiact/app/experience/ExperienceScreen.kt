@@ -49,6 +49,8 @@ import com.cordiact.app.experience.tabs.WorkbenchProfiles
 import com.cordiact.app.experience.tabs.WorkbenchProfileStore
 import com.cordiact.app.experience.tabs.matchesWorkbenchPreview
 import com.cordiact.core.remote.RemoteBackendKind
+import com.cordiact.app.remote.*
+import com.cordiact.core.composer.WorkbenchCommand
 import com.cordiact.core.workbench.PanelPlacement
 import com.cordiact.core.workbench.WorkbenchTheme
 import com.cordiact.interaction.InteractionContext
@@ -78,6 +80,13 @@ fun ExperienceScreen(viewModel: ExperienceViewModel) {
         }
     }
     var remoteKind by rememberSaveable(workspaceId) { mutableStateOf<RemoteBackendKind?>(null) }
+    var showDirectory by rememberSaveable(workspaceId) { mutableStateOf(false) }
+    var remoteTarget by remember(workspaceId) { mutableStateOf<RemoteTarget?>(null) }
+    var selectedProposal by remember(workspaceId) { mutableStateOf<CordiRemoteDraft?>(null) }
+    val app = context as com.cordiact.app.CordiActApplication
+    val connectionsRevision by app.remoteConnectors.revision.collectAsStateWithLifecycle()
+    val proposals by app.remoteDirectory.proposals.collectAsStateWithLifecycle()
+    val available = remember(workspaceId, connectionsRevision) { workspaceId?.let(app.remoteConnectors::available).orEmpty() }
     val profile = profiles?.selected ?: WorkbenchProfiles.presets.getValue(WorkbenchProfiles.CLASSIC)
     val dark = when (profile.theme) {
         WorkbenchTheme.LIGHT -> false
@@ -87,10 +96,39 @@ fun ExperienceScreen(viewModel: ExperienceViewModel) {
     ExperienceTheme(darkTheme = dark, accent = profile.accent) {
         val selectedRemote = remoteKind
         if (selectedRemote != null && workspaceId != null) {
-            com.cordiact.app.remote.RemoteWorkbenchScreen(workspaceId, selectedRemote) { remoteKind = null }
+            RemoteWorkbenchScreen(workspaceId, selectedRemote, remoteTarget,
+                selectedProposal?.takeIf { proposals[it.owner] == it && state.sessionId == it.owner },
+                onConsumed = app.remoteDirectory::remove,
+            ) { remoteKind = null; remoteTarget = null; selectedProposal = null }
+        } else if (showDirectory && workspaceId != null) {
+            fun revealLocalSession() {
+                viewModel.state.value.sessionId?.let { id ->
+                    com.cordiact.app.experience.tabs.TabsController(
+                        com.cordiact.app.experience.tabs.PrefsTabStore(context),
+                    ).open(WorkTab.Session(id))
+                }
+                showDirectory = false
+            }
+            SessionDirectoryScreen(workspaceId, state.sessions, available, app.remoteDirectory,
+                localDirectory = { app.conversationCatalog.sessionProjects.status(workspaceId, it).project?.relativeRoot },
+                onLocal = { viewModel.selectSession(it, ::revealLocalSession) },
+                onRemote = { remoteTarget = it; remoteKind = it.address.kind },
+                onConnect = { remoteTarget = null; remoteKind = it },
+                onNew = { viewModel.newSession(workspaceId, ::revealLocalSession) },
+                onBack = { showDirectory = false })
         } else ExperienceContent(
             viewModel, state, profiles, layoutReadFailed,
-            onOpenRemote = { remoteKind = it },
+            onOpenRemote = { remoteTarget = null; remoteKind = it },
+            onOpenDirectory = { showDirectory = true },
+            proposal = proposals[state.sessionId],
+            onReviewProposal = { draft ->
+                if (viewModel.state.value.sessionId == draft.owner && draft.target.address.workspace == workspaceId) {
+                    selectedProposal = draft
+                    remoteTarget = draft.target
+                    remoteKind = draft.target.address.kind
+                }
+            },
+            onDismissProposal = app.remoteDirectory::remove,
             onSaveLayout = { next ->
                 val owner = checkNotNull(workspaceId)
                 val previous = checkNotNull(profiles)
@@ -117,6 +155,10 @@ private fun ExperienceContent(
     profiles: WorkbenchProfiles?,
     layoutReadFailed: Boolean,
     onOpenRemote: (RemoteBackendKind) -> Unit,
+    onOpenDirectory: () -> Unit,
+    proposal: CordiRemoteDraft?,
+    onReviewProposal: (CordiRemoteDraft) -> Unit,
+    onDismissProposal: (CordiRemoteDraft) -> Unit,
     onSaveLayout: suspend (WorkbenchProfiles) -> Unit,
     onRestoreLayouts: suspend () -> Unit,
 ) {
@@ -383,6 +425,107 @@ private fun ExperienceContent(
     fun newConversation() {
         if (tabWorkspace == null) viewModel.newSession() else choosingSource = true
     }
+    val commandScope = rememberCoroutineScope()
+    val localCommands = setOf(WorkbenchCommand.HELP, WorkbenchCommand.NEW, WorkbenchCommand.RESUME,
+        WorkbenchCommand.FORK, WorkbenchCommand.STATUS, WorkbenchCommand.TASKS, WorkbenchCommand.MODEL, WorkbenchCommand.PLAN, WorkbenchCommand.DIFF) +
+        listOfNotNull(WorkbenchCommand.STOP.takeIf { state.running })
+    var localCommandResult by remember(saveableKey) { mutableStateOf<String?>(null) }
+    var planning by remember(saveableKey) { mutableStateOf(tabWorkspace != null && tabSession != null &&
+        settingsApp.conversationCatalog.isPlanning(tabWorkspace, tabSession)) }
+    localCommandResult?.let { result ->
+        AlertDialog(onDismissRequest = { localCommandResult = null }, title = { Text("Cordi") },
+            text = { androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(result, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
+            } }, confirmButton = { TextButton(onClick = { localCommandResult = null }) { Text("关闭") } })
+    }
+    fun localCommand(command: WorkbenchCommand, argument: String): Boolean {
+        val workspace = tabWorkspace ?: return false
+        val session = tabSession ?: return false
+        if (!sameLoadedOwner() || state.archived) return false
+        val validArgument = when (command) {
+            WorkbenchCommand.PLAN -> argument in setOf("", "on", "off")
+            WorkbenchCommand.TASKS -> argument.isBlank() || argument.startsWith("stop ")
+            else -> argument.isEmpty()
+        }
+        if (!validArgument) {
+            viewModel.composerController.banner("参数用法 ${command.invocation} ${command.usage}")
+            return false
+        }
+        when (command) {
+            WorkbenchCommand.HELP -> {
+                val context = InteractionContext(session, workspace)
+                val registered = settingsApp.interactionService.commandCandidates(context).map { "/${it.name}" }
+                val commands = localCommands.map { "${it.invocation} ${it.usage}  ${it.description}".trim() }
+                localCommandResult = (commands + registered.filter { name -> localCommands.none { it.invocation == name } }).joinToString("\n")
+            }
+            WorkbenchCommand.NEW -> newConversation()
+            WorkbenchCommand.RESUME -> onOpenDirectory()
+            WorkbenchCommand.FORK -> viewModel.forkSession(session, workspace, null, ::openSession)
+            WorkbenchCommand.STATUS -> localCommandResult = listOf(
+                "Cordi · ${state.workspace?.name.orEmpty()}", state.sessions.firstOrNull { it.id == session }?.title.orEmpty(),
+                composer.modelName, if (state.running) "回合运行中" else "当前无活动回合",
+                if (planning) "只读计划模式" else "开发模式",
+            ).filter(String::isNotBlank).joinToString("\n")
+            WorkbenchCommand.TASKS -> {
+                val jobs = settingsApp.conversationCatalog.jobRegistry.list(session)
+                    .sortedByDescending { it.startedAtMillis }
+                val childRuns = settingsApp.conversationStore.runsOf(session).associateBy { it.sessionId }
+                val children = settingsApp.conversationStore.listChildren(session).map { child ->
+                    val run = childRuns[child.id]
+                    val state = run?.state?.name?.lowercase() ?: "untracked"
+                    "$state · ${run?.label?.takeIf(String::isNotBlank) ?: child.title.ifBlank { "子 Agent" }} · ${child.id.take(8)}"
+                }
+                val taskArgument = argument.removePrefix("stop ").trim()
+                if (argument.startsWith("stop ")) {
+                    val targetJob = jobs.singleOrNull { it.id == taskArgument || it.id.startsWith(taskArgument) }
+                    val targetChild = children.singleOrNull {
+                        it.substringAfterLast("· ").trim().startsWith(taskArgument)
+                    }
+                    localCommandResult = when {
+                        targetJob != null -> settingsApp.conversationCatalog.jobRegistry.kill(targetJob.id)?.let {
+                            "已请求停止 ${it.label} · ${it.id.take(8)}"
+                        } ?: "任务 ${targetJob.id.take(8)} 已结束或不可停止"
+                        targetChild != null -> runCatching {
+                            val childId = targetChild.substringAfterLast("· ").trim()
+                            settingsApp.closeBackgroundChild(session, childId)
+                            "已请求停止子 Agent $childId"
+                        }.getOrElse { "无法停止子 Agent：${it.message ?: "任务已结束"}" }
+                        else -> "未找到任务 $taskArgument"
+                    }
+                } else if (jobs.isEmpty() && children.isEmpty()) localCommandResult = "当前会话没有后台任务"
+                else localCommandResult = (children + jobs.take(24).map { job ->
+                    val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+                    "${job.state.name.lowercase()} · ${job.label} · ${job.id.take(8)}$progress"
+                }).take(24).joinToString("\n")
+            }
+            WorkbenchCommand.STOP -> viewModel.stop()
+            WorkbenchCommand.MODEL -> viewModel.composerController.popover(com.cordiact.app.experience.composer.ComposerPopover.Model)
+            WorkbenchCommand.PLAN -> {
+                planning = when (argument) { "on" -> true; "off" -> false; else -> !planning }
+                settingsApp.conversationCatalog.setPlanning(workspace, session, planning)
+                localCommandResult = if (planning) "已开启计划模式。Cordi 可读取项目并提出计划。" else "已退出计划模式"
+            }
+            WorkbenchCommand.DIFF -> {
+                commandScope.launch {
+                    try {
+                        val diff = withContext(Dispatchers.IO) {
+                            val project = requireNotNull(settingsApp.conversationCatalog.sessionProjects.status(workspace, session).project) {
+                                "请先绑定已导入的项目"
+                            }
+                            settingsApp.conversationCatalog.projectImports.exportChanges(project).decodeToString()
+                        }
+                        if (sameLoadedOwner()) localCommandResult = diff.ifBlank { "工作副本暂无改动" }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (sameLoadedOwner()) localCommandResult = error.message ?: "无法读取项目差异"
+                    }
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
     if (choosingSource && tabWorkspace != null) {
         AlertDialog(
             onDismissRequest = { choosingSource = false },
@@ -392,7 +535,7 @@ private fun ExperienceContent(
                     TextButton(onClick = {
                         choosingSource = false
                         viewModel.newSession(tabWorkspace, closeAfterSelection)
-                    }) { Text("CordiAct · 手机工作区") }
+                    }) { Text("Cordi · 手机工作区") }
                     for (connector in remoteConnectors) {
                         TextButton(onClick = {
                             choosingSource = false
@@ -533,8 +676,18 @@ private fun ExperienceContent(
             ) newConversation()
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
-            remoteConnectors.firstOrNull()?.let { connector ->
-                IconButton(onClick = { onOpenRemote(connector.kind) }) { AppGlyph(GlyphName.Connections, "远端会话") }
+            if (planning) Text("计划模式", style = MaterialTheme.typography.labelSmall)
+            IconButton(onClick = onOpenDirectory) { AppGlyph(GlyphName.Connections, "工作区会话") }
+            proposal?.takeIf { !ownerPending && !state.archived }?.let { draft ->
+                Box {
+                    var menu by remember(draft.id) { mutableStateOf(false) }
+                    TextButton(onClick = { menu = true }) { Text("待发送") }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("核对发往 ${draft.target.address.kind.title} 的消息") },
+                            onClick = { menu = false; onReviewProposal(draft) })
+                        DropdownMenuItem(text = { Text("撤销草稿") }, onClick = { menu = false; onDismissProposal(draft) })
+                    }
+                }
             }
             if (!ownerPending && tabWorkspace != null && tabSession != null) {
                 ProjectVerificationButton(
@@ -572,6 +725,10 @@ private fun ExperienceContent(
                 onOverview = { showOverview(true); inspected = null },
                 onNew = ::newConversation,
                 onOpenApproval = { approvalId = it }, ownerLabel = ownerLabel,
+                onOpenSession = ::openSession,
+                onCancelJob = { runId ->
+                    tabWorkspace?.let { workspaceId -> settingsApp.automationTasks.cancel(workspaceId, runId) }
+                },
                 tabs = { modifier ->
                     com.cordiact.app.experience.tabs.TabStrip(state, tabs, displayedTabs, ::openPublication,
                         onClose = { if (!switchPending && !state.loading) tabs.close(it) }, modifier = modifier,
@@ -620,6 +777,7 @@ private fun ExperienceContent(
                         onSendLocal = { if (requestedTab != null || loadingTab != null) false else viewModel.sendLocal(it) },
                         prepareLocal = prepareLocal,
                         commandRevision = clientSnapshot,
+                        workbenchCommands = localCommands, onWorkbenchCommand = ::localCommand,
                         accessories = composerAccessories,
                     )
                 },
@@ -732,6 +890,7 @@ private fun ExperienceContent(
                                 },
                                 prepareLocal = prepareLocal.takeUnless { ownerPending },
                                 commandRevision = clientSnapshot,
+                                workbenchCommands = localCommands, onWorkbenchCommand = ::localCommand,
                                 accessories = composerAccessories,
                             )
                         }

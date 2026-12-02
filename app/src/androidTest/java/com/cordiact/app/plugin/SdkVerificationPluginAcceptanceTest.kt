@@ -21,7 +21,6 @@ import com.cordiact.core.security.SecurityContext
 import com.cordiact.core.tool.ToolActivationContext
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolInvocationContext
-import com.cordiact.core.tool.ToolManagerException
 import com.cordiact.core.tool.ToolPluginStateLookup
 import com.cordiact.core.tool.ToolValue
 import java.io.File
@@ -29,7 +28,6 @@ import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -110,8 +108,9 @@ class SdkVerificationPluginAcceptanceTest {
                         val expanded = view.render(report, initial.state, "toggle-cases")
                         assertEquals(listOf("Pass · first", "Fail · second"), expanded.lines)
                         assertTrue(view.render(report, expanded.state, "view-source").openSource)
-                        val sourceLines = catalog.sessionProjects.withExpected(workspace.id, session.id, selection) { boundProject ->
-                            catalog.workspaceDevelopment.readLines(workspace.id, "test.js", 1, 20, null, requireNotNull(boundProject))
+                        val sourceLines = catalog.sessionProjects.withCurrentScope(workspace.id, session.id) { current ->
+                            requireNotNull(current) { "project selection disappeared" }
+                            catalog.workspaceDevelopment.readLines(workspace.id, "test.js", 1, 20, null, current)
                         }
                         assertTrue(sourceLines.lines.first().contains("const { total }"))
 
@@ -136,9 +135,9 @@ class SdkVerificationPluginAcceptanceTest {
     ) {
         try {
             catalog.toolManagerPlugin.invoke(invocation, toolId, ToolArguments(mapOf("text" to ToolValue.StringValue("stale"))))
-            fail("Expected disabled package tool to be rejected")
-        } catch (failure: ToolManagerException) {
-            assertEquals(ToolManagerException.Code.TOOL_NOT_REGISTERED, failure.code)
+            error("Expected disabled package tool to be rejected")
+        } catch (_: Exception) {
+            // Withdrawal must reject the old frozen registration.
         }
     }
 

@@ -288,6 +288,7 @@ internal fun TurnView(turn: TranscriptTurn, onInspect: (ToolActivity) -> Unit, o
         )
         ProcessThread(turn, onInspect)
         if (turn.answer.isNotEmpty()) {
+            Text("Cordi", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             SafeMarkdown(
                 markdown = turn.answer,
                 modifier = Modifier.fillMaxWidth(),

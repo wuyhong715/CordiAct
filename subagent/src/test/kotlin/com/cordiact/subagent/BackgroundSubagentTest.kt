@@ -467,6 +467,19 @@ class BackgroundSubagentTest {
     }
 
     @Test
+    fun `host close validates parent and persists closed state`() {
+        val h = BackgroundHarness()
+        val child = h.spawn()
+        val closed = h.background.closeFromHost(h.root.id, child.sessionId)
+        assertEquals(ChildRunState.CLOSED, closed.state)
+        assertEquals(ChildRunState.CLOSED, h.runStore.runOf(child.sessionId)?.state)
+        val foreign = h.sessions.createSession(WS, "foreign")
+        assertFailsWith<IllegalArgumentException> {
+            h.background.closeFromHost(foreign.id, child.sessionId)
+        }
+    }
+
+    @Test
     fun `waitFor honours the minimum wait so a tight poll loop cannot spin`() {
         val h = BackgroundHarness(limits = BackgroundLimits(minWaitMillis = 300, maxWaitMillis = 5_000, defaultWaitMillis = 300))
         h.gateEnabled = true

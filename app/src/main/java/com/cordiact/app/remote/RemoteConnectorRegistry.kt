@@ -59,4 +59,5 @@ internal class RemoteConnectorRegistry(
 internal val builtinRemoteConnectors = listOf(
     RemoteConnector(RemoteBackendKind.CODEX, "remote-codex", "Codex CLI", ::openRemoteBackend),
     RemoteConnector(RemoteBackendKind.DEEPSEEK_HARNESS, "remote-harness", "DeepSeek Harness", ::openRemoteBackend),
+    RemoteConnector(RemoteBackendKind.CLAUDE_CODE, "remote-claude", "Claude Code", ::openRemoteBackend),
 )
