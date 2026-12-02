@@ -427,7 +427,7 @@ private fun ExperienceContent(
     }
     val commandScope = rememberCoroutineScope()
     val localCommands = setOf(WorkbenchCommand.HELP, WorkbenchCommand.NEW, WorkbenchCommand.RESUME,
-        WorkbenchCommand.STATUS, WorkbenchCommand.TASKS, WorkbenchCommand.MODEL, WorkbenchCommand.PLAN, WorkbenchCommand.DIFF) +
+        WorkbenchCommand.FORK, WorkbenchCommand.STATUS, WorkbenchCommand.TASKS, WorkbenchCommand.MODEL, WorkbenchCommand.PLAN, WorkbenchCommand.DIFF) +
         listOfNotNull(WorkbenchCommand.STOP.takeIf { state.running })
     var localCommandResult by remember(saveableKey) { mutableStateOf<String?>(null) }
     var planning by remember(saveableKey) { mutableStateOf(tabWorkspace != null && tabSession != null &&
@@ -460,6 +460,7 @@ private fun ExperienceContent(
             }
             WorkbenchCommand.NEW -> newConversation()
             WorkbenchCommand.RESUME -> onOpenDirectory()
+            WorkbenchCommand.FORK -> viewModel.forkSession(session, workspace, null, ::openSession)
             WorkbenchCommand.STATUS -> localCommandResult = listOf(
                 "Cordi · ${state.workspace?.name.orEmpty()}", state.sessions.firstOrNull { it.id == session }?.title.orEmpty(),
                 composer.modelName, if (state.running) "回合运行中" else "当前无活动回合",
