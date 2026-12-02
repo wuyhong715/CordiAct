@@ -38,6 +38,8 @@ enum class ExtensionPackageCapability(val wireName: String) {
     AGENT_TURN_POLICY_PUBLISH("agent.turn-policy.publish"),
     UI_WORKBENCH_CONTROLS_PUBLISH("ui.workbench-controls.publish"),
     UI_COMPONENTS_PUBLISH("ui.components.publish"),
+    UI_COMPONENT_SCRIPT_EXECUTE("ui.component-script.execute"),
+    UI_VERIFICATION_VIEW_PUBLISH("ui.verification-view.publish"),
     UI_SETTINGS_FIELDS_PUBLISH("ui.settings-fields.publish"),
     AGENT_SESSION_PRESET_PUBLISH("agent.session-preset.publish"),
 }
@@ -50,11 +52,13 @@ data class ExtensionPackageTool(
     val operation: AuthoredTextOperation? = null,
     val script: String? = null,
     val useSettings: Boolean = false,
+    val useState: Boolean = false,
 ) {
     init {
         require(operation == null || text.isEmpty())
         require(script == null || (operation == null && text.isEmpty()))
         require(!useSettings || script != null)
+        require(!useState || (script != null && !useSettings))
     }
 }
 
@@ -73,7 +77,10 @@ data class ExtensionPackageClient(
     val workbenchPanel: ExtensionPackageSettingsPage? = null,
     val conversation: ExtensionPackageConversation? = null,
     val components: List<ExtensionPackageComponent> = emptyList(),
+    val verificationView: ExtensionPackageVerificationView? = null,
 )
+
+data class ExtensionPackageVerificationView(val title: String, val script: String)
 
 enum class ExtensionPackageComponentSlot(val wireName: String) {
     SESSION_TOOLBAR("session.toolbar"), COMPOSER_ACCESSORIES("composer.accessories"),
@@ -82,7 +89,10 @@ enum class ExtensionPackageComponentSlot(val wireName: String) {
 
 data class ExtensionPackageComponent(
     val id: String, val slot: ExtensionPackageComponentSlot, val label: String, val nodes: List<ExtensionPackageComponentNode>,
-)
+    val script: String? = null,
+) {
+    init { require((script != null) == nodes.isEmpty()) }
+}
 
 sealed interface ExtensionPackageComponentNode {
     data class Text(val text: String) : ExtensionPackageComponentNode
@@ -196,7 +206,8 @@ fun extensionPackageSpec(manifest: ExtensionPackageManifest): PluginSpec = Plugi
     id = "pkg.${manifest.id}",
     version = manifest.version,
     target = if (manifest.tools.any { it.script != null } || manifest.searchProviders.isNotEmpty() ||
-        !manifest.agent?.beforeTool.isNullOrEmpty() || manifest.agent?.beforeTurn != null || manifest.workflows.isNotEmpty())
+        !manifest.agent?.beforeTool.isNullOrEmpty() || manifest.agent?.beforeTurn != null || manifest.workflows.isNotEmpty() ||
+        manifest.client?.verificationView != null || manifest.client?.components.orEmpty().any { it.script != null })
         PluginTarget.ANDROID_ISOLATED_JS else PluginTarget.ANDROID_NATIVE,
     requestedCapabilities = manifest.capabilities.mapTo(linkedSetOf()) { it.wireName },
     config = manifest.sha256,
@@ -381,10 +392,18 @@ object ExtensionPackageSource {
         }
         val hasPresets = !agent?.presets.isNullOrEmpty()
         require((!hasPresets || compiledSchema >= 17) && (compiledSchema != 17 || hasPresets)) {
-            "Session presets require schema version 17"
+            "Session presets require schema version 17 or later"
+        }
+        val hasVerificationView = client?.verificationView != null
+        require((!hasVerificationView || compiledSchema >= 18) && (compiledSchema != 18 || hasVerificationView)) {
+            "Programmable verification views require schema version 18"
         }
         require(fields.size == 9 + listOfNotNull(client, agent, providers, workflows.takeIf { it.isNotEmpty() }).size) { "Missing package field" }
         val compiledTools = Collections.unmodifiableList(requireNotNull(tools))
+        val hasStatefulTool = compiledTools.any { it.useState }
+        require((!hasStatefulTool || compiledSchema >= 19) && (compiledSchema != 19 || hasStatefulTool)) { "Stateful tools require schema version 19" }
+        val hasProgrammableComponent = client?.components.orEmpty().any { it.script != null }
+        require(hasProgrammableComponent == (compiledSchema == 20)) { "Programmable components require schema version 20" }
         val compiledCommands = Collections.unmodifiableList(requireNotNull(commands))
         val required = requireNotNull(capabilities)
         val hasScript = compiledTools.any { it.script != null }
@@ -430,6 +449,12 @@ object ExtensionPackageSource {
         }
         require(required.contains(ExtensionPackageCapability.UI_COMPONENTS_PUBLISH) == hasComponents) {
             "ui.components.publish must exactly match the component declaration"
+        }
+        require(required.contains(ExtensionPackageCapability.UI_COMPONENT_SCRIPT_EXECUTE) == hasProgrammableComponent) {
+            "ui.component-script.execute must exactly match programmable components"
+        }
+        require(required.contains(ExtensionPackageCapability.UI_VERIFICATION_VIEW_PUBLISH) == hasVerificationView) {
+            "ui.verification-view.publish must exactly match the verification view declaration"
         }
         require(required.contains(ExtensionPackageCapability.UI_CONVERSATION_PUBLISH) == (conversation != null)) {
             "ui.conversation.publish must exactly match the conversation declaration"
@@ -522,6 +547,9 @@ object ExtensionPackageSource {
             "15" -> 15
             "16" -> 16
             "17" -> 17
+            "18" -> 18
+            "19" -> 19
+            "20" -> 20
             else -> throw IllegalArgumentException("Unsupported package schema version")
         }
     }
@@ -808,6 +836,7 @@ object ExtensionPackageSource {
         var workbenchPanel: ExtensionPackageSettingsPage? = null
         var conversation: ExtensionPackageConversation? = null
         var components: List<ExtensionPackageComponent> = emptyList()
+        var verificationView: ExtensionPackageVerificationView? = null
         reader.readClientObject("client") { field ->
             when (field) {
                 "settingsPage" -> settingsPage = readSettingsPage(reader)
@@ -815,13 +844,29 @@ object ExtensionPackageSource {
                 "workbenchPanel" -> workbenchPanel = readSettingsPage(reader, "workbench panel", allowControls = true)
                 "conversation" -> conversation = readConversation(reader)
                 "components" -> components = readComponents(reader)
+                "verificationView" -> verificationView = readVerificationView(reader)
                 else -> throw IllegalArgumentException("Unknown package client field")
             }
         }
-        require(settingsPage != null || sessionActions.isNotEmpty() || workbenchPanel != null || conversation != null || components.isNotEmpty()) {
+        require(settingsPage != null || sessionActions.isNotEmpty() || workbenchPanel != null || conversation != null || components.isNotEmpty() || verificationView != null) {
             "Package client must declare a contribution"
         }
-        return ExtensionPackageClient(settingsPage, sessionActions, workbenchPanel, conversation, components)
+        return ExtensionPackageClient(settingsPage, sessionActions, workbenchPanel, conversation, components, verificationView)
+    }
+
+    private fun readVerificationView(reader: JsonReader): ExtensionPackageVerificationView {
+        var title: String? = null
+        var script: String? = null
+        reader.readClientObject("verification view") { field ->
+            when (field) {
+                "title" -> title = reader.readClientText(MAX_TITLE_BYTES, "verification view title")
+                "source" -> script = reader.readString().validatedText(
+                    PACKAGE_SCRIPT_MAX_SOURCE_BYTES, multiline = true, error = "Invalid verification view script",
+                )
+                else -> throw IllegalArgumentException("Unknown verification view field")
+            }
+        }
+        return ExtensionPackageVerificationView(requireNotNull(title), requireNotNull(script))
     }
 
     private fun readComponents(reader: JsonReader): List<ExtensionPackageComponent> {
@@ -834,6 +879,7 @@ object ExtensionPackageSource {
             var slot: ExtensionPackageComponentSlot? = null
             var label: String? = null
             var nodes: List<ExtensionPackageComponentNode>? = null
+            var script: String? = null
             var budget = 12
             reader.readClientObject("slot component") { field ->
                 when (field) {
@@ -848,10 +894,14 @@ object ExtensionPackageSource {
                     "nodes" -> nodes = readComponentNodes(reader, 1) {
                         require(budget-- > 0) { "Too many component nodes" }
                     }
+                    "source" -> script = reader.readString().validatedText(
+                        PACKAGE_SCRIPT_MAX_SOURCE_BYTES, multiline = true, error = "Invalid component script",
+                    )
                     else -> throw IllegalArgumentException("Unknown slot component field")
                 }
             }
-            val component = ExtensionPackageComponent(requireNotNull(id), requireNotNull(slot), requireNotNull(label), requireNotNull(nodes))
+            require((nodes == null) != (script == null)) { "Choose declarative nodes or an isolated component script" }
+            val component = ExtensionPackageComponent(requireNotNull(id), requireNotNull(slot), requireNotNull(label), nodes.orEmpty(), script)
             require(components.none { it.id == component.id || it.slot == component.slot }) { "Duplicate component ID or slot" }
             components += component
         }
@@ -1211,6 +1261,7 @@ object ExtensionPackageSource {
         var operation: String? = null
         var script: String? = null
         var useSettings = false
+        var useState = false
         while (reader.hasNext()) {
             val field = reader.nextName()
             require(fields.add(field)) { "Duplicate package tool field" }
@@ -1225,6 +1276,10 @@ object ExtensionPackageSource {
                     require(reader.peek() == JsonToken.BOOLEAN && reader.nextBoolean()) { "useSettings must be true" }
                     useSettings = true
                 }
+                "useState" -> {
+                    require(reader.peek() == JsonToken.BOOLEAN && reader.nextBoolean()) { "useState must be true" }
+                    useState = true
+                }
                 "operation" -> operation = reader.readString()
                 "source" -> script = reader.readString()
                     .validatedText(PACKAGE_SCRIPT_MAX_SOURCE_BYTES, multiline = true, error = "Invalid package script source")
@@ -1234,7 +1289,7 @@ object ExtensionPackageSource {
         reader.endObject()
         return when (requireNotNull(kind) { "Missing package tool kind" }) {
             "static_text" -> {
-                require(operation == null && script == null && !useSettings) { "static_text accepts only text" }
+                require(operation == null && script == null && !useSettings && !useState) { "static_text accepts only text" }
                 ExtensionPackageTool(
                     name = requireNotNull(name) { "Missing package tool field" },
                     description = requireNotNull(description) { "Missing package tool field" },
@@ -1242,7 +1297,7 @@ object ExtensionPackageSource {
                 )
             }
             "text_transform" -> {
-                require(text == null && script == null && !useSettings) { "text_transform accepts only operation" }
+                require(text == null && script == null && !useSettings && !useState) { "text_transform accepts only operation" }
                 val action = ExtensionPackageTransform.find(operation)
                     ?: throw IllegalArgumentException("Unknown text transform operation")
                 ExtensionPackageTool(
@@ -1260,6 +1315,7 @@ object ExtensionPackageSource {
                     text = "",
                     script = requireNotNull(script) { "text_script requires source" },
                     useSettings = useSettings,
+                    useState = useState,
                 )
             }
             else -> throw IllegalArgumentException("Unknown package tool kind")

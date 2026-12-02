@@ -16,6 +16,10 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
             version = "3.22.1"
         }
     }
+    sourceSets.named("androidTest") {
+        assets.srcDir(rootProject.file("docs/testing/fixtures/mobile-javascript-project"))
+        assets.srcDir(file("build/generated/androidTest/plugin-fixtures"))
+    }
     buildFeatures {
         compose = true
         aidl = true
@@ -71,6 +75,7 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
 
 dependencies {
     implementation(project(":core"))
+    implementation("com.google.code.gson:gson:2.11.0")
     implementation(project(":interaction"))
     implementation(project(":model-providers"))
     implementation(project(":search-providers"))

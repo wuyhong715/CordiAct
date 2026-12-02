@@ -22,13 +22,19 @@ import java.io.StringWriter
 import java.nio.ByteBuffer
 import java.util.UUID
 
+internal data class WorkbenchProfileRevision(val id: String, val profile: WorkbenchProfile)
+
 internal data class WorkbenchProfiles(
     val selectedId: String = CLASSIC,
     val custom: Map<String, WorkbenchProfile> = emptyMap(),
+    val previous: WorkbenchProfileRevision? = null,
 ) {
     init {
         require(custom.size <= MAX_CUSTOM && custom.keys.all { uuid.matches(it) })
         require(get(selectedId) != null)
+        previous?.let { revision ->
+            require(presets[revision.id] == revision.profile || uuid.matches(revision.id)) { "Invalid prior layout" }
+        }
     }
 
     val selected: WorkbenchProfile get() = checkNotNull(get(selectedId))
@@ -36,15 +42,30 @@ internal data class WorkbenchProfiles(
     fun get(id: String): WorkbenchProfile? = presets[id] ?: custom[id]
 
     fun apply(id: String?, profile: WorkbenchProfile): WorkbenchProfiles {
-        if (id != null && get(id) == profile) return copy(selectedId = id)
+        if (id == selectedId && selected == profile) return this
+        val revision = WorkbenchProfileRevision(selectedId, selected)
+        if (id != null && get(id) == profile) return copy(selectedId = id, previous = revision)
         val updatedId = id?.takeIf { it in custom } ?: UUID.randomUUID().toString()
-        return WorkbenchProfiles(updatedId, custom + (updatedId to profile))
+        return WorkbenchProfiles(updatedId, custom + (updatedId to profile), revision)
     }
 
-    fun remove(id: String): WorkbenchProfiles = copy(
-        selectedId = if (id == selectedId && id in custom) CLASSIC else selectedId,
-        custom = custom - id,
-    )
+    fun remove(id: String): WorkbenchProfiles {
+        if (id !in custom) return this
+        val removeSelected = id == selectedId
+        return copy(
+            selectedId = if (removeSelected) CLASSIC else selectedId,
+            custom = custom - id,
+            previous = if (removeSelected) WorkbenchProfileRevision(selectedId, selected)
+                else previous?.takeUnless { it.id == id },
+        )
+    }
+
+    fun rollback(): WorkbenchProfiles {
+        val revision = previous ?: return this
+        val retained = if (revision.id in presets) custom else custom + (revision.id to revision.profile)
+        val next = WorkbenchProfileRevision(selectedId, selected)
+        return WorkbenchProfiles(revision.id, retained, next)
+    }
 
     companion object {
         const val CLASSIC = "classic"
@@ -90,20 +111,28 @@ internal class WorkbenchProfileStore(context: Context) {
             return WorkbenchProfiles()
         }
         val root = JSONObject(input.use { readWorkbenchText(it, MAX_LIBRARY_BYTES) })
-        check(root.getInt("version") == 1)
+        val version = root.getInt("version")
+        val previous = if (version == 2) root.getJSONObject("previous") else null
+        check(version == 2 || (version == 1 && !root.has("previous")))
         val custom = root.getJSONObject("profiles")
         check(custom.length() <= WorkbenchProfiles.MAX_CUSTOM)
         return WorkbenchProfiles(
             selectedId = root.getString("selected"),
             custom = custom.keys().asSequence().associateWith { WorkbenchProfileFile.decode(custom.getString(it)) },
+            previous = previous?.let {
+                WorkbenchProfileRevision(it.getString("id"), WorkbenchProfileFile.decode(it.getString("profile")))
+            },
         )
     }
 
     private fun write(file: AtomicFile, library: WorkbenchProfiles) {
         val json = JSONObject()
-            .put("version", 1)
+            .put("version", if (library.previous == null) 1 else 2)
             .put("selected", library.selectedId)
             .put("profiles", JSONObject(library.custom.mapValues { WorkbenchProfileFile.encode(it.value) }))
+        library.previous?.let {
+            json.put("previous", JSONObject().put("id", it.id).put("profile", WorkbenchProfileFile.encode(it.profile)))
+        }
         val out = file.startWrite()
         try {
             out.write(json.toString().toByteArray(Charsets.UTF_8))
@@ -169,10 +198,15 @@ internal object WorkbenchProfileFile {
         JsonWriter(text).use { json ->
             json.setIndent("  ")
             json.beginObject()
-            json.name("version").value(if (portable.packages == null) 1L else 2L)
+            json.name("version").value(when {
+                profile.verificationView != null -> 3L
+                portable.packages != null -> 2L
+                else -> 1L
+            })
             json.name("name").value(profile.name)
             json.name("theme").value(profile.theme.name)
             json.name("accent").value(profile.accent.name)
+            profile.verificationView?.let { json.name("verificationView").value(it) }
             json.name("panels").beginArray()
             profile.panels.forEach { panel ->
                 json.beginObject()
@@ -210,6 +244,7 @@ internal object WorkbenchProfileFile {
         var accent: WorkbenchAccent? = null
         var panels: List<WorkbenchPanel>? = null
         var packages: List<WorkbenchPackageRequirement>? = null
+        var verificationView: String? = null
         json.readObject { field ->
             when (field) {
                 "version" -> {
@@ -221,13 +256,20 @@ internal object WorkbenchProfileFile {
                 "accent" -> accent = WorkbenchAccent.valueOf(json.requireString())
                 "panels" -> panels = json.readPanels()
                 "packages" -> packages = json.readPackages()
+                "verificationView" -> verificationView = json.requireString()
                 else -> error("Unknown workbench profile field")
             }
         }
-        require(version == if (packages == null) "1" else "2")
+        require(version == when {
+            verificationView != null -> "3"
+            packages != null -> "2"
+            else -> "1"
+        })
         require(json.peek() == JsonToken.END_DOCUMENT)
         PortableWorkbenchProfile(
-            WorkbenchProfile(requireNotNull(name), requireNotNull(theme), requireNotNull(accent), requireNotNull(panels)), packages,
+            WorkbenchProfile(
+                requireNotNull(name), requireNotNull(theme), requireNotNull(accent), requireNotNull(panels), verificationView,
+            ), packages,
         )
     }
 

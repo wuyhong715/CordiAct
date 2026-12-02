@@ -14,7 +14,7 @@ class AndroidCredentialSettings(private val app: CordiActApplication) {
             val persisted = store.metadata().mapNotNull { record ->
                 val kind = record.id.substringBefore(':')
                 val owner = record.id.substringAfter(':', "")
-                if (kind !in setOf("model", "search", "ssh", "mcp") || owner.isBlank()) null else
+                if (kind !in setOf("model", "search", "ssh", "mcp", "remote") || owner.isBlank()) null else
                     ManagedCredentialMeta(kind, owner, record.revision, record.updatedAtMillis, record.lastUsedAtMillis)
             }
             // Legacy entries have no trustworthy timestamps; never decrypt to discover metadata.

@@ -93,6 +93,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         private set
     lateinit var conversationCatalog: BundledConversationPlugins
         private set
+    private val workspaceCapabilitySettings by lazy { com.cordiact.app.settings.CapabilitySettingsStore(this) }
+    internal val remoteConnectors by lazy {
+        com.cordiact.app.remote.RemoteConnectorRegistry(workspaceCapabilitySettings::enabled)
+    }
 
     /**
      * Live user-installed plugins, keyed by plugin id.
@@ -516,7 +520,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
 
     override fun onCreate() {
         super.onCreate()
-        if (Process.isIsolated()) {
+        if (Process.myUid() != applicationInfo.uid) {
             // Android creates the Application class in every process. The sandbox UID must not
             // initialize the host graph, SQLite helpers, providers, credentials, or plugin registry.
             Log.i(TAG, "Isolated service process: skipping host application initialization")
@@ -1181,6 +1185,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     }
 
     fun hasPluginCapabilityConsent(workspaceId: String, capability: String): Boolean {
+        if (com.cordiact.app.remote.builtinRemoteConnectors.any { it.capability == capability }) {
+            return workspaceCapabilitySettings.enabled(workspaceId, capability)
+        }
         val records = pluginLifecycle.manager.all().filter {
             com.cordiact.core.settings.WorkspaceCapabilityPolicy.capabilityFor(it.spec.id) == capability
         }

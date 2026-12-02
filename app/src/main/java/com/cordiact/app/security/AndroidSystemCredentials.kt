@@ -17,11 +17,11 @@ class AndroidSystemCredentials private constructor(context: Context) {
     private val store by lazy { SystemCredentialStore(database, AndroidVaultCrypto(appContext)) }
 
     @Synchronized fun has(kind: String, providerId: String): Boolean =
-        database.readSystemCredential("$kind:$providerId") != null || legacy(kind, providerId).hasValue()
+        database.readSystemCredential("$kind:$providerId") != null || (legacy(kind, providerId)?.hasValue() == true)
 
     @Synchronized fun metadata() = database.systemCredentialMetadata()
     @Synchronized fun clearExpected(kind: String, providerId: String, expectedRevision: Long) {
-        require(kind in setOf("model", "search", "ssh", "mcp"))
+        require(kind in setOf("model", "search", "ssh", "mcp", "remote"))
         check(revision(kind, providerId) == expectedRevision) { "CREDENTIAL_REVISION_CONFLICT" }
         check(has(kind, providerId)) { "CREDENTIAL_NOT_FOUND" }
         set(kind, providerId, null)
@@ -47,7 +47,8 @@ class AndroidSystemCredentials private constructor(context: Context) {
 
     private interface LegacySource : LegacyCredentialSource { fun hasValue(): Boolean }
 
-    private fun legacy(kind: String, providerId: String): LegacySource {
+    private fun legacy(kind: String, providerId: String): LegacySource? {
+        if (kind in setOf("ssh", "mcp", "remote")) return null
         val digest = MessageDigest.getInstance("SHA-256").digest(providerId.toByteArray(Charsets.UTF_8))
             .take(16).joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val search = kind == "search"

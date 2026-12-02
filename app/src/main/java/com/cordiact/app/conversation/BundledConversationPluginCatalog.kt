@@ -183,6 +183,7 @@ object BundledConversationPluginCatalog {
         extensionPackageSpec(BundledDeclarativePackages.manifest),
         com.cordiact.app.experience.tabs.workbenchTabsSpec(),
         com.cordiact.app.experience.builtinToolResultCardsSpec(),
+        com.cordiact.app.file.projectJavaScriptPluginSpec(),
     )
 
     val verifier = BundledPluginVerifier { candidate -> candidate in trustedSpecs }
@@ -217,6 +218,8 @@ class BundledConversationPlugins private constructor(
     /** Audit trail for attachment import/read/send decisions. */
     private val attachmentAudit: com.cordiact.core.attachment.AttachmentAuditSink =
         com.cordiact.core.attachment.NoopAttachmentAuditSink,
+    private val projectScripts: com.cordiact.core.plugin.PackageScriptRuntime? = null,
+    private val projectChangesDirectory: File? = null,
 ) {
     val workspaceManager: WorkspaceManagerService get() = workspacePlugin
 
@@ -399,6 +402,8 @@ class BundledConversationPlugins private constructor(
     }
     internal var projectPatches: com.cordiact.core.development.ProjectPatchService? = null
         private set
+    internal var projectChangeSets: com.cordiact.core.development.ProjectChangeSets? = null
+        private set
 
     fun create(
         approvalGateway: com.cordiact.core.action.ApprovalGateway? = null,
@@ -416,23 +421,42 @@ class BundledConversationPlugins private constructor(
         registerJobTools(registry, jobRegistry)
         registerWorkspaceFileTools(registry, fileManager, sessionProjects)
         registerDevelopmentTools(registry, workspaceDevelopment, sessionProjects)
+        fun isUserSession(activation: com.cordiact.core.tool.ToolActivationContext): Boolean {
+            val session = activation.sessionId?.let(conversationStore::get) ?: return false
+            return session.workspaceId == activation.workspaceId && session.kind == com.cordiact.core.conversation.SessionKind.USER &&
+                session.archivedAtMillis == null
+        }
+        val projectVisible: (com.cordiact.core.tool.ToolActivationContext) -> Boolean = { activation ->
+            isUserSession(activation) && activation.sessionId?.let(conversationStore.sessionProjectStore::selection) != null
+        }
         if (approvalGateway != null) {
             val patches = com.cordiact.core.development.ProjectPatchService(fileManager, workspaceProjects,
                 sessionProjects, conversationStore.projectPatchOperationStore, approvalGateway)
             projectPatches = patches
-            fun isUserSession(activation: com.cordiact.core.tool.ToolActivationContext): Boolean {
-                val session = activation.sessionId?.let(conversationStore::get) ?: return false
-                return session.workspaceId == activation.workspaceId && session.kind == com.cordiact.core.conversation.SessionKind.USER &&
-                    session.archivedAtMillis == null
+            projectChangesDirectory?.let { directory ->
+                val changes = com.cordiact.core.development.ProjectChangeSets(
+                    fileManager, workspaceProjects, sessionProjects,
+                    com.cordiact.core.development.ProjectChangeJournal(directory), approvalGateway,
+                )
+                projectChangeSets = changes
+                com.cordiact.app.file.registerProjectChangeSetTools(registry, changes, projectVisible, mayWriteProject)
             }
             com.cordiact.app.file.registerProjectPatchTools(registry, patches,
-                projectVisible = { activation -> isUserSession(activation) &&
-                    activation.sessionId?.let(conversationStore.sessionProjectStore::selection) != null },
+                projectVisible = projectVisible,
                 statusVisible = { activation -> isUserSession(activation) && activation.sessionId?.let { sessionId ->
                     conversationStore.sessionProjectStore.selection(sessionId) != null ||
                         patches.recent(activation.workspaceId, sessionId, limit = 1).isNotEmpty()
                 } == true },
                 mayWrite = mayWriteProject,
+            )
+        }
+        val projectJavaScriptPlugin = projectScripts?.let { scripts ->
+            com.cordiact.app.file.ProjectJavaScriptPlugin(
+                registry,
+                com.cordiact.core.development.ProjectJavaScriptVerification(fileManager, workspaceProjects, sessionProjects),
+                scripts,
+                projectChangeSets,
+                projectVisible,
             )
         }
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
@@ -666,7 +690,7 @@ class BundledConversationPlugins private constructor(
             bundledDeclarativePackage,
             com.cordiact.app.experience.tabs.BuiltinWorkbenchTabs(pluginKernel, workbenchTabs, clientComponentSlots),
             com.cordiact.app.experience.BuiltinToolResultCards(pluginKernel, toolResultCards),
-        ) + extraPlugins
+        ) + listOfNotNull(projectJavaScriptPlugin) + extraPlugins
     }
 
     companion object {
@@ -753,6 +777,8 @@ class BundledConversationPlugins private constructor(
                 attachmentCatalog,
                 attachmentImportService,
                 attachmentAudit,
+                context?.let { com.cordiact.app.sandbox.AndroidPackageScriptRuntime(it, allowLegacyProjectWorker = true) },
+                File(privateRoot, "project-changes"),
             )
         }
     }

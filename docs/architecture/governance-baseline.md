@@ -31,7 +31,9 @@
 |---|---|---|
 | `mobile-native` | `implemented` | 统一经过 Tool Manager 和本地 Policy |
 | `mobile-cordis` | `poc-only` | 隔离进程、资源限制、Capability Broker、恢复和真机证据全部通过 |
-| `harness-hosted` | `contract-only` | 认证传输、重连、取消、背压、远端错误和本地二次授权通过 |
+| `harness-hosted` 动作提交适配器 | `contract-only` | 认证传输、重连、取消、背压、远端错误和本地二次授权通过 |
+
+独立的 Codex 与 Harness 远端会话客户端使用宿主协议。Android 的项目开发和远端会话分别在 [能力清单](capability-status.json) 中列出，来源、权限与验证入口见 [工作台路线](../roadmap.md)。
 
 ## 依赖方向
 

@@ -53,6 +53,20 @@ class WorkbenchProfilesTest {
         assertEquals(first, reopened.load("first"))
     }
 
+    @Test fun restoresThePreviousProfileRevisionAfterReload() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val store = WorkbenchProfileStore(context)
+        val initial = store.load("rollback")
+        val first = initial.apply(null, profile)
+        store.save("rollback", initial, first)
+        val revision = first.apply(first.selectedId, profile.copy(name = "更新"))
+        store.save("rollback", first, revision)
+
+        val reopened = WorkbenchProfileStore(context).load("rollback")
+        assertEquals(profile, reopened.rollback().selected)
+        assertEquals(revision.selected, reopened.rollback().rollback().selected)
+    }
+
     @Test fun portableProfileKeepsExactRequirementsAndReadsLegacyLayout() {
         val required = WorkbenchPackageRequirement("checklist", "1.0.0", "a".repeat(64), "catalog", "publisher")
         val portable = PortableWorkbenchProfile(profile, listOf(required))
@@ -65,6 +79,18 @@ class WorkbenchProfilesTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             WorkbenchProfileFile.decodePortable(encoded.replace("\"publisher\": \"publisher\"", "\"enabled\": true"))
+        }
+    }
+
+    @Test fun versionThreeRoundTripsPinnedVerificationViewWithPackageRequirements() {
+        val digest = "a".repeat(64)
+        val configured = profile.copy(verificationView = "pkg.checklist@1.0.0#$digest")
+        val portable = PortableWorkbenchProfile(configured, listOf(WorkbenchPackageRequirement("checklist", "1.0.0", digest)))
+        val encoded = WorkbenchProfileFile.encodePortable(portable)
+        assertEquals(portable, WorkbenchProfileFile.decodePortable(encoded))
+        assertEquals(configured, WorkbenchProfileFile.decode(WorkbenchProfileFile.encode(configured)))
+        assertThrows(IllegalArgumentException::class.java) {
+            WorkbenchProfileFile.decodePortable(encoded.replace("\"version\": 3", "\"version\": 2"))
         }
     }
 

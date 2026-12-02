@@ -48,6 +48,7 @@ import com.cordiact.app.experience.tabs.WorkbenchLayoutEditor
 import com.cordiact.app.experience.tabs.WorkbenchProfiles
 import com.cordiact.app.experience.tabs.WorkbenchProfileStore
 import com.cordiact.app.experience.tabs.matchesWorkbenchPreview
+import com.cordiact.core.remote.RemoteBackendKind
 import com.cordiact.core.workbench.PanelPlacement
 import com.cordiact.core.workbench.WorkbenchTheme
 import com.cordiact.interaction.InteractionContext
@@ -76,6 +77,7 @@ fun ExperienceScreen(viewModel: ExperienceViewModel) {
             layoutReadFailed = true
         }
     }
+    var remoteKind by rememberSaveable(workspaceId) { mutableStateOf<RemoteBackendKind?>(null) }
     val profile = profiles?.selected ?: WorkbenchProfiles.presets.getValue(WorkbenchProfiles.CLASSIC)
     val dark = when (profile.theme) {
         WorkbenchTheme.LIGHT -> false
@@ -83,8 +85,12 @@ fun ExperienceScreen(viewModel: ExperienceViewModel) {
         WorkbenchTheme.SYSTEM -> isSystemInDarkTheme()
     }
     ExperienceTheme(darkTheme = dark, accent = profile.accent) {
-        ExperienceContent(
+        val selectedRemote = remoteKind
+        if (selectedRemote != null && workspaceId != null) {
+            com.cordiact.app.remote.RemoteWorkbenchScreen(workspaceId, selectedRemote) { remoteKind = null }
+        } else ExperienceContent(
             viewModel, state, profiles, layoutReadFailed,
+            onOpenRemote = { remoteKind = it },
             onSaveLayout = { next ->
                 val owner = checkNotNull(workspaceId)
                 val previous = checkNotNull(profiles)
@@ -110,6 +116,7 @@ private fun ExperienceContent(
     state: ExperienceState,
     profiles: WorkbenchProfiles?,
     layoutReadFailed: Boolean,
+    onOpenRemote: (RemoteBackendKind) -> Unit,
     onSaveLayout: suspend (WorkbenchProfiles) -> Unit,
     onRestoreLayouts: suspend () -> Unit,
 ) {
@@ -337,8 +344,66 @@ private fun ExperienceContent(
                     { patches.recent(owner.workspaceId, owner.sessionId) }
                 },
                 openHostTask = if (ownerPending || tasks == null) null else ({ showHostTask = true }),
+                exportPatch = { expected ->
+                    requireEditable()
+                    projects.withExpected(owner.workspaceId, owner.sessionId, expected) { project ->
+                        settingsApp.conversationCatalog.projectImports.exportChanges(requireNotNull(project))
+                    }
+                },
+                readDevelopment = settingsApp.conversationCatalog.projectChangeSets?.let { changes -> { selection ->
+                    requireTaskOwner()
+                    changes.developmentStatus(selection)
+                } },
+                cancelDevelopment = settingsApp.conversationCatalog.projectChangeSets?.let { changes -> { selection, id ->
+                    requireTaskOwner()
+                    // Task authorization is independent from the foreground conversation.
+                    // Revoking it must not stop an unrelated turn in this session.
+                    changes.closeTask(selection, id, cancel = true)
+                    changes.developmentStatus(selection)
+                } },
+                readDevelopmentActivity = {
+                    requireTaskOwner()
+                    sessionAgentActivity(settingsApp, owner.sessionId) to
+                        settingsApp.conversationCatalog.jobRegistry.list(owner.sessionId).sortedByDescending { it.startedAtMillis }
+                },
+                latestProjectReview = { project ->
+                    state.turns.lastOrNull { it.belongsToProject(project) }?.let { review ->
+                        review.reviewSnapshot?.let { review.phase to it }
+                    }
+                },
             )
         }
+    }
+    val connectorRegistry = settingsApp.remoteConnectors
+    val connectorRevision by connectorRegistry.revision.collectAsStateWithLifecycle()
+    val remoteConnectors = remember(tabWorkspace, connectorRevision) {
+        tabWorkspace?.let(connectorRegistry::available).orEmpty()
+    }
+    var choosingSource by rememberSaveable(tabWorkspace) { mutableStateOf(false) }
+    fun newConversation() {
+        if (tabWorkspace == null) viewModel.newSession() else choosingSource = true
+    }
+    if (choosingSource && tabWorkspace != null) {
+        AlertDialog(
+            onDismissRequest = { choosingSource = false },
+            title = { Text("选择会话来源") },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        choosingSource = false
+                        viewModel.newSession(tabWorkspace, closeAfterSelection)
+                    }) { Text("CordiAct · 手机工作区") }
+                    for (connector in remoteConnectors) {
+                        TextButton(onClick = {
+                            choosingSource = false
+                            closeAfterSelection()
+                            onOpenRemote(connector.kind)
+                        }) { Text("${connector.title} · 远端宿主") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingSource = false }) { Text("取消") } },
+        )
     }
     fun openPublication(publication: PublishedTab): Boolean {
         if (!sameLoadedOwner() || publication !in currentDisplayedTabs ||
@@ -455,14 +520,30 @@ private fun ExperienceContent(
     BackHandler(!landscape && pluginDetailOwner != null && !overview, onBack = closeSessionPluginDetail)
     BackHandler(inspected != null && !overview) { inspected = null }
     val clientSlots = settingsApp.conversationCatalog.clientComponentSlots
+    val saveVerificationProvider: (suspend (String?) -> Unit)? = if (profiles == null) null else { provider ->
+        if (profiles.selected.verificationView != provider) {
+            onSaveLayout(profiles.apply(profiles.selectedId, profiles.selected.copy(verificationView = provider)))
+        }
+    }
     val toolbarComponents: @Composable () -> Unit = {
         val create: (() -> Unit)? = if (state.loading || switchPending || overview) null else ({
             val current = viewModel.state.value
             if (!current.loading && !overview && requestedTab == null && loadingTab == null &&
                 current.workspace?.id == tabWorkspace && current.sessionId == tabSession
-            ) viewModel.newSession(tabWorkspace)
+            ) newConversation()
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
+            remoteConnectors.firstOrNull()?.let { connector ->
+                IconButton(onClick = { onOpenRemote(connector.kind) }) { AppGlyph(GlyphName.Connections, "远端会话") }
+            }
+            if (!ownerPending && tabWorkspace != null && tabSession != null) {
+                ProjectVerificationButton(
+                    settingsApp, tabWorkspace, tabSession,
+                    state.turns.lastOrNull()?.completedReplyId, state.running,
+                    clientSnapshot.verificationViews(tabWorkspace), layout.verificationView,
+                    onProvider = saveVerificationProvider,
+                )
+            }
             if (!ownerPending && tabWorkspace != null && tabSession != null && !state.archived) {
                 SessionPackagePresetPicker(settingsApp, tabWorkspace, tabSession, !state.running && !state.loading && !overview)
             }
@@ -489,7 +570,7 @@ private fun ExperienceContent(
             val activity = rememberWorkbenchActivity(settingsApp, state.workspace?.id, state.sessionId, state.runningSessionIds)
             LandscapeWorkbench(state, pendingSessionId, committedKey.orEmpty(), activeTab is WorkTab.Plugin, activity,
                 onOverview = { showOverview(true); inspected = null },
-                onNew = { viewModel.newSession(state.workspace?.id) },
+                onNew = ::newConversation,
                 onOpenApproval = { approvalId = it }, ownerLabel = ownerLabel,
                 tabs = { modifier ->
                     com.cordiact.app.experience.tabs.TabStrip(state, tabs, displayedTabs, ::openPublication,
@@ -682,7 +763,7 @@ private fun ExperienceContent(
                 state, tabs, displayedTabs, ::openPublication,
                 onClose = { if (!switchPending && !state.loading) tabs.close(it) },
                 onDismiss = { showOverview(false) },
-                onNewSession = { viewModel.newSession(state.workspace?.id, closeAfterSelection) },
+                onNewSession = ::newConversation,
                 onSettings = { closeAfterSelection(); settingsVm.reload(); openSettings() },
                 onLayout = if (tabWorkspace != null && !state.loading && (profiles != null || layoutReadFailed)) {
                     { closeAfterSelection(); editingLayoutFor = tabWorkspace }

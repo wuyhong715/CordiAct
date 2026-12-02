@@ -22,10 +22,10 @@ export function packExtension(manifestPath) {
     throw new Error('Declare at least one contribution.');
   }
   if (client !== undefined) {
-    requireKeys(client, ['settingsPage', 'sessionActions', 'workbenchPanel', 'conversation', 'components'], 'client');
+    requireKeys(client, ['settingsPage', 'sessionActions', 'workbenchPanel', 'conversation', 'components', 'verificationView'], 'client');
     if (client.settingsPage !== undefined) validateSettingsPage(client.settingsPage);
     if (client.workbenchPanel !== undefined) validateSettingsPage(client.workbenchPanel, true);
-    if (!client.settingsPage && !client.sessionActions?.length && !client.workbenchPanel && client.conversation === undefined && client.components === undefined) {
+    if (!client.settingsPage && !client.sessionActions?.length && !client.workbenchPanel && client.conversation === undefined && client.components === undefined && client.verificationView === undefined) {
       throw new Error('The client section must declare a contribution.');
     }
   }
@@ -50,13 +50,19 @@ export function packExtension(manifestPath) {
       return { ...identity, operation: tool.operation };
     }
     if (kind !== 'text_script') throw new Error('Unknown package tool kind.');
-    requireKeys(tool, [...base, 'entry', 'useSettings'], 'script tool');
+    requireKeys(tool, [...base, 'entry', 'useSettings', 'useState'], 'script tool');
     if (tool.useSettings !== undefined && tool.useSettings !== true) throw new Error('useSettings must be true when present.');
     if (tool.useSettings && !fields?.length) throw new Error('A configured script requires settings fields.');
-    const bridge = tool.useSettings
-      ? 'return (input) => { const { text, settings } = JSON.parse(input); return exports.default(text, Object.freeze(settings)); };'
-      : 'return exports.default;';
-    return { ...identity, source: compileEntry(root, tool.entry, bridge), useSettings: tool.useSettings };
+    if (tool.useState !== undefined && tool.useState !== true) throw new Error('useState must be true when present.');
+    if (tool.useState && tool.useSettings) throw new Error('A stateful tool cannot also request settings.');
+    let bridge = 'return exports.default;';
+    if (tool.useSettings) {
+      bridge = 'return (input) => { const { text, settings } = JSON.parse(input); return exports.default(text, Object.freeze(settings)); };';
+    }
+    if (tool.useState) {
+      bridge = 'return (input) => { const { text, state } = JSON.parse(input); return JSON.stringify(exports.default(text, state)); };';
+    }
+    return { ...identity, source: compileEntry(root, tool.entry, bridge), useSettings: tool.useSettings, useState: tool.useState };
   });
   const capabilities = [];
   const hasScript = compiled.some(tool => tool.kind === 'text_script');
@@ -76,13 +82,30 @@ export function packExtension(manifestPath) {
     validatePanelControls(panelControls, client.sessionActions ?? []);
     capabilities.push('ui.workbench-controls.publish');
   }
+  let components;
   if (client?.components !== undefined) {
     validateComponents(client.components, client.sessionActions ?? []);
+    components = client.components.map(({ entry, ...component }) => entry === undefined ? component : ({
+      ...component,
+      source: compileEntry(root, entry, 'return (input) => JSON.stringify(exports.default(JSON.parse(input)));'),
+    }));
     capabilities.push('ui.components.publish');
+    if (components.some(component => component.source)) capabilities.push('ui.component-script.execute');
   }
   if (client?.conversation !== undefined) {
     validateConversation(client.conversation, names);
     capabilities.push('ui.conversation.publish');
+  }
+  let verificationView;
+  if (client?.verificationView !== undefined) {
+    const { title, entry } = client.verificationView;
+    requireKeys(client.verificationView, ['title', 'entry'], 'verification view');
+    requireText(title, 120, 'verification view title');
+    verificationView = {
+      title,
+      source: compileEntry(root, entry, 'return (input) => JSON.stringify(exports.default(JSON.parse(input)));'),
+    };
+    capabilities.push('ui.verification-view.publish');
   }
   let agentEntries;
   if (agent !== undefined) {
@@ -114,11 +137,11 @@ export function packExtension(manifestPath) {
   if (providerEntries?.search) capabilities.push('provider.search.publish');
   if (providerEntries?.model) capabilities.push('provider.model.publish');
   const output = JSON.stringify({
-    schemaVersion: agentEntries?.presets ? 17 : client?.components?.some(component => ['workspace.sidebar', 'session.inspector'].includes(component.slot)) ? 16 :
+    schemaVersion: components?.some(component => component.source) ? 20 : compiled.some(tool => tool.useState) ? 19 : verificationView ? 18 : agentEntries?.presets ? 17 : client?.components?.some(component => ['workspace.sidebar', 'session.inspector'].includes(component.slot)) ? 16 :
       fields ? 15 : client?.components ? 14 : panelControls ? 13 : agentEntries?.beforeTurn ? 12 : client?.conversation ? 11 : agentEntries?.subagents ? 10 : workflowEntries ? 9 : agentEntries?.beforeTool ? 8 :
       providerEntries?.model ? 7 : providerEntries?.search ? 6 : agentEntries ? 5 : hasScript ? 4 : client?.workbenchPanel ? 3 : client ? 2 : 1,
     id, version, title, description,
-    host: { api: 1, minVersion: '0.1.0' }, capabilities, tools: compiled, commands, client, agent: agentEntries, providers: providerEntries, workflows: workflowEntries,
+    host: { api: 1, minVersion: '0.1.0' }, capabilities, tools: compiled, commands, client: client && { ...client, components, verificationView }, agent: agentEntries, providers: providerEntries, workflows: workflowEntries,
   }, null, 2) + '\n';
   if (Buffer.byteLength(output) > MAX_PACKAGE_BYTES) throw new Error('Extension exceeds the 32 KiB package limit.');
   return output;
@@ -183,7 +206,7 @@ function validateComponents(components, actions) {
   const ids = new Set();
   const slots = new Set();
   for (const component of components) {
-    requireKeys(component, ['id', 'slot', 'label', 'nodes'], 'slot component');
+    requireKeys(component, ['id', 'slot', 'label', 'nodes', 'entry'], 'slot component');
     if (!matches(component.id, SLUG) || ids.has(component.id)) throw new Error('Invalid or duplicate component ID.');
     if (!['session.toolbar', 'composer.accessories', 'workspace.sidebar', 'session.inspector'].includes(component.slot) || slots.has(component.slot)) {
       throw new Error('Unknown or duplicate client component slot.');
@@ -191,6 +214,10 @@ function validateComponents(components, actions) {
     ids.add(component.id);
     slots.add(component.slot);
     requireText(component.label, 120, 'component label');
+    if (component.entry !== undefined) {
+      if (component.nodes !== undefined) throw new Error('Choose declarative nodes or an isolated component script.');
+      continue;
+    }
     let budget = 12;
     function validateNodes(nodes, depth) {
       if (!Array.isArray(nodes) || nodes.length < 1 || depth > 3) throw new Error('Invalid component node list or depth.');

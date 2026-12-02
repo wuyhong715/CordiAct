@@ -9,7 +9,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.RemoteException
 import android.os.SystemClock
-import androidx.annotation.RequiresApi
 import com.cordiact.core.plugin.PACKAGE_SCRIPT_MAX_SOURCE_BYTES
 import com.cordiact.core.plugin.PACKAGE_SCRIPT_MAX_TEXT_BYTES
 import com.cordiact.core.plugin.PackageScriptRuntime
@@ -28,21 +27,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** A named Android worker is leased to a single call and retired at unbind. */
-internal class AndroidPackageScriptRuntime(context: Context) : PackageScriptRuntime {
+/** Isolated Android evaluation with a named worker per modern call and a serialized legacy lease. */
+internal class AndroidPackageScriptRuntime(
+    context: Context,
+    private val allowLegacyProjectWorker: Boolean = false,
+) : PackageScriptRuntime {
     private val app = context.applicationContext
     private val calls = ThreadPoolExecutor(0, 2, 10, TimeUnit.SECONDS, SynchronousQueue()) { work ->
         Thread(work, "cordiact-package-js").apply { isDaemon = true }
     }
 
     override fun open(owner: PluginInstanceId): PackageScriptSession {
-        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "Script tools require Android 10 or later" }
+        val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+        check(!legacy || (allowLegacyProjectWorker && owner.pluginId == com.cordiact.app.file.PROJECT_JAVASCRIPT_PLUGIN_ID)) {
+            "Package script tools require Android 10 or later"
+        }
         require(owner.workspaceId != null && owner.sessionId == null)
-        return Session()
+        return Session(legacy)
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private inner class Session : PackageScriptSession {
+    private inner class Session(private val legacy: Boolean) : PackageScriptSession {
         private val gate = Any()
         private var active: Call? = null
         private var closed = false
@@ -52,7 +56,7 @@ internal class AndroidPackageScriptRuntime(context: Context) : PackageScriptRunt
             require(source.size in 1..PACKAGE_SCRIPT_MAX_SOURCE_BYTES && input.size <= PACKAGE_SCRIPT_MAX_TEXT_BYTES)
             val call = synchronized(gate) {
                 check(!closed && active == null) { "Script package is unavailable or already running a call" }
-                Call(source.copyOf(), input.copyOf()).also { active = it }
+                Call(source.copyOf(), input.copyOf(), legacy).also { active = it }
             }
             try {
                 calls.execute(call.task)
@@ -83,9 +87,8 @@ internal class AndroidPackageScriptRuntime(context: Context) : PackageScriptRunt
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private inner class Call(source: ByteArray, input: ByteArray) : AutoCloseable {
-        private val binding = Binding()
+    private inner class Call(source: ByteArray, input: ByteArray, legacy: Boolean) : AutoCloseable {
+        private val binding = Binding(legacy)
         val task = FutureTask {
             val worker = binding.connect()
             check(worker.workerUid != app.applicationInfo.uid) { "Script worker must have a distinct Android UID" }
@@ -106,20 +109,34 @@ internal class AndroidPackageScriptRuntime(context: Context) : PackageScriptRunt
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private inner class Binding : ServiceConnection, AutoCloseable {
+    private inner class Binding(private val legacy: Boolean) : ServiceConnection, AutoCloseable {
         private val connected = CompletableFuture<IBinder>()
         private val closed = AtomicBoolean()
         private val bound = AtomicBoolean()
+        private val leasedLegacy = AtomicBoolean()
 
         fun connect(): IPackageScriptWorker {
-            check(!closed.get())
-            val name = "js_${UUID.randomUUID().toString().replace("-", "")}"
-            val intent = Intent(app, PackageScriptWorkerService::class.java)
-            val accepted = app.bindIsolatedService(intent, Context.BIND_AUTO_CREATE, name, app.mainExecutor, this)
-            bound.set(true)
-            if (closed.get() || !accepted) unbind()
-            check(accepted) { "Android rejected the isolated script worker" }
+            synchronized(this) {
+                check(!closed.get())
+                if (legacy) {
+                    check(legacyLease.compareAndSet(false, true)) { "The project script worker is busy" }
+                    leasedLegacy.set(true)
+                }
+                try {
+                    val intent = Intent(app, PackageScriptWorkerService::class.java)
+                    val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val name = "js_${UUID.randomUUID().toString().replace("-", "")}"
+                        app.bindIsolatedService(intent, Context.BIND_AUTO_CREATE, name, app.mainExecutor, this)
+                    } else app.bindService(intent, this, Context.BIND_AUTO_CREATE)
+                    bound.set(true)
+                    check(accepted) { "Android rejected the isolated script worker" }
+                } catch (failure: Exception) {
+                    try { unbind() } finally {
+                        if (leasedLegacy.compareAndSet(true, false)) legacyLease.set(false)
+                    }
+                    throw failure
+                }
+            }
             return checkNotNull(IPackageScriptWorker.Stub.asInterface(connected.get(STARTUP_MILLIS, TimeUnit.MILLISECONDS)))
         }
 
@@ -130,10 +147,12 @@ internal class AndroidPackageScriptRuntime(context: Context) : PackageScriptRunt
 
         private fun disconnected() { connected.completeExceptionally(IllegalStateException("Script worker disconnected")) }
 
-        override fun close() {
+        @Synchronized override fun close() {
             closed.set(true)
             connected.cancel(false)
-            unbind()
+            try { unbind() } finally {
+                if (leasedLegacy.compareAndSet(true, false)) legacyLease.set(false)
+            }
         }
 
         private fun unbind() {
@@ -145,6 +164,7 @@ internal class AndroidPackageScriptRuntime(context: Context) : PackageScriptRunt
     }
 
     private companion object {
+        val legacyLease = AtomicBoolean()
         const val STARTUP_MILLIS = 4_000L
         const val HOST_DEADLINE_MILLIS = STARTUP_MILLIS + PackageScriptWorkerService.EXECUTION_MILLIS + 1_000L
 
