@@ -173,8 +173,9 @@ private fun parseRemoteAddress(workspace: String, kind: RemoteBackendKind, value
     val parsed = Uri.parse(normalized)
     require(parsed.isHierarchical && parsed.host != null && parsed.userInfo == null && parsed.fragment == null) { "宿主地址无效" }
     require(parsed.queryParameterNames.all { it == "token" }) { "宿主地址只能包含 token 参数" }
-    require(parsed.getQueryParameters("token").size <= 1) { "宿主地址只能包含一个 token" }
-    val embedded = parsed.queryParameter("token")
+    val tokens = parsed.getQueryParameters("token")
+    require(tokens.size <= 1) { "宿主地址只能包含一个 token" }
+    val embedded = tokens.firstOrNull()
     val clean = parsed.buildUpon().clearQuery().build().toString()
     return RemoteAddress(workspace, kind, clean) to embedded
 }
