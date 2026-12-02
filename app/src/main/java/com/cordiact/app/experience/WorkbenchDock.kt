@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +65,61 @@ internal fun WorkbenchDock(state: ExperienceState, onApprovals: () -> Unit, onTr
                 Text(status)
             }
         }
+    }
+}
+
+@Composable
+internal fun MobileActivityDialog(
+    activity: WorkbenchActivity,
+    onDismiss: () -> Unit,
+    onOpenSession: (String) -> Unit,
+    onCancelJob: (String) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("后台活动") },
+        text = {
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (activity.agents.isEmpty() && activity.jobs.isEmpty()) {
+                    item { Text("当前没有后台活动", style = MaterialTheme.typography.bodySmall) }
+                }
+                if (activity.agents.isNotEmpty()) {
+                    item { Text("子 Agent", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    items(activity.agents, key = { "agent:${it.id}" }) { entry ->
+                        MobileActivityRow(entry, onClick = { onOpenSession(entry.id) })
+                    }
+                }
+                if (activity.jobs.isNotEmpty()) {
+                    item { Text("后台任务", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    items(activity.jobs, key = { "job:${it.id}" }) { entry ->
+                        MobileActivityRow(entry, action = "停止".takeIf { entry.canCancel }, onAction = { onCancelJob(entry.id) })
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+@Composable
+private fun MobileActivityRow(
+    entry: WorkbenchEntry,
+    onClick: (() -> Unit)? = null,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(entry.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(entry.status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (action != null && onAction != null) TextButton(onClick = onAction) { Text(action) }
     }
 }
 
