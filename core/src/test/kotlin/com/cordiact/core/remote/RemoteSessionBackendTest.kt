@@ -84,6 +84,22 @@ class RemoteSessionBackendTest {
     }
 
     @Test
+    fun codexForkUsesTheCurrentThreadAndReturnsTheChildSnapshot() = runBlocking {
+        loopbackServer { server ->
+            val fixture = CodexFixture()
+            server.enqueue(socketResponse(fixture))
+            openRemoteBackend(endpoint(server, RemoteBackendKind.CODEX, "secret")).use { backend ->
+                backend.connect()
+                backend.open("thread-1")
+                val fork = backend.fork("thread-1")
+                assertEquals("thread-2", fork.id)
+                assertEquals("Fork of Fixture", fork.title)
+                assertEquals("thread-1", fixture.forkRequest.receive())
+            }
+        }
+    }
+
+    @Test
     fun harnessUsesAuthenticatedMuxAndNativeRpcEnvelopes() = runBlocking {
         loopbackServer { server ->
             val fixture = DshFixture()
@@ -189,6 +205,7 @@ class RemoteSessionBackendTest {
         val decision = Channel<String>(Channel.UNLIMITED)
         val interrupted = Channel<String>(Channel.UNLIMITED)
         val commands = Channel<Pair<String, JsonObject>>(Channel.UNLIMITED)
+        val forkRequest = Channel<String>(Channel.UNLIMITED)
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             remote = webSocket
@@ -210,6 +227,13 @@ class RemoteSessionBackendTest {
                 "initialized" -> Unit
                 "thread/list" -> respond(id, json("data" to listOf(thread).jsonArray()))
                 "thread/read" -> respond(id, json("thread" to thread))
+                "thread/fork" -> {
+                    forkRequest.trySend(requireNotNull(frame.record("params")).requiredText("threadId"))
+                    respond(id, json("thread" to json(
+                        "id" to "thread-2", "name" to "Fork of Fixture", "cwd" to "/repo",
+                        "turns" to emptyList<JsonObject>().jsonArray(),
+                    )))
+                }
                 "thread/settings/update", "thread/compact/start", "review/start" -> {
                     commands.trySend(frame.requiredText("method") to requireNotNull(frame.record("params")))
                     respond(id, json())

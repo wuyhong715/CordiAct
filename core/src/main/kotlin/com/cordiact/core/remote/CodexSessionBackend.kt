@@ -78,7 +78,13 @@ internal class CodexSessionBackend(
 
     override suspend fun fork(sessionId: String): RemoteSession {
         connect()
-        return requireConnection().session("thread/fork", json("threadId" to sessionId))
+        val active = requireConnection()
+        var child: RemoteSession? = null
+        active.call("thread/fork", json("threadId" to sessionId)) { result ->
+            val thread = result.record("thread") ?: throw RemoteProtocolException("Codex 未返回分支会话")
+            child = decodeCodexThread(thread)
+        }
+        return requireNotNull(child)
     }
 
     override suspend fun open(sessionId: String): RemoteSession {
