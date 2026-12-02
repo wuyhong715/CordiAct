@@ -6,6 +6,7 @@ enum class WorkbenchCommand(val verb: String, val description: String, val usage
     RESUME("resume", "打开已有会话"),
     FORK("fork", "从当前会话创建分支"),
     STATUS("status", "查看会话状态"),
+    TASKS("tasks", "查看后台任务"),
     STOP("stop", "中断当前回合"),
     MODEL("model", "选择模型", "[模型 ID]"),
     PLAN("plan", "切换计划模式", "[on|off]"),

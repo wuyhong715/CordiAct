@@ -427,7 +427,7 @@ private fun ExperienceContent(
     }
     val commandScope = rememberCoroutineScope()
     val localCommands = setOf(WorkbenchCommand.HELP, WorkbenchCommand.NEW, WorkbenchCommand.RESUME,
-        WorkbenchCommand.STATUS, WorkbenchCommand.MODEL, WorkbenchCommand.PLAN, WorkbenchCommand.DIFF) +
+        WorkbenchCommand.STATUS, WorkbenchCommand.TASKS, WorkbenchCommand.MODEL, WorkbenchCommand.PLAN, WorkbenchCommand.DIFF) +
         listOfNotNull(WorkbenchCommand.STOP.takeIf { state.running })
     var localCommandResult by remember(saveableKey) { mutableStateOf<String?>(null) }
     var planning by remember(saveableKey) { mutableStateOf(tabWorkspace != null && tabSession != null &&
@@ -460,6 +460,14 @@ private fun ExperienceContent(
                 composer.modelName, if (state.running) "回合运行中" else "当前无活动回合",
                 if (planning) "只读计划模式" else "开发模式",
             ).filter(String::isNotBlank).joinToString("\n")
+            WorkbenchCommand.TASKS -> {
+                val jobs = settingsApp.conversationCatalog.jobRegistry.list(session)
+                    .sortedByDescending { it.startedAtMillis }
+                localCommandResult = if (jobs.isEmpty()) "当前会话没有后台任务" else jobs.take(24).joinToString("\n") { job ->
+                    val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+                    "${job.state.name.lowercase()} · ${job.label} · ${job.id.take(8)}$progress"
+                }
+            }
             WorkbenchCommand.STOP -> viewModel.stop()
             WorkbenchCommand.MODEL -> viewModel.composerController.popover(com.cordiact.app.experience.composer.ComposerPopover.Model)
             WorkbenchCommand.PLAN -> {
