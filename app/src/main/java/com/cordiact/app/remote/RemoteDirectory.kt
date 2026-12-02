@@ -128,10 +128,13 @@ internal class RemoteDirectory(
                 client.open(row.target.id)
                 client.diff(row.target.id)
             } ?: inspect(row.target).transcript.lastOrNull { it.kind == RemoteItemKind.DIFF }?.text
+            val bounded = diff?.let(::boundRemoteDiff) ?: BoundedDiff(null, false)
             ToolResult(mapOf(
                 "session" to ToolValue.StringValue(row.target.key),
                 "backend" to ToolValue.StringValue(row.target.address.kind.title),
-                "diff" to (diff?.let(ToolValue::StringValue) ?: ToolValue.NullValue),
+                "diff" to (bounded.text?.let(ToolValue::StringValue) ?: ToolValue.NullValue),
+                "diffChars" to ToolValue.NumberValue((diff?.length ?: 0).toDouble()),
+                "truncated" to ToolValue.BooleanValue(bounded.truncated),
                 "untrusted" to ToolValue.BooleanValue(true),
             ))
         }
@@ -160,5 +163,20 @@ internal class RemoteDirectory(
             publish(requireNotNull(context.sessionId), row.target, text, context)
             ToolResult(mapOf("status" to ToolValue.StringValue("AWAITING_USER_CONFIRMATION")))
         }
+    }
+
+    private data class BoundedDiff(val text: String?, val truncated: Boolean)
+
+    private fun boundRemoteDiff(diff: String): BoundedDiff {
+        if (diff.length <= MAX_REMOTE_DIFF_CHARS) return BoundedDiff(diff, false)
+        val head = diff.take(MAX_REMOTE_DIFF_HEAD_CHARS)
+        val tail = diff.takeLast(MAX_REMOTE_DIFF_TAIL_CHARS)
+        return BoundedDiff("$head\n… 远端 diff 已截断，省略 ${diff.length - head.length - tail.length} 个字符 …\n$tail", true)
+    }
+
+    private companion object {
+        const val MAX_REMOTE_DIFF_CHARS = 24_000
+        const val MAX_REMOTE_DIFF_HEAD_CHARS = 16_000
+        const val MAX_REMOTE_DIFF_TAIL_CHARS = 8_000
     }
 }
