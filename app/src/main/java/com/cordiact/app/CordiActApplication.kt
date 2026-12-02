@@ -414,6 +414,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         )
     }
 
+    internal fun closeBackgroundChild(parentSessionId: String, childSessionId: String) =
+        backgroundSubagents.closeFromHost(parentSessionId, childSessionId)
+
     /**
      * A child settled (or spoke). Queue it for the parent and decide whether to wake it.
      *

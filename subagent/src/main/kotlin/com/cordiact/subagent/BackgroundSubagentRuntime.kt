@@ -310,9 +310,25 @@ class BackgroundSubagentRuntime(
 
     override fun close(parent: ToolInvocationContext, childId: String): ChildRun {
         val run = ownedRun(parent, childId)
+        return closeRun(run)
+    }
+
+    /** Host-owned cancellation used by the foreground Cordi task surface. */
+    fun closeFromHost(parentSessionId: String, childId: String): ChildRun {
+        val record = runs.runOf(childId) ?: throw IllegalArgumentException("Unknown child")
+        require(record.parentSessionId == parentSessionId) { "Child belongs to another parent" }
+        val run = live[childId]
+        if (run == null) {
+            runs.updateState(childId, ChildRunState.CLOSED)
+            return ChildRun(childId, parentSessionId, record.label, ChildRunState.CLOSED, startedAtMillis = record.startedAtMillis)
+        }
+        return closeRun(run)
+    }
+
+    private fun closeRun(run: LiveRun): ChildRun {
         return synchronized(run) {
             if (!run.closed) {
-                runs.updateState(childId, ChildRunState.CLOSED)
+                runs.updateState(run.childSessionId, ChildRunState.CLOSED)
                 if (run.state == ChildRunState.RUNNING) run.worker?.interrupt()
                 run.closed = true
                 run.state = ChildRunState.CLOSED

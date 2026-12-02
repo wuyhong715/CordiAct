@@ -476,10 +476,21 @@ private fun ExperienceContent(
                 }
                 val taskArgument = argument.removePrefix("stop ").trim()
                 if (argument.startsWith("stop ")) {
-                    val target = jobs.singleOrNull { it.id == taskArgument || it.id.startsWith(taskArgument) }
-                    localCommandResult = if (target == null) "未找到任务 $taskArgument"
-                    else settingsApp.conversationCatalog.jobRegistry.kill(target.id)?.let { "已请求停止 ${it.label} · ${it.id.take(8)}" }
-                        ?: "任务 ${target.id.take(8)} 已结束或不可停止"
+                    val targetJob = jobs.singleOrNull { it.id == taskArgument || it.id.startsWith(taskArgument) }
+                    val targetChild = children.singleOrNull {
+                        it.substringAfterLast("· ").trim().startsWith(taskArgument)
+                    }
+                    localCommandResult = when {
+                        targetJob != null -> settingsApp.conversationCatalog.jobRegistry.kill(targetJob.id)?.let {
+                            "已请求停止 ${it.label} · ${it.id.take(8)}"
+                        } ?: "任务 ${targetJob.id.take(8)} 已结束或不可停止"
+                        targetChild != null -> runCatching {
+                            val childId = targetChild.substringAfterLast("· ").trim()
+                            settingsApp.closeBackgroundChild(session, childId)
+                            "已请求停止子 Agent $childId"
+                        }.getOrElse { "无法停止子 Agent：${it.message ?: "任务已结束"}" }
+                        else -> "未找到任务 $taskArgument"
+                    }
                 } else if (jobs.isEmpty() && children.isEmpty()) localCommandResult = "当前会话没有后台任务"
                 else localCommandResult = (children + jobs.take(24).map { job ->
                     val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
