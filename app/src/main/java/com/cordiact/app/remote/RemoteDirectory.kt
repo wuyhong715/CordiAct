@@ -122,6 +122,16 @@ internal class RemoteDirectory(
                         "text" to ToolValue.StringValue(it.text.take(if (it.kind == RemoteItemKind.DIFF) 2400 else 1200))))
                 })) + ("untrusted" to ToolValue.BooleanValue(true)))
         }
+        add("cordi_remote_interrupt", "Stop the active turn in a selected Codex, DeepSeek Harness or Claude Code session.", listOf(session)) { context, arguments ->
+            val row = find(context, arguments)
+            check(row.session.active) { "该远端会话当前没有运行中的回合" }
+            use(row.target.address) { client -> client.interrupt(row.target.id) }
+            ToolResult(mapOf(
+                "status" to ToolValue.StringValue("INTERRUPT_REQUESTED"),
+                "session" to ToolValue.StringValue(row.target.key),
+                "backend" to ToolValue.StringValue(row.target.address.kind.title),
+            ) + mapOf("untrusted" to ToolValue.BooleanValue(true)))
+        }
         add("cordi_remote_draft", "Prepare an editable message for a specific remote session. The user sends it from the target session after checking the host and text.", listOf(
             session, ToolParameter("text", ToolValueType.STRING, required = true, maxLength = 32000, sensitive = true),
         )) { context, arguments ->
