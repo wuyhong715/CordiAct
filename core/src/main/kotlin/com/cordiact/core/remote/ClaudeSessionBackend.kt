@@ -120,8 +120,9 @@ internal class ClaudeSessionBackend(
     }
 
     override suspend fun commands(sessionId: String): Set<WorkbenchCommand> {
-        val capabilities = linkedSetOf(WorkbenchCommand.DIFF, WorkbenchCommand.FORK)
+        val capabilities = linkedSetOf(WorkbenchCommand.DIFF)
         if (inspect(sessionId).writable) {
+            capabilities.add(WorkbenchCommand.FORK)
             capabilities.add(WorkbenchCommand.PLAN)
             if (models(sessionId).isNotEmpty()) capabilities.add(WorkbenchCommand.MODEL)
         }
