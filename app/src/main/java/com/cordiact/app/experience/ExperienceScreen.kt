@@ -442,7 +442,12 @@ private fun ExperienceContent(
         val workspace = tabWorkspace ?: return false
         val session = tabSession ?: return false
         if (!sameLoadedOwner() || state.archived) return false
-        if (argument.isNotEmpty() && (command != WorkbenchCommand.PLAN || argument !in setOf("on", "off"))) {
+        val validArgument = when (command) {
+            WorkbenchCommand.PLAN -> argument in setOf("", "on", "off")
+            WorkbenchCommand.TASKS -> argument.isBlank() || argument.startsWith("stop ")
+            else -> argument.isEmpty()
+        }
+        if (!validArgument) {
             viewModel.composerController.banner("参数用法 ${command.invocation} ${command.usage}")
             return false
         }
@@ -463,7 +468,14 @@ private fun ExperienceContent(
             WorkbenchCommand.TASKS -> {
                 val jobs = settingsApp.conversationCatalog.jobRegistry.list(session)
                     .sortedByDescending { it.startedAtMillis }
-                localCommandResult = if (jobs.isEmpty()) "当前会话没有后台任务" else jobs.take(24).joinToString("\n") { job ->
+                val taskArgument = argument.removePrefix("stop ").trim()
+                if (argument.startsWith("stop ")) {
+                    val target = jobs.singleOrNull { it.id == taskArgument || it.id.startsWith(taskArgument) }
+                    localCommandResult = if (target == null) "未找到任务 $taskArgument"
+                    else settingsApp.conversationCatalog.jobRegistry.kill(target.id)?.let { "已请求停止 ${it.label} · ${it.id.take(8)}" }
+                        ?: "任务 ${target.id.take(8)} 已结束或不可停止"
+                } else if (jobs.isEmpty()) localCommandResult = "当前会话没有后台任务"
+                else localCommandResult = jobs.take(24).joinToString("\n") { job ->
                     val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
                     "${job.state.name.lowercase()} · ${job.label} · ${job.id.take(8)}$progress"
                 }

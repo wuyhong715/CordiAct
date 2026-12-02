@@ -8,6 +8,7 @@ class WorkbenchCommandTest {
     @Test
     fun parsesCommandsAndPreservesArguments() {
         assertEquals("tasks" to "", WorkbenchCommand.parse("/tasks"))
+        assertEquals("tasks" to "stop abc123", WorkbenchCommand.parse("/tasks stop abc123"))
         assertEquals("plan" to "on", WorkbenchCommand.parse(" /plan on "))
         assertEquals("model" to "provider/model", WorkbenchCommand.parse("/model provider/model"))
     }
