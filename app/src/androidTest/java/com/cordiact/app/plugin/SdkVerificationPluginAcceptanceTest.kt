@@ -22,6 +22,7 @@ import com.cordiact.core.tool.ToolActivationContext
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolManagerException
+import com.cordiact.core.tool.ToolPluginStateLookup
 import com.cordiact.core.tool.ToolValue
 import java.io.File
 import java.nio.file.Files
@@ -52,9 +53,12 @@ class SdkVerificationPluginAcceptanceTest {
                         { id -> catalog.workspaceManager.findSessionWorkspace(id)?.let { EffectiveSecurityProfile.fullAccess(id) } },
                         runtime = catalog.workspacePackageRuntime(AndroidPackageScriptRuntime(context)),
                     )
-                    val plugins = catalog.create(
-                        stateLookup = { id -> PluginState.ENABLED.takeIf { id in active } },
-                    )
+                    val plugins = catalog.create(stateLookup = object : ToolPluginStateLookup {
+                        override fun state(pluginId: String) = PluginState.ENABLED.takeIf { pluginId in active }
+                        override fun scopedState(pluginId: String, workspaceId: String, sessionId: String?) =
+                            if (pluginId == "pkg.test-report") packageService.scopedOwnerState(pluginId, workspaceId, sessionId)
+                            else state(pluginId)
+                    })
                     plugins.forEach { it.onRegister(); it.onEnable(); active += it.spec.id }
                     val workspace = catalog.workspaceManager.create("SDK package verification")
                     val sessions = plugins.filterIsInstance<SessionManagerService>().single()
