@@ -725,6 +725,10 @@ private fun ExperienceContent(
                 onOverview = { showOverview(true); inspected = null },
                 onNew = ::newConversation,
                 onOpenApproval = { approvalId = it }, ownerLabel = ownerLabel,
+                onOpenSession = ::openSession,
+                onCancelJob = { runId ->
+                    tabWorkspace?.let { workspaceId -> settingsApp.automationTasks.cancel(workspaceId, runId) }
+                },
                 tabs = { modifier ->
                     com.cordiact.app.experience.tabs.TabStrip(state, tabs, displayedTabs, ::openPublication,
                         onClose = { if (!switchPending && !state.loading) tabs.close(it) }, modifier = modifier,
