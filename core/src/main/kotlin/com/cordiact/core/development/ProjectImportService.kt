@@ -83,6 +83,14 @@ class ProjectImportService(
 
     /** Compares the current working copy to the fixed baseline captured at import. */
     fun reviewChanges(project: WorkspaceProjectBinding, maxBytes: Int): CodeReviewInput {
+        val (baseline, diff) = captureChanges(project, maxBytes)
+        return codeReviewImportedChangesInput(project, baseline, diff, maxBytes)
+    }
+
+    fun exportChanges(project: WorkspaceProjectBinding, maxBytes: Int = CodeReviewSource.MAX_PATCH_BYTES): ByteArray =
+        captureChanges(project, maxBytes).second
+
+    private fun captureChanges(project: WorkspaceProjectBinding, maxBytes: Int): Pair<String, ByteArray> {
         require(maxBytes in 1..CodeReviewSource.MAX_PATCH_BYTES)
         require(isVisibleWorkspacePath(project.relativeRoot))
         val root = resolveWorkspaceRoot(project.workspaceId).toPath()
@@ -104,8 +112,7 @@ class ProjectImportService(
             check(size == GIT_COMMIT_LENGTH) { "项目导入基线不可用。" }
             bytes.decodeToString(endIndex = size)
         }
-        val diff = git.diff(directory.toFile(), baseline, maxBytes)
-        return codeReviewImportedChangesInput(project, baseline, diff, maxBytes)
+        return baseline to git.diff(directory.toFile(), baseline, maxBytes)
     }
 
     private fun createDirectory(path: Path): Path {

@@ -23,20 +23,7 @@ internal fun rememberWorkbenchActivity(app: CordiActApplication, workspaceId: St
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 value = withContext(Dispatchers.IO) {
-                    val children = sessionId?.let(app.conversationStore::listChildren).orEmpty()
-                    val runs = sessionId?.let(app.conversationStore::runsOf).orEmpty().associateBy { it.sessionId }
-                    val agents = children.map { child ->
-                        val run = runs[child.id]
-                        val active = run?.state == ChildRunState.RUNNING || child.id in runningSessionIds
-                        val status = if (active) "运行中" else when (run?.state) {
-                            ChildRunState.COMPLETED -> "已完成"
-                            ChildRunState.FAILED -> "失败"
-                            ChildRunState.CLOSED -> "已关闭"
-                            ChildRunState.ABORTED -> "已中断"
-                            else -> "空闲"
-                        }
-                        WorkbenchEntry(child.id, run?.label?.takeIf { it.isNotBlank() } ?: child.title.ifBlank { "子 Agent" }, status, active)
-                    }
+                    val agents = sessionId?.let { sessionAgentActivity(app, it, runningSessionIds) }.orEmpty()
                     val jobs = workspaceId?.let { id ->
                         val service = app.automationTasks.service
                         val names = service.tasks(id).associate { it.id to it.name }
@@ -54,11 +41,29 @@ internal fun rememberWorkbenchActivity(app: CordiActApplication, workspaceId: St
                                 run.state == TaskRunState.QUEUED || run.state == TaskRunState.RUNNING)
                         }.sortedByDescending { it.active }.let { rows -> rows.filter { it.active } + rows.filterNot { it.active }.take(12) }
                     }.orEmpty()
-                    WorkbenchActivity(agents.sortedByDescending { it.active }, jobs)
+                    WorkbenchActivity(agents, jobs)
                 }
                 delay(2_000)
             }
         }
     }
     return snapshot
+}
+
+internal fun sessionAgentActivity(
+    app: CordiActApplication, sessionId: String, runningSessionIds: Set<String> = emptySet(),
+): List<WorkbenchEntry> {
+    val runs = app.conversationStore.runsOf(sessionId).associateBy { it.sessionId }
+    return app.conversationStore.listChildren(sessionId).map { child ->
+        val run = runs[child.id]
+        val active = run?.state == ChildRunState.RUNNING || child.id in runningSessionIds
+        val status = if (active) "运行中" else when (run?.state) {
+            ChildRunState.COMPLETED -> "已完成"
+            ChildRunState.FAILED -> "失败"
+            ChildRunState.CLOSED -> "已关闭"
+            ChildRunState.ABORTED -> "已中断"
+            else -> "空闲"
+        }
+        WorkbenchEntry(child.id, run?.label?.takeIf { it.isNotBlank() } ?: child.title.ifBlank { "子 Agent" }, status, active)
+    }.sortedByDescending { it.active }
 }

@@ -21,6 +21,13 @@ class BuiltinCapabilityInventory(
                 publishedToolIds = tools.sorted(), readOnlyReason = PluginInventoryEntry.ReadOnlyReason.MANAGEMENT_REQUIRED,
                 capabilityId = capability,
             )
+        } + com.cordiact.app.remote.builtinRemoteConnectors.map { connector ->
+            PluginInventoryEntry(
+                spec = PluginSpec("core.${connector.capability}", "0.1.0", PluginTarget.ANDROID_NATIVE),
+                origin = PluginOrigin.BUNDLED_SYSTEM, state = PluginState.ENABLED,
+                publishedToolIds = emptyList(), readOnlyReason = PluginInventoryEntry.ReadOnlyReason.MANAGEMENT_REQUIRED,
+                capabilityId = connector.capability,
+            )
         }
 
     fun project(workspaceId: String, entry: PluginInventoryEntry): PluginInventoryEntry {
@@ -32,7 +39,8 @@ class BuiltinCapabilityInventory(
             capability == "search" -> Readiness("search", "联网搜索", ReadinessState.READY, "模式和服务请到搜索设置配置", "CONFIGURED")
             else -> probe(capability)
         }
-        val titles = mapOf("ssh" to "SSH", "termux" to "Termux", "screen" to "屏幕自动化", "browser" to "离屏浏览器", "privilege" to "特权命令")
+        val titles = mapOf("ssh" to "SSH", "termux" to "Termux", "screen" to "屏幕自动化", "browser" to "离屏浏览器", "privilege" to "特权命令",
+            "project-javascript" to "JavaScript 项目验证")
         return entry.copy(capabilityId = capability, workspaceId = workspaceId,
             workspaceEnabled = enabled(workspaceId, capability),
             readiness = readiness.copy(title = titles[capability] ?: readiness.title))

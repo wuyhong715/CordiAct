@@ -183,6 +183,7 @@ object BundledConversationPluginCatalog {
         extensionPackageSpec(BundledDeclarativePackages.manifest),
         com.cordiact.app.experience.tabs.workbenchTabsSpec(),
         com.cordiact.app.experience.builtinToolResultCardsSpec(),
+        com.cordiact.app.file.projectJavaScriptPluginSpec(),
     )
 
     val verifier = BundledPluginVerifier { candidate -> candidate in trustedSpecs }
@@ -217,6 +218,9 @@ class BundledConversationPlugins private constructor(
     /** Audit trail for attachment import/read/send decisions. */
     private val attachmentAudit: com.cordiact.core.attachment.AttachmentAuditSink =
         com.cordiact.core.attachment.NoopAttachmentAuditSink,
+    private val projectScripts: com.cordiact.core.plugin.PackageScriptRuntime? = null,
+    private val projectChangesDirectory: File? = null,
+    private val appContext: Context? = null,
 ) {
     val workspaceManager: WorkspaceManagerService get() = workspacePlugin
 
@@ -258,6 +262,24 @@ class BundledConversationPlugins private constructor(
     )
     lateinit var skillPlugin: SkillPlugin
         private set
+    private val planSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String>>()
+    private val planningPreferences by lazy {
+        appContext?.getSharedPreferences("cordiact.planning-mode", Context.MODE_PRIVATE)
+    }
+    private fun planningKey(workspace: String, session: String) = "$workspace:$session"
+    internal fun isPlanning(workspace: String, session: String): Boolean {
+        val key = workspace to session
+        if (key in planSessions) return true
+        val persisted = planningPreferences?.getBoolean(planningKey(workspace, session), false) == true
+        if (persisted) planSessions.add(key)
+        return persisted
+    }
+    internal fun setPlanning(workspace: String, session: String, enabled: Boolean) {
+        val key = workspace to session
+        if (enabled) planSessions.add(key) else planSessions.remove(key)
+        planningPreferences?.edit()?.putBoolean(planningKey(workspace, session), enabled)?.commit()
+    }
+
     lateinit var toolManagerPlugin: ToolManagerPlugin
         private set
     val toolManagerService: ToolManagerService get() = toolManagerPlugin
@@ -399,6 +421,8 @@ class BundledConversationPlugins private constructor(
     }
     internal var projectPatches: com.cordiact.core.development.ProjectPatchService? = null
         private set
+    internal var projectChangeSets: com.cordiact.core.development.ProjectChangeSets? = null
+        private set
 
     fun create(
         approvalGateway: com.cordiact.core.action.ApprovalGateway? = null,
@@ -416,18 +440,28 @@ class BundledConversationPlugins private constructor(
         registerJobTools(registry, jobRegistry)
         registerWorkspaceFileTools(registry, fileManager, sessionProjects)
         registerDevelopmentTools(registry, workspaceDevelopment, sessionProjects)
+        fun isUserSession(activation: com.cordiact.core.tool.ToolActivationContext): Boolean {
+            val session = activation.sessionId?.let(conversationStore::get) ?: return false
+            return session.workspaceId == activation.workspaceId && session.kind == com.cordiact.core.conversation.SessionKind.USER &&
+                session.archivedAtMillis == null
+        }
+        val projectVisible: (com.cordiact.core.tool.ToolActivationContext) -> Boolean = { activation ->
+            isUserSession(activation) && activation.sessionId?.let(conversationStore.sessionProjectStore::selection) != null
+        }
         if (approvalGateway != null) {
             val patches = com.cordiact.core.development.ProjectPatchService(fileManager, workspaceProjects,
                 sessionProjects, conversationStore.projectPatchOperationStore, approvalGateway)
             projectPatches = patches
-            fun isUserSession(activation: com.cordiact.core.tool.ToolActivationContext): Boolean {
-                val session = activation.sessionId?.let(conversationStore::get) ?: return false
-                return session.workspaceId == activation.workspaceId && session.kind == com.cordiact.core.conversation.SessionKind.USER &&
-                    session.archivedAtMillis == null
+            projectChangesDirectory?.let { directory ->
+                val changes = com.cordiact.core.development.ProjectChangeSets(
+                    fileManager, workspaceProjects, sessionProjects,
+                    com.cordiact.core.development.ProjectChangeJournal(directory), approvalGateway,
+                )
+                projectChangeSets = changes
+                com.cordiact.app.file.registerProjectChangeSetTools(registry, changes, projectVisible, mayWriteProject)
             }
             com.cordiact.app.file.registerProjectPatchTools(registry, patches,
-                projectVisible = { activation -> isUserSession(activation) &&
-                    activation.sessionId?.let(conversationStore.sessionProjectStore::selection) != null },
+                projectVisible = projectVisible,
                 statusVisible = { activation -> isUserSession(activation) && activation.sessionId?.let { sessionId ->
                     conversationStore.sessionProjectStore.selection(sessionId) != null ||
                         patches.recent(activation.workspaceId, sessionId, limit = 1).isNotEmpty()
@@ -435,8 +469,18 @@ class BundledConversationPlugins private constructor(
                 mayWrite = mayWriteProject,
             )
         }
+        val projectJavaScriptPlugin = projectScripts?.let { scripts ->
+            com.cordiact.app.file.ProjectJavaScriptPlugin(
+                registry,
+                com.cordiact.core.development.ProjectJavaScriptVerification(fileManager, workspaceProjects, sessionProjects),
+                scripts,
+                projectChangeSets,
+                projectVisible,
+            )
+        }
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
         registerSkillTools(registry, skillPlugin)
+        val classifier = com.cordiact.app.security.BuiltInToolEffectClassifier()
         toolManagerPlugin = ToolManagerPlugin(
             registry = registry,
             preferences = conversationStore,
@@ -448,9 +492,12 @@ class BundledConversationPlugins private constructor(
             toolPreflight = packageToolPolicies::preflight,
             catalogPolicy = com.cordiact.core.settings.WorkspaceDefaults(fileManager)::toolCatalogPolicy,
             sessionWorkspace = { id -> conversationStore.get(id)?.takeIf { it.archivedAtMillis == null }?.workspaceId },
-            accessPolicy = com.cordiact.core.security.EnvelopeToolAccessPolicy(
-                com.cordiact.app.security.BuiltInToolEffectClassifier(),
-            ),
+            accessPolicy = com.cordiact.core.security.EnvelopeToolAccessPolicy(classifier),
+            sessionToolAdmission = { workspace, session, definition ->
+                session == null || !isPlanning(workspace, session) ||
+                    classifier.classify(definition.descriptor.id, definition.descriptor.ownerPluginId) ==
+                    com.cordiact.core.security.ToolEffectClass.BOUNDED_WORKSPACE_READ
+            },
         )
 
         val searchPolicies = AndroidSearchPolicyStore(conversationStore, com.cordiact.core.settings.WorkspaceToolPreferences(fileManagerPlugin))
@@ -666,7 +713,7 @@ class BundledConversationPlugins private constructor(
             bundledDeclarativePackage,
             com.cordiact.app.experience.tabs.BuiltinWorkbenchTabs(pluginKernel, workbenchTabs, clientComponentSlots),
             com.cordiact.app.experience.BuiltinToolResultCards(pluginKernel, toolResultCards),
-        ) + extraPlugins
+        ) + listOfNotNull(projectJavaScriptPlugin) + extraPlugins
     }
 
     companion object {
@@ -753,6 +800,9 @@ class BundledConversationPlugins private constructor(
                 attachmentCatalog,
                 attachmentImportService,
                 attachmentAudit,
+                context?.let { com.cordiact.app.sandbox.AndroidPackageScriptRuntime(it, allowLegacyProjectWorker = true) },
+                File(privateRoot, "project-changes"),
+                context,
             )
         }
     }

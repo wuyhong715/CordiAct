@@ -21,8 +21,10 @@ data class WorkbenchProfile(
     val theme: WorkbenchTheme = WorkbenchTheme.LIGHT,
     val accent: WorkbenchAccent = WorkbenchAccent.AMBER,
     val panels: List<WorkbenchPanel> = emptyList(),
+    val verificationView: String? = null,
 ) {
     init {
+        require(verificationView == null || verificationView.matches(verificationViewId)) { "Invalid verification view provider" }
         require(isValidName(name)) { "Invalid workbench profile name" }
         require(panels.size <= MAX_PANELS) { "Too many workbench panels" }
         require(panels.map { it.id }.distinct().size == panels.size) { "Duplicate workbench panel" }
@@ -41,6 +43,9 @@ data class WorkbenchProfile(
     }
 
     companion object {
+        private val verificationViewId = Regex(
+            "pkg\\.[a-z][a-z0-9-]{1,23}@[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}#[a-f0-9]{64}",
+        )
         const val MAX_PANELS = 128
         const val MAX_NAME_LENGTH = 48
 

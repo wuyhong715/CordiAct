@@ -1,5 +1,7 @@
 package com.cordiact.app.experience
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,20 +23,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.cordiact.core.development.DevelopmentException
+import com.cordiact.app.experience.model.RunPhase
+import com.cordiact.core.development.AppliedPatchReviewEvidence
+import com.cordiact.core.development.ChangeSetState
+import com.cordiact.core.development.CodeReviewSnapshot
+import com.cordiact.core.development.ImportedProjectReviewEvidence
+import com.cordiact.core.development.ProjectDevelopmentStatus
 import com.cordiact.core.development.ProjectPatchOperation
+import com.cordiact.core.development.ProjectTaskReceipt
+import com.cordiact.core.development.ProjectTaskState
 import com.cordiact.core.development.ProjectPatchReviewState
 import com.cordiact.core.development.ProjectPatchState
 import com.cordiact.core.development.ProjectInstructionRevision
 import com.cordiact.core.development.RepositoryInstruction
 import com.cordiact.core.development.SessionProjectSelection
 import com.cordiact.core.development.SessionProjectStatus
+import com.cordiact.core.jobs.JobSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,6 +70,11 @@ internal fun SessionProjectDialog(
     onDismiss: () -> Unit,
     readPatchResults: (() -> List<ProjectPatchOperation>)? = null,
     openHostTask: (() -> Unit)? = null,
+    exportPatch: ((SessionProjectSelection) -> ByteArray)? = null,
+    readDevelopment: ((SessionProjectSelection) -> ProjectDevelopmentStatus)? = null,
+    cancelDevelopment: ((SessionProjectSelection, String) -> ProjectDevelopmentStatus)? = null,
+    readDevelopmentActivity: (() -> Pair<List<WorkbenchEntry>, List<JobSnapshot>>)? = null,
+    latestProjectReview: ((SessionProjectStatus) -> Pair<RunPhase, CodeReviewSnapshot>?)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<SessionProjectStatus?>(null) }
@@ -66,6 +84,35 @@ internal fun SessionProjectDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<InstructionPreview?>(null) }
     var patchResults by remember { mutableStateOf<List<ProjectPatchOperation>?>(null) }
+    var exportSelectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var exported by remember { mutableStateOf(false) }
+    var development by remember { mutableStateOf<ProjectDevelopmentStatus?>(null) }
+    var activity by remember { mutableStateOf<Pair<List<WorkbenchEntry>, List<JobSnapshot>>?>(null) }
+    val contentResolver = LocalContext.current.contentResolver
+    val patchDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-diff")) { destination ->
+        val selectionId = exportSelectionId
+        exportSelectionId = null
+        if (destination != null && selectionId != null && exportPatch != null) {
+            busy = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val latest = read()
+                        val selection = checkNotNull(latest.selection?.takeIf { latest.isCurrent && it.selectionId == selectionId })
+                        val patch = exportPatch(selection)
+                        checkNotNull(contentResolver.openOutputStream(destination, "wt")).use { it.write(patch) }
+                    }
+                    exported = true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    error = "无法导出补丁。请确认项目有导入基线，且当前会话仍选中该项目。"
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
 
     suspend fun readStatus() {
         val snapshot = withContext(Dispatchers.IO) { read() }
@@ -117,6 +164,34 @@ internal fun SessionProjectDialog(
         catch (_: Exception) { error = "无法读取会话项目。" }
     }
 
+    development?.let { snapshot ->
+        ProjectDevelopmentDialog(
+            snapshot, busy, error, activity?.first.orEmpty(), activity?.second.orEmpty(),
+            status?.let { latestProjectReview?.invoke(it) },
+            onBack = { development = null; error = null },
+            onCancel = cancelDevelopment?.let { cancel ->
+                { task ->
+                    val selection = status?.selection
+                    if (!busy && selection != null) {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            try {
+                                development = withContext(Dispatchers.IO) { cancel(selection, task.id) }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                error = "无法取消当前任务。请刷新任务状态后重试。"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        return
+    }
     patchResults?.let {
         ProjectPatchResultsDialog(it) { patchResults = null }
         return
@@ -205,6 +280,36 @@ internal fun SessionProjectDialog(
                     if (selection != null) TextButton(
                         enabled = controlsEnabled, onClick = { update { detach(selection) } },
                     ) { Text("解除绑定") }
+                    if (selection != null && current && readDevelopment != null) {
+                        TextButton(enabled = !busy, onClick = {
+                            busy = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    val snapshot = withContext(Dispatchers.IO) {
+                                    readDevelopment(selection) to readDevelopmentActivity?.invoke()
+                                }
+                                activity = snapshot.second
+                                development = snapshot.first
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    error = "无法读取开发任务。请核对当前项目后重试。"
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }) { Text("开发任务") }
+                    }
+                    if (selection != null && current && exportPatch != null) {
+                        TextButton(enabled = controlsEnabled, onClick = {
+                            error = null
+                            exported = false
+                            exportSelectionId = selection.selectionId
+                            patchDestination.launch("cordiact-project.patch")
+                        }) { Text("导出项目补丁") }
+                    }
+                    if (exported) Text("已导出项目补丁。")
                     if (readPatchResults != null) TextButton(enabled = !busy, onClick = {
                         busy = true
                         error = null
@@ -287,4 +392,99 @@ private fun ProjectPatchState.displayName(): String = when (this) {
     ProjectPatchState.CANCELLED -> "已取消"
     ProjectPatchState.FAILED -> "失败"
     ProjectPatchState.UNKNOWN -> "写入结果未确认"
+}
+
+@Composable
+private fun ProjectDevelopmentDialog(
+    snapshot: ProjectDevelopmentStatus,
+    busy: Boolean,
+    error: String?,
+    agents: List<WorkbenchEntry>,
+    jobs: List<JobSnapshot>,
+    review: Pair<RunPhase, CodeReviewSnapshot>?,
+    onBack: () -> Unit,
+    onCancel: ((ProjectTaskReceipt) -> Unit)?,
+) {
+    val task = snapshot.task
+    AlertDialog(
+        onDismissRequest = { if (!busy) onBack() },
+        title = { Text("开发任务") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 410.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (task == null) Text("当前项目没有已授权任务。")
+                if (task != null) {
+                    Text(when (task.state) {
+                        ProjectTaskState.ACTIVE -> "已授权 · 等待或正在执行"
+                        ProjectTaskState.PAUSED -> "已暂停 · 继续前需要重新授权"
+                        ProjectTaskState.BUDGET_EXHAUSTED -> "修改预算已用完"
+                        ProjectTaskState.COMPLETED -> "已完成"
+                        ProjectTaskState.CANCELLED -> "已取消"
+                        ProjectTaskState.EXPIRED -> "授权已过期"
+                    }, style = MaterialTheme.typography.titleSmall)
+                    if (task.plan.isNotBlank()) SelectionContainer { Text(task.plan) }
+                    Text("可修改 ${task.paths.size} 个文件，剩余 ${task.applicationsRemaining} 次应用")
+                    if (task.verificationEntry != null) {
+                        Text("测试入口 ${task.verificationEntry}，剩余 ${(task.verificationBudget - task.verificationsUsed).coerceAtLeast(0)} 次验证")
+                    }
+                    task.latestVerification?.let { result ->
+                        val label = when (result.status) {
+                            "PASSED" -> "通过"
+                            "FAILED" -> "失败"
+                            else -> "执行出错"
+                        }
+                        SelectionContainer { Text("最近一次验证 $label\n快照修订 ${result.revision}") }
+                    }
+                }
+                if (snapshot.changes.isNotEmpty()) Text("最近变更", style = MaterialTheme.typography.titleSmall)
+                for (change in snapshot.changes) {
+                    val label = when (change.state) {
+                        ChangeSetState.PREPARED -> "待应用"
+                        ChangeSetState.APPLYING -> "应用中"
+                        ChangeSetState.APPLIED -> "已应用"
+                        ChangeSetState.UNDOING -> "撤销中"
+                        ChangeSetState.UNDONE -> "已撤销"
+                        ChangeSetState.PARTIAL -> "部分应用 · 可申请撤销"
+                        ChangeSetState.CONFLICT -> "文件冲突 · 请检查变更"
+                    }
+                    SelectionContainer {
+                        Text("$label · ${change.paths.joinToString()}\n${change.id}")
+                    }
+                }
+                review?.let { (phase, evidence) ->
+                    val label = when (phase) {
+                        RunPhase.RUNNING -> "正在审查"
+                        RunPhase.COMPLETE -> "已完成 · 结果见会话"
+                        RunPhase.TRUNCATED, RunPhase.PARTIAL -> "结果不完整"
+                        RunPhase.FAILED -> "失败"
+                        RunPhase.CANCELLED -> "已取消"
+                    }
+                    Text("项目代码审查 · $label · ${evidence.fileCount} 个文件")
+                }
+                if (agents.isNotEmpty()) Text("会话子 Agent", style = MaterialTheme.typography.titleSmall)
+                agents.take(8).forEach { agent -> Text("${agent.title} · ${agent.status}") }
+                if (jobs.isNotEmpty()) Text("会话作业", style = MaterialTheme.typography.titleSmall)
+                jobs.take(8).forEach { job -> Text("${job.label} · ${job.state.name}") }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { TextButton(enabled = !busy, onClick = onBack) { Text("返回") } },
+        dismissButton = {
+            if (onCancel != null && task != null &&
+                task.state in setOf(ProjectTaskState.ACTIVE, ProjectTaskState.PAUSED, ProjectTaskState.BUDGET_EXHAUSTED)) {
+                TextButton(enabled = !busy, onClick = { onCancel(task) }) { Text("取消任务授权") }
+            }
+        },
+    )
+}
+
+internal fun com.cordiact.app.experience.model.TranscriptTurn.belongsToProject(status: SessionProjectStatus): Boolean {
+    val project = status.project?.takeIf { status.isCurrent } ?: return false
+    return when (val evidence = reviewSnapshot) {
+        is ImportedProjectReviewEvidence -> evidence.path == project.relativeRoot
+        is AppliedPatchReviewEvidence -> evidence.projectId == project.id
+        else -> false
+    }
 }

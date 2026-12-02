@@ -1,6 +1,8 @@
 package com.cordiact.app.experience.composer
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,13 +18,14 @@ import androidx.compose.ui.unit.dp
 import com.cordiact.app.CordiActApplication
 import com.cordiact.app.conversation.CODE_REVIEW_COMMAND_ID
 import com.cordiact.interaction.*
+import com.cordiact.core.composer.WorkbenchCommand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, workspaceId: String?, text: String,
     enabled: Boolean, onText: (String) -> Unit, onSubmit: () -> Unit, maxLines: Int = 6, compact: Boolean = false,
-    commandRevision: Any? = null) {
+    commandRevision: Any? = null, workbenchCommands: Set<WorkbenchCommand> = emptySet()) {
     var editor by remember(sessionId, workspaceId) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     var candidates by remember(sessionId, workspaceId, commandRevision) { mutableStateOf(emptyList<InputCompletionCandidate>()) }
     var candidateOwner by remember(sessionId, workspaceId, commandRevision) { mutableStateOf<TextFieldValue?>(null) }
@@ -33,10 +36,14 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
     val target = if (enabled && editor.composition == null && editor.selection.collapsed && workspaceId != null)
         InputSyntax.completionTarget(editor.text, editor.selection.start) else null
     val snapshot = editor
-    LaunchedEffect(snapshot, sessionId, workspaceId, enabled, dismissed, commandRevision) {
+    LaunchedEffect(snapshot, sessionId, workspaceId, enabled, dismissed, commandRevision, workbenchCommands) {
         candidates = emptyList(); candidateOwner = null; selected = 0
-        if (target != null && snapshot != dismissed && workspaceId != null && app != null) {
-            val found = withContext(Dispatchers.IO) {
+        if (target != null && snapshot != dismissed && workspaceId != null) {
+            val builtIn = if (target.kind == '/') workbenchCommands.filter {
+                it.invocation.startsWith(snapshot.text.substring(target.start, target.endExclusive), ignoreCase = true)
+            }.map { InputCompletionCandidate(it.invocation, it.invocation + " ", "${it.description} ${it.usage}".trim()) }
+            else emptyList()
+            val registered = if (app == null) emptyList() else withContext(Dispatchers.IO) {
                 runCatching {
                     val registry = app.conversationCatalog.interactionPlugin.commandRegistry
                     val context = InteractionContext(sessionId, workspaceId)
@@ -57,7 +64,7 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
                         }.take(8).toList()
                 }.getOrDefault(emptyList())
             }
-            if (editor == snapshot) { candidates = found; candidateOwner = snapshot }
+            if (editor == snapshot) { candidates = (builtIn + registered).distinctBy { it.label }.take(12); candidateOwner = snapshot }
         }
     }
     fun apply(candidate: InputCompletionCandidate) {
@@ -69,7 +76,7 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
     }
     Column(Modifier.fillMaxWidth()) {
         if (candidates.isNotEmpty() && candidateOwner == editor) Surface(tonalElevation = 2.dp) {
-            Column(Modifier.fillMaxWidth().padding(4.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 250.dp).verticalScroll(rememberScrollState()).padding(4.dp)) {
                 Row(Modifier.fillMaxWidth()) {
                     Text("补全", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                     TextButton(onClick = { dismissed = editor; candidates = emptyList() }) { Text("收起") }
@@ -106,7 +113,7 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
                 }, minLines = 1, maxLines = maxLines,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), decorationBox = { field ->
-                Box { if (editor.text.isEmpty()) Text(if (compact) "输入指令，支持 / @ #" else "输入消息，可用 / @ #", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1); field() }
+                Box { if (editor.text.isEmpty()) Text(if (app == null) "输入远端消息，或键入 /" else if (compact) "输入指令，支持 / @ #" else "输入消息，可用 / @ #", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1); field() }
             })
 
     }

@@ -74,12 +74,25 @@ export type ClientComponentNode =
   | { action: string }
   | { label: string; children: readonly ClientComponentNode[] };
 
-export interface ClientComponentDeclaration {
+export type ClientComponentDeclaration = {
   id: string;
   slot: 'session.toolbar' | 'composer.accessories' | 'workspace.sidebar' | 'session.inspector';
   label: string;
-  nodes: readonly ClientComponentNode[];
+} & ({ nodes: readonly ClientComponentNode[]; entry?: never } | { entry: string; nodes?: never });
+
+export interface ClientComponentInput {
+  state: string;
+  action: string | null;
+  landscape: boolean;
 }
+
+export interface ClientComponentOutput {
+  state: string;
+  lines: readonly string[];
+  actions?: readonly { id: string; label: string }[];
+}
+
+export type ClientComponent = (input: Readonly<ClientComponentInput>) => ClientComponentOutput;
 
 export interface ModelProviderDeclaration {
   name: string;
@@ -90,6 +103,7 @@ export interface ModelProviderDeclaration {
 }
 
 export type SettingValue = boolean | string;
+export type StatefulTextTool = (text: string, state: string) => { text: string; state: string };
 export type ConfiguredTextTool = (text: string, settings: Readonly<Record<string, SettingValue>>) => string;
 
 export type SettingsField =
@@ -102,12 +116,39 @@ export interface SettingsPage {
   rows?: readonly { label: string; value: string }[];
 }
 
+export interface VerificationCase {
+  name: string;
+  passed: boolean;
+  error?: string;
+}
+
+export interface VerificationReport {
+  status: 'PASSED' | 'FAILED' | 'ERROR';
+  revision: string;
+  entry: string;
+  cases: readonly VerificationCase[];
+  error?: string;
+}
+
+export interface VerificationViewInput {
+  report: VerificationReport;
+  state: string;
+  action: string | null;
+}
+
+export interface VerificationViewOutput extends ClientComponentOutput {
+  openSource?: true;
+}
+
+export type VerificationView = (input: Readonly<VerificationViewInput>) => VerificationViewOutput;
+
 export interface ClientContribution {
   settingsPage?: SettingsPage & { fields?: readonly SettingsField[] };
   workbenchPanel?: SettingsPage & { controls?: readonly WorkbenchControl[] };
   sessionActions?: readonly { id: string; label: string; command: string }[];
   conversation?: ConversationViews;
   components?: readonly ClientComponentDeclaration[];
+  verificationView?: { title: string; entry: string };
 }
 
 interface ToolDeclarationIdentity { name: string; description: string }
@@ -115,7 +156,7 @@ interface ToolDeclarationIdentity { name: string; description: string }
 export type ToolDeclaration = ToolDeclarationIdentity & (
   | { kind: 'static_text'; text: string }
   | { kind: 'text_transform'; operation: 'trim' | 'uppercase' | 'lowercase' }
-  | { kind?: 'text_script'; entry: string; useSettings?: true }
+  | { kind?: 'text_script'; entry: string } & ({ useSettings?: true; useState?: never } | { useState: true; useSettings?: never })
 );
 
 export interface CommandDeclaration {

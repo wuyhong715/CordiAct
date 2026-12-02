@@ -93,6 +93,25 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         private set
     lateinit var conversationCatalog: BundledConversationPlugins
         private set
+    private val workspaceCapabilitySettings by lazy { com.cordiact.app.settings.CapabilitySettingsStore(this) }
+    internal val remoteConnectors by lazy {
+        com.cordiact.app.remote.RemoteConnectorRegistry(workspaceCapabilitySettings::enabled)
+    }
+
+    internal val remoteDirectory by lazy {
+        com.cordiact.app.remote.RemoteDirectory(
+            com.cordiact.app.remote.RemoteConnectionStore(this),
+            remoteConnectors,
+            isForegroundSession = { sessionId ->
+                activeSessionId == sessionId &&
+                    sessions.getSession(sessionId)?.let { session ->
+                        session.kind == com.cordiact.core.conversation.SessionKind.USER &&
+                            session.archivedAtMillis == null &&
+                            workspaceManager.findSessionWorkspace(session.workspaceId) != null
+                    } == true
+            },
+        )
+    }
 
     /**
      * Live user-installed plugins, keyed by plugin id.
@@ -516,7 +535,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
 
     override fun onCreate() {
         super.onCreate()
-        if (Process.isIsolated()) {
+        if (Process.myUid() != applicationInfo.uid) {
             // Android creates the Application class in every process. The sandbox UID must not
             // initialize the host graph, SQLite helpers, providers, credentials, or plugin registry.
             Log.i(TAG, "Isolated service process: skipping host application initialization")
@@ -554,6 +573,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 )
             }
         }
+        remoteDirectory.registerTools(conversationCatalog.toolRegistry)
         automationRuntime = createAutomationRuntime()
         automationRuntime.registerTools(conversationCatalog.toolRegistry, conversationCatalog.jobRegistry)
         val capabilitySettings = com.cordiact.app.settings.CapabilitySettingsStore(this)
@@ -754,7 +774,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                         },
                     )
                 }
-            val prompt = if (envelope.command == null) envelope.submittedText else envelope.commandInput
+            val submitted = if (envelope.command == null) envelope.submittedText else envelope.commandInput
+            val prompt = if (conversationCatalog.isPlanning(envelope.context.workspaceId, envelope.context.sessionId))
+                "Plan mode is active. Inspect the project using read-only tools and propose implementation steps.\n\n$submitted"
+            else submitted
             val authoring = envelope.authoredPluginTurn?.takeIf {
                 envelope.command == null && it.isOpen && it.matches(envelope.context.workspaceId, envelope.context.sessionId)
             }
@@ -1181,6 +1204,9 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
     }
 
     fun hasPluginCapabilityConsent(workspaceId: String, capability: String): Boolean {
+        if (com.cordiact.app.remote.builtinRemoteConnectors.any { it.capability == capability }) {
+            return workspaceCapabilitySettings.enabled(workspaceId, capability)
+        }
         val records = pluginLifecycle.manager.all().filter {
             com.cordiact.core.settings.WorkspaceCapabilityPolicy.capabilityFor(it.spec.id) == capability
         }

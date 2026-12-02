@@ -17,4 +17,9 @@ dependencies {
     testImplementation("com.github.mwiede:jsch:0.2.21")
 }
 
-tasks.test { useJUnitPlatform() }
+tasks.test {
+    useJUnitPlatform()
+    if (providers.environmentVariable("CORDIACT_NATIVE_REMOTE_KIND").isPresent) {
+        testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}

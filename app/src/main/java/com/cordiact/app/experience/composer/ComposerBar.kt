@@ -42,6 +42,8 @@ internal fun ComposerBar(state: ExperienceState, composer: ComposerState, contro
     onSendLocal: ((PreparedInteraction) -> Boolean)? = null,
     prepareLocal: ((String, InteractionContext) -> PreparedInteraction?)? = null,
     commandRevision: Any? = null,
+    workbenchCommands: Set<WorkbenchCommand> = emptySet(),
+    onWorkbenchCommand: (WorkbenchCommand, String) -> Boolean = { _, _ -> false },
     accessories: @Composable () -> Unit = {},
 ) {
     var waiting by remember(state.sessionId) { mutableStateOf(false) }
@@ -94,7 +96,15 @@ internal fun ComposerBar(state: ExperienceState, composer: ComposerState, contro
         }
     }
     val memoryCommand = composer.attachments.isEmpty() && com.cordiact.app.memory.isMemoryCommand(composer.text)
+    val workbench = WorkbenchCommand.parse(composer.text)?.let { (verb, argument) ->
+        WorkbenchCommand.fromVerb(verb)?.takeIf { it in workbenchCommands }?.let { it to argument }
+    }?.takeIf { composer.attachments.isEmpty() }
+
     fun submit() {
+        if (!state.loading && !state.archived && workbench != null && (!state.running || workbench.first == WorkbenchCommand.STOP)) {
+            if (onWorkbenchCommand(workbench.first, workbench.second)) controller.text("")
+            return
+        }
         if (state.loading || state.archived || state.running || state.stopping || checkingLocal ||
             composer.sendAvailability != ComposerRules.SendAvailability.READY) return
         val offer = localOffer
@@ -116,6 +126,7 @@ internal fun ComposerBar(state: ExperienceState, composer: ComposerState, contro
                 sessionId.orEmpty(), workspaceId, composer.text,
                 !state.loading && !waiting, controller::text,
                 maxLines = if (compact) maxEditorLines else 6, compact = compact, commandRevision = commandRevision,
+                workbenchCommands = workbenchCommands,
                 onSubmit = { if (!waiting) submit() })
         }
     }
@@ -166,7 +177,7 @@ internal fun ComposerBar(state: ExperienceState, composer: ComposerState, contro
     }
     val trailing: @Composable () -> Unit = {
         ComposerPermission(state.workspace?.id, composer.model, !state.running && !state.loading && !state.stopping && !waiting)
-        SendAction(state, composer, waiting, localReady = localOffer != null || memoryCommand, checkingLocal = checkingLocal) {
+        SendAction(state, composer, waiting, localReady = localOffer != null || memoryCommand || workbench != null, checkingLocal = checkingLocal) {
             if (state.running) onStop() else if (waiting) waiting = false else if (composer.sendAvailability == ComposerRules.SendAvailability.WAIT_FOR_ATTACHMENTS) waiting = true else submit()
         }
     }

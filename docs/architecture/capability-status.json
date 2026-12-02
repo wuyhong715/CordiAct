@@ -6,19 +6,64 @@
       "id": "mobile-native",
       "status": "implemented",
       "executionTarget": "mobile-native",
-      "evidence": ["Tool Manager policy tests", "Android CI build"]
+      "evidence": [
+        "Tool Manager policy tests",
+        "Android CI build"
+      ]
     },
     {
       "id": "mobile-cordis",
       "status": "poc-only",
       "executionTarget": "mobile-cordis",
-      "evidence": ["QuickJS-NG fixed-script PoC", "isolated-service instrumentation"]
+      "evidence": [
+        "QuickJS-NG fixed-script PoC",
+        "isolated-service instrumentation"
+      ]
     },
     {
       "id": "harness-hosted",
       "status": "contract-only",
       "executionTarget": "harness-hosted",
-      "evidence": ["deepseek-harness contract tests", "Node pipe and loopback TLS tests"]
+      "evidence": [
+        "deepseek-harness contract tests",
+        "Node pipe and loopback TLS tests"
+      ]
+    },
+    {
+      "id": "mobile-project-development",
+      "status": "implemented",
+      "executionTarget": "mobile-native",
+      "evidence": [
+        "ProjectChangeSetsTest",
+        "OnDeviceProjectDevelopmentTest"
+      ]
+    },
+    {
+      "id": "codex-remote-conversation",
+      "status": "implemented",
+      "executionTarget": "codex-hosted",
+      "evidence": [
+        "RemoteSessionBackendTest",
+        "Native remote interoperability / codex"
+      ]
+    },
+    {
+      "id": "harness-remote-conversation",
+      "status": "implemented",
+      "executionTarget": "harness-hosted",
+      "evidence": [
+        "RemoteSessionBackendTest",
+        "Native remote interoperability / harness"
+      ]
+    },
+    {
+      "id": "claude-remote-conversation",
+      "status": "implemented",
+      "executionTarget": "claude-hosted",
+      "evidence": [
+        "Claude host TLS and session lifecycle tests",
+        "Android remote workbench compilation"
+      ]
     }
   ]
 }

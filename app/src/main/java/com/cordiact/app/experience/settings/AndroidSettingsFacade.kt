@@ -70,11 +70,15 @@ class AndroidSettingsFacade(private val app: CordiActApplication) : SettingsFaca
         audited("capability:$workspaceId:$capability", { capabilitySettings.revision(workspaceId) }) {
             // Close visibility first; any partial persistence failure leaves the workspace closed.
             capabilitySettings.set(workspaceId, capability, false, com.cordiact.core.settings.SettingsWriter(audit = {}))
+            app.remoteConnectors.capabilityChanged(workspaceId, capability)
             app.tools.list(workspaceId).filter {
                 com.cordiact.core.settings.WorkspaceCapabilityPolicy.capabilityFor(it.descriptor.ownerPluginId) == capability
             }.forEach { app.tools.setEnabled(workspaceId, it.descriptor.id, enabled) }
             app.setPluginCapabilityConsent(workspaceId, capability, enabled)
-            if (enabled) capabilitySettings.set(workspaceId, capability, true, com.cordiact.core.settings.SettingsWriter(audit = {}))
+            if (enabled) {
+                capabilitySettings.set(workspaceId, capability, true, com.cordiact.core.settings.SettingsWriter(audit = {}))
+                app.remoteConnectors.capabilityChanged(workspaceId, capability)
+            }
         }
         Unit
     }

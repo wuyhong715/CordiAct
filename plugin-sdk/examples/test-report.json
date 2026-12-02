@@ -1,0 +1,24 @@
+{
+  "id": "test-report",
+  "version": "1.0.0",
+  "title": "Test report",
+  "description": "A programmable verification view with a session tool for recording review notes.",
+  "tools": [
+    {
+      "name": "record-note",
+      "description": "Count the review notes recorded this session and echo the latest one.",
+      "kind": "text_script",
+      "entry": "test-report-note.ts",
+      "useState": true
+    }
+  ],
+  "client": {
+    "components": [
+      { "id": "test-help", "slot": "composer.accessories", "label": "Test review help", "entry": "test-report-slot.ts" }
+    ],
+    "verificationView": {
+      "title": "Failing tests",
+      "entry": "test-report-view.ts"
+    }
+  }
+}
