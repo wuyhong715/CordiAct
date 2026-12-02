@@ -125,7 +125,13 @@ internal class RemoteDirectory(
         add("cordi_remote_interrupt", "Stop the active turn in a selected Codex, DeepSeek Harness or Claude Code session.", listOf(session)) { context, arguments ->
             val row = find(context, arguments)
             check(row.session.active) { "该远端会话当前没有运行中的回合" }
-            use(row.target.address) { client -> client.interrupt(row.target.id) }
+            use(row.target.address) { client ->
+                // Every backend scopes interrupt to an opened transport generation. The
+                // directory lookup used a separate short-lived client, so select the exact
+                // session again before issuing the control request.
+                client.open(row.target.id)
+                client.interrupt(row.target.id)
+            }
             ToolResult(mapOf(
                 "status" to ToolValue.StringValue("INTERRUPT_REQUESTED"),
                 "session" to ToolValue.StringValue(row.target.key),
