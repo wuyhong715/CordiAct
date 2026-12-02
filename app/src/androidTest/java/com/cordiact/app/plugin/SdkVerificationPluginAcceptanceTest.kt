@@ -10,6 +10,7 @@ import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.development.ProjectDirectoryEntry
 import com.cordiact.core.development.ProjectDirectorySource
 import com.cordiact.core.plugin.ExtensionPackageChange
+import com.cordiact.core.plugin.ExtensionPackageInstaller
 import com.cordiact.core.plugin.PluginState
 import com.cordiact.core.plugin.VerificationViewReport
 import com.cordiact.core.plugin.WorkspaceExtensionPackages
@@ -89,7 +90,7 @@ class SdkVerificationPluginAcceptanceTest {
                         assertEquals("Note 1: first", call("first").value)
                         assertEquals("Note 2: second", call("second").value)
 
-                        val view = catalog.workspaceClientContributions.verificationViews(workspace.id)
+                        val view = catalog.workspaceClientContributions.snapshot.value.verificationViews(workspace.id)
                             .single { it.ownerPluginId == "pkg.test-report" }
                         val report = VerificationViewReport(
                             "FAILED", "fixture-revision", "test.js",
@@ -103,13 +104,16 @@ class SdkVerificationPluginAcceptanceTest {
                         val expanded = view.render(report, initial.state, "toggle-cases")
                         assertEquals(listOf("Pass · first", "Fail · second"), expanded.lines)
                         assertTrue(view.render(report, expanded.state, "view-source").openSource)
-                        val sourceLines = catalog.workspaceDevelopment.readLines(workspace.id, "test.js", 1, 20, null, selection)
+                        val sourceLines = catalog.sessionProjects.withCurrentScope(workspace.id, session.id) { current ->
+                            requireNotNull(current) { "project selection disappeared" }
+                            catalog.workspaceDevelopment.readLines(workspace.id, "test.js", 1, 20, null, current)
+                        }
                         assertTrue(sourceLines.lines.first().contains("const { total }"))
 
                         val disabled = (page.approveEnable(enabled, false).commit() as ExtensionPackageChange.Applied).record
                         assertFalse(view.isCurrent())
                         assertEquals(WorkspacePackageRuntime.Status.INACTIVE, page.status(disabled))
-                        assertTrue(catalog.workspaceClientContributions.verificationViews(workspace.id).isEmpty())
+                        assertTrue(catalog.workspaceClientContributions.snapshot.value.verificationViews(workspace.id).isEmpty())
                         assertThrowsAfterDisable(catalog, invocation, toolId)
                     } finally {
                         packageService.pause(foreground)
