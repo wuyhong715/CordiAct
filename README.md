@@ -27,6 +27,8 @@ python3 tools/check-architecture-governance.py
 
 客户端 DIY 扩展目前覆盖工作区布局、插件设置、声明式工具与命令、隔离文本脚本、技能与上下文、搜索和模型 Provider、回合与工具策略、前台会话及子 Agent 预设、文本工作流、会话视图及组件和签名插件目录。插件 SDK 与签发工具位于 [`plugin-sdk`](plugin-sdk/README.md)。内置开发 Agent Cordi 支持手机工作区开发。统一会话入口可打开 Cordi、Codex CLI、DeepSeek Harness 或 Claude Code 会话。Cordi 可查阅远端进展和起草消息，用户核对目标与正文后发送。远端审批与执行状态以宿主为准。Claude Code 宿主的安装与会话交接见[配置说明](host-claude/README.md)。
 
+Cordi 的高频工作台指令包括 `/plan`、`/status`、`/tasks`、`/tasks stop <任务 ID>`、`/diff` 和 `/fork`。远端会话按后端能力显示 `/model`、`/compact`、`/review` 和 `/fork`，不支持的指令不会发送给宿主。
+
 ## Agent 编写插件
 
 普通前台会话的 Agent 可以写工作区插件源码、检查版本并申请用户批准；用户也能在会话插件面板直接预览、确认启用和撤回。会话试用提供固定文本和有界文本变换，不执行第三方脚本，也不在进程重启后自动启用。可信宿主插件可按全局、工作区或会话发布工具、斜杠命令与别名。声明式扩展包把工具和命令放进同一个带版本、宿主兼容与能力声明的清单，支持安装、升级、回滚和旧插件迁移；格式与边界见[声明式扩展包](docs/architecture/extension-packages.md)。插件架构与创作流程见[插件架构](docs/architecture/plugin-extension.md)与[示例与验收](docs/testing/authored-plugins.md)。
