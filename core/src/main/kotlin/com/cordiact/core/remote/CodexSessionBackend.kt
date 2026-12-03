@@ -155,15 +155,17 @@ internal class CodexSessionBackend(
         require(text.isNotBlank()) { "Remote message is empty" }
         val active = requireConnection()
         active.requireThread(sessionId)
-        active.call("turn/start", json(
+        val result = active.call("turn/start", json(
             "threadId" to sessionId,
             "input" to listOf(json("type" to "text", "text" to text)).jsonArray(),
         ))
+        result.record("turn")?.text("id")?.let { active.turns[sessionId] = it }
     }
 
     override suspend fun interrupt(sessionId: String) {
         val active = requireConnection()
-        val turn = active.turns[sessionId] ?: throw RemoteProtocolException("No active turn is known")
+        val turn = active.turns[sessionId] ?: active.readActiveTurn(sessionId)
+            ?: throw RemoteProtocolException("No active turn is known")
         active.call("turn/interrupt", json("threadId" to sessionId, "turnId" to turn))
     }
 
@@ -213,6 +215,17 @@ internal class CodexSessionBackend(
 
         fun requireThread(sessionId: String) {
             require(sessionId in opened) { "Open the remote session first" }
+        }
+
+        suspend fun readActiveTurn(sessionId: String): String? {
+            requireThread(sessionId)
+            val thread = call("thread/read", json("threadId" to sessionId, "includeTurns" to true))
+                .record("thread") ?: return null
+            val turn = thread.items("turns").mapNotNull { it.obj() }
+                .lastOrNull { it.text("status") == "inProgress" }
+                ?.text("id")
+            if (turn != null) turns[sessionId] = turn
+            return turn
         }
 
         suspend fun session(method: String, params: JsonObject): RemoteSession {
