@@ -102,11 +102,24 @@ class InteractionParserTest {
     }
 
     @Test
+    fun expandsBothSavedSnippetSpellingsAndKeepsEmphasisAsOrdinaryText() {
+        fills.set("VERIFY", "运行项目测试\n报告退出码")
+        val result = parser.parse("重点: #VERIFY\n#{VERIFY}\n#unknown", context)
+
+        assertTrue(result.valid, result.diagnostics.toString())
+        assertEquals("重点: 运行项目测试\n报告退出码\n运行项目测试\n报告退出码\n#unknown", result.envelope?.submittedText)
+        assertEquals(listOf(InteractionTokenKind.FILL, InteractionTokenKind.FILL), result.tokens.map { it.kind })
+        assertNull(result.envelope?.command)
+        assertTrue(result.envelope?.requiredCapabilities.orEmpty().isEmpty())
+    }
+
+    @Test
     fun undefinedExplicitFillBlocksSubmission() {
         val result = parser.parse("/目标 使用#{missing}", context)
 
         assertFalse(result.valid)
         assertEquals("fill_undefined", result.diagnostics.single().code)
+        assertEquals("找不到提示词片段 #missing", result.diagnostics.single().message)
     }
 
     @Test

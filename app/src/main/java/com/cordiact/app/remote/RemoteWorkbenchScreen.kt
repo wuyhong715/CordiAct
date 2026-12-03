@@ -33,7 +33,8 @@ internal fun RemoteWorkbenchScreen(
     val context = LocalContext.current.applicationContext
     val store = remember(context) { RemoteConnectionStore(context) }
     val scope = rememberCoroutineScope()
-    val connectors = (context as com.cordiact.app.CordiActApplication).remoteConnectors
+    val app = context as com.cordiact.app.CordiActApplication
+    val connectors = app.remoteConnectors
     val connectorRevision by connectors.revision.collectAsStateWithLifecycle()
     val available = remember(workspace, connectorRevision) { connectors.available(workspace) }
     val model = remember(workspace, store, connectors) {
@@ -84,7 +85,17 @@ internal fun RemoteWorkbenchScreen(
             confirmButton = {
                 TextButton(enabled = !state.busy && !state.uncertain && session?.writable == true &&
                     state.draft.isBlank() && proposedText.isNotBlank() && WorkbenchCommand.parse(proposedText) == null,
-                    onClick = { model.sendConfirmed(draft.target, proposedText) { confirmation = false; onConsumed(draft) } }) {
+                    onClick = {
+                        model.sendConfirmed(draft.target, proposedText, settled = {
+                            draft.goalTurn?.let { goal ->
+                                val target = draft.target
+                                runCatching {
+                                    app.goalStore.recordActivity(goal, target.key,
+                                        "已确认发送 · ${target.address.kind.title} · ${target.key.takeLast(8)}")
+                                }.onFailure { android.util.Log.e("CordiGoal", "Could not record remote send", it) }
+                            }
+                        }) { confirmation = false; onConsumed(draft) }
+                    }) {
                     Text("确认发送")
                 }
             },

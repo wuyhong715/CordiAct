@@ -32,28 +32,33 @@ class HttpsCredentialExecutor(
         connection.readTimeout = readTimeoutMillis
         connection.setRequestProperty("Accept", "application/json, text/plain;q=0.9, */*;q=0.8")
 
-        val secretForRedaction = applyAuth(connection, payload, request)
-        val requestBody = request.body
-        if (requestBody != null) {
-            val body = requestBody.toByteArray(Charsets.UTF_8)
-            require(body.size <= maxResponseBytes) { "request body too large" }
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.outputStream.use { it.write(body) }
-        }
+        try {
+            if (!request.includeResponseBody) connection.useCaches = false
+            val secretForRedaction = applyAuth(connection, payload, request)
+            val requestBody = request.body
+            if (requestBody != null) {
+                val body = requestBody.toByteArray(Charsets.UTF_8)
+                require(body.size <= maxResponseBytes) { "request body too large" }
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.outputStream.use { it.write(body) }
+            }
+            val status = connection.responseCode
+            if (!request.includeResponseBody) return CredentialUseResult(status, "HTTP $status")
 
-        val status = connection.responseCode
-        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-        val bytes = stream?.let(::readLimited) ?: ByteArray(0)
-        val redacted = redact(bytes, secretForRedaction)
-        val summary = buildString {
-            append("HTTP ").append(status)
-            connection.contentType?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
-            append(" · ").append(redacted.size).append(" bytes")
-            if (status in 300..399) append(" · redirect not followed")
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val bytes = stream?.use(::readLimited) ?: ByteArray(0)
+            val redacted = redact(bytes, secretForRedaction)
+            val summary = buildString {
+                append("HTTP ").append(status)
+                connection.contentType?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
+                append(" · ").append(redacted.size).append(" bytes")
+                if (status in 300..399) append(" · redirect not followed")
+            }
+            return CredentialUseResult(status, summary, redacted)
+        } finally {
+            connection.disconnect()
         }
-        connection.disconnect()
-        return CredentialUseResult(status, summary, redacted)
     }
 
     private fun buildUrl(request: CredentialUseRequest): String = buildString {

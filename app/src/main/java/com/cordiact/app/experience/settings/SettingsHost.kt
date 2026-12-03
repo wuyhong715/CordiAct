@@ -315,6 +315,7 @@ fun SettingsHost(vm: SettingsViewModel, initialLink: String? = null, onBack: () 
                         SettingsGroup {
                             SettingsRow("工作区记忆", "回忆、来源和技能建议", GlyphName.File) { navigate(SettingsRoute.MEMORY) }
                             SettingsRow("项目指令", "AGENTS.md · 不授予权限", GlyphName.File) { navigate(SettingsRoute.PROJECT_INSTRUCTIONS) }
+                            SettingsRow("环境变量", "管理 Cordi 可按需读取的值和凭据别名", GlyphName.Code) { navigate(SettingsRoute.WORKSPACE_ENVIRONMENT) }
                             SettingsRow("Agent 预设库", "此客户端 · 系统提示词与默认模型", GlyphName.AgentPreset) { navigate(SettingsRoute.AGENT_PRESETS) }
                         }
                     }
@@ -346,6 +347,16 @@ fun SettingsHost(vm: SettingsViewModel, initialLink: String? = null, onBack: () 
                         onState = { changed, working -> dirty = changed; securityBusy = working },
                         onBack = { back() })
                     SettingsRoute.INPUT_VARIABLES -> InputVariablesPage()
+                    SettingsRoute.WORKSPACE_ENVIRONMENT -> if (packageApp != null && workspace != null) {
+                        if (!wide) WorkspaceScopePicker(state, scopePickerDisabled, ::selectScope)
+                        key(workspace.id) {
+                            WorkspaceEnvironmentPage(packageApp, workspace.id, workspace.name,
+                                isCurrentWorkspace = { vm.snapshot.value.capabilityWorkspaceId == workspace.id }) { changed, working ->
+                                dirty = changed
+                                securityBusy = working
+                            }
+                        }
+                    } else Text("未选择工作区")
                     SettingsRoute.ABOUT -> AboutSettingsPage(onOpenProviders = { navigate(SettingsRoute.PROVIDERS) })
                     SettingsRoute.ROLES -> ModelRoles(state, vm, busy)
                     SettingsRoute.CREDENTIALS -> CredentialSettingsPage(vm) { securityBusy = it }

@@ -98,7 +98,9 @@ internal fun ComposerBar(state: ExperienceState, composer: ComposerState, contro
     val memoryCommand = composer.attachments.isEmpty() && com.cordiact.app.memory.isMemoryCommand(composer.text)
     val workbench = WorkbenchCommand.parse(composer.text)?.let { (verb, argument) ->
         WorkbenchCommand.fromVerb(verb)?.takeIf { it in workbenchCommands }?.let { it to argument }
-    }?.takeIf { composer.attachments.isEmpty() }
+    }?.takeIf { (command, _) ->
+        composer.attachments.isEmpty() || command == WorkbenchCommand.GOAL || command == WorkbenchCommand.GOAL_VIEW
+    }
 
     fun submit() {
         if (!state.loading && !state.archived && workbench != null && (!state.running || workbench.first == WorkbenchCommand.STOP)) {

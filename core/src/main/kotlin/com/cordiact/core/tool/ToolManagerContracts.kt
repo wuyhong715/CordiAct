@@ -269,6 +269,8 @@ data class ToolInvocationContext(
     /** Exact patch evidence stays in the foreground turn until its reply settles. */
     @Transient val appliedPatchReviewInput: ((com.cordiact.core.development.CodeReviewInput) -> Unit)? = null,
     @Transient val appliedPatchReviewMaxBytes: Int = com.cordiact.core.development.CodeReviewSource.DEFAULT_PATCH_BYTES,
+    /** Associates verified foreground activity with the exact goal used in this turn. */
+    @Transient val goalTurn: com.cordiact.core.goal.GoalTurnReference? = null,
 ) {
     /** The grant covering [targetWorkspaceId], or null when it is not readable this turn. */
     fun scopeFor(targetWorkspaceId: String): GrantedScope? =

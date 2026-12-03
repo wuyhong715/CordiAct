@@ -51,6 +51,8 @@ import com.cordiact.app.experience.tabs.matchesWorkbenchPreview
 import com.cordiact.core.remote.RemoteBackendKind
 import com.cordiact.app.remote.*
 import com.cordiact.core.composer.WorkbenchCommand
+import com.cordiact.core.goal.GoalState
+import com.cordiact.core.goal.WorkspaceGoal
 import com.cordiact.core.workbench.PanelPlacement
 import com.cordiact.core.workbench.WorkbenchTheme
 import com.cordiact.interaction.InteractionContext
@@ -428,9 +430,90 @@ private fun ExperienceContent(
     }
     val commandScope = rememberCoroutineScope()
     val localCommands = setOf(WorkbenchCommand.HELP, WorkbenchCommand.NEW, WorkbenchCommand.RESUME,
-        WorkbenchCommand.FORK, WorkbenchCommand.STATUS, WorkbenchCommand.TASKS, WorkbenchCommand.MODEL, WorkbenchCommand.PLAN, WorkbenchCommand.DIFF) +
+        WorkbenchCommand.FORK, WorkbenchCommand.STATUS, WorkbenchCommand.TASKS, WorkbenchCommand.GOAL,
+        WorkbenchCommand.GOAL_VIEW, WorkbenchCommand.MODEL, WorkbenchCommand.PLAN, WorkbenchCommand.DIFF) +
         listOfNotNull(WorkbenchCommand.STOP.takeIf { state.running })
     var localCommandResult by remember(saveableKey) { mutableStateOf<String?>(null) }
+    var showGoal by remember(saveableKey) { mutableStateOf(false) }
+    var goalBusy by remember(saveableKey) { mutableStateOf(false) }
+    var goalError by remember(saveableKey) { mutableStateOf<String?>(null) }
+    var currentGoal by remember(saveableKey) { mutableStateOf<WorkspaceGoal?>(null) }
+    var goalEvidence by remember(saveableKey) { mutableStateOf(emptyList<String>()) }
+    var legacyGoalDraft by remember(saveableKey) { mutableStateOf<Pair<String, String>?>(null) }
+    legacyGoalDraft?.let { (original, body) ->
+        fun rewrite(text: String) {
+            if (sameLoadedOwner() && viewModel.composer.value.text == original) viewModel.composerController.text(text)
+            legacyGoalDraft = null
+        }
+        AlertDialog(
+            onDismissRequest = { legacyGoalDraft = null },
+            title = { Text("/目标 已改为查看工作区目标") },
+            text = { Text("把正文留在普通对话里，或改用 /goal 保存持久目标。") },
+            confirmButton = { TextButton(onClick = { rewrite(body) }) { Text("改为普通消息") } },
+            dismissButton = {
+                if (body in setOf("pause", "resume", "done")) {
+                    TextButton(onClick = { legacyGoalDraft = null }) { Text("保留草稿") }
+                } else TextButton(onClick = { rewrite("/goal $body") }) { Text("改用 /goal") }
+            },
+        )
+    }
+    fun updateGoal(draft: String? = null, operation: () -> Unit = {}) {
+        val workspace = tabWorkspace ?: return
+        val session = tabSession ?: return
+        if (!sameLoadedOwner() || state.archived || goalBusy) return
+        showGoal = true
+        goalBusy = true
+        goalError = null
+        commandScope.launch {
+            try {
+                val (goal, evidence, operationError) = withContext(Dispatchers.IO) {
+                    val operationError = try {
+                        operation()
+                        null
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        failure.message ?: "无法更新工作区目标"
+                    }
+                    val goal = settingsApp.workspaceGoals.current(workspace, session)
+                    val evidence = goal?.let {
+                        runCatching { workspaceGoalEvidence(settingsApp, it) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    Triple(goal, evidence, operationError)
+                }
+                if (sameLoadedOwner()) {
+                    currentGoal = goal
+                    goalEvidence = evidence
+                    goalError = operationError
+                    if (draft != null && operationError == null) viewModel.composerController.clearSubmittedText(session, draft)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (sameLoadedOwner()) goalError = failure.message ?: "无法读取工作区目标"
+            } finally {
+                goalBusy = false
+            }
+        }
+    }
+    if (showGoal && !ownerPending && !state.archived && tabWorkspace != null && tabSession != null) {
+        WorkspaceGoalDialog(currentGoal, tabSession, goalEvidence, goalBusy, goalError,
+            onDismiss = { showGoal = false },
+            onSave = { text ->
+                val shown = currentGoal
+                updateGoal {
+                    if (shown == null) settingsApp.workspaceGoals.create(tabWorkspace, tabSession, text)
+                    else settingsApp.workspaceGoals.edit(shown, tabSession, text)
+                }
+            },
+            onTransition = { next ->
+                currentGoal?.let { shown -> updateGoal { settingsApp.workspaceGoals.transition(shown, tabSession, next) } }
+            },
+            onLink = {
+                currentGoal?.let { shown -> updateGoal { settingsApp.workspaceGoals.link(shown, tabSession) } }
+            },
+        )
+    }
     var planning by remember(saveableKey) { mutableStateOf(tabWorkspace != null && tabSession != null &&
         settingsApp.conversationCatalog.isPlanning(tabWorkspace, tabSession)) }
     localCommandResult?.let { result ->
@@ -446,6 +529,7 @@ private fun ExperienceContent(
         val validArgument = when (command) {
             WorkbenchCommand.PLAN -> argument in setOf("", "on", "off")
             WorkbenchCommand.TASKS -> argument.isBlank() || argument.startsWith("stop ")
+            WorkbenchCommand.GOAL, WorkbenchCommand.GOAL_VIEW -> true
             else -> argument.isEmpty()
         }
         if (!validArgument) {
@@ -467,6 +551,31 @@ private fun ExperienceContent(
                 composer.modelName, if (state.running) "回合运行中" else "当前无活动回合",
                 if (planning) "只读计划模式" else "开发模式",
             ).filter(String::isNotBlank).joinToString("\n")
+            WorkbenchCommand.GOAL, WorkbenchCommand.GOAL_VIEW -> {
+                if (command == WorkbenchCommand.GOAL_VIEW && argument.isNotBlank()) {
+                    legacyGoalDraft = composer.text to argument
+                    return false
+                }
+                if (composer.attachments.isNotEmpty()) {
+                    viewModel.composerController.banner("请移除附件后管理工作区目标")
+                    return false
+                }
+                val next = when (argument) {
+                    "pause" -> GoalState.PAUSED
+                    "resume" -> GoalState.ACTIVE
+                    "done" -> GoalState.COMPLETED
+                    else -> null
+                }
+                updateGoal(composer.text) {
+                    if (next != null) {
+                        val goal = checkNotNull(settingsApp.workspaceGoals.current(workspace, session)) { "当前没有工作区目标" }
+                        settingsApp.workspaceGoals.transition(goal, session, next)
+                    } else if (argument.isNotBlank()) {
+                        settingsApp.workspaceGoals.create(workspace, session, argument)
+                    }
+                }
+                return false // Clear only the submitted draft, after the operation succeeds.
+            }
             WorkbenchCommand.TASKS -> {
                 val jobs = settingsApp.conversationCatalog.jobRegistry.list(session)
                     .sortedByDescending { it.startedAtMillis }
@@ -505,11 +614,20 @@ private fun ExperienceContent(
                         }.getOrElse { "无法停止子 Agent：${it.message ?: "任务已结束"}" }
                         else -> "未找到任务 $taskArgument"
                     }
-                } else if (jobs.isEmpty() && children.isEmpty() && projectTask == null) localCommandResult = "当前会话没有后台任务"
-                else localCommandResult = (listOfNotNull(projectTask) + children + jobs.take(24).map { job ->
-                    val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
-                    "${job.state.name.lowercase()} · ${job.label} · ${job.id.take(8)}$progress"
-                }).take(24).joinToString("\n")
+                } else {
+                    val rows = listOfNotNull(projectTask) + children + jobs.take(24).map { job ->
+                        val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+                        "${job.state.name.lowercase()} · ${job.label} · ${job.id.take(8)}$progress"
+                    }
+                    commandScope.launch {
+                        val goal = withContext(Dispatchers.IO) {
+                            runCatching { settingsApp.workspaceGoals.current(workspace, session) }.getOrNull()
+                        }
+                        if (sameLoadedOwner()) localCommandResult = (listOfNotNull(goal?.let {
+                            "${it.state.label} · 目标 ${it.objective.lineSequence().first().take(100)}"
+                        }) + rows).take(24).joinToString("\n").ifEmpty { "当前会话没有后台任务" }
+                    }
+                }
             }
             WorkbenchCommand.STOP -> viewModel.stop()
             WorkbenchCommand.MODEL -> viewModel.composerController.popover(com.cordiact.app.experience.composer.ComposerPopover.Model)
@@ -714,7 +832,7 @@ private fun ExperienceContent(
             if (!ownerPending && tabWorkspace != null && tabSession != null && !state.archived) {
                 SessionPackagePresetPicker(settingsApp, tabWorkspace, tabSession, !state.running && !state.loading && !overview)
             }
-            if (!landscape && (activity.agents.isNotEmpty() || activity.jobs.isNotEmpty())) {
+            if (!landscape && (!ownerPending && !state.archived || activity.agents.isNotEmpty() || activity.jobs.isNotEmpty())) {
                 val activeCount = activity.agents.count { it.active } + activity.jobs.count { it.active }
                 IconButton(onClick = { showActivity = true }) {
                     AppGlyph(GlyphName.Bolt, "后台活动${activeCount.takeIf { it > 0 }?.let { " $it" }.orEmpty()}")
@@ -931,6 +1049,7 @@ private fun ExperienceContent(
             MobileActivityDialog(
                 activity = activity,
                 onDismiss = { showActivity = false },
+                onOpenGoal = { showActivity = false; updateGoal() }.takeIf { !state.archived && !ownerPending },
                 onOpenSession = { id -> showActivity = false; openSession(id) },
                 onCancelJob = { runId ->
                     tabWorkspace?.let { workspaceId -> settingsApp.automationTasks.cancel(workspaceId, runId) }

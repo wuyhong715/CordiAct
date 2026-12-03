@@ -16,7 +16,7 @@
 
 [命令贡献接口](../../interaction/src/main/kotlin/com/cordiact/interaction/PluginCommandContributions.kt) 从同一个内核实例取得命令作用域；[命令目录](../../interaction/src/main/kotlin/com/cordiact/interaction/InteractionCommandRegistry.kt) 对全局、工作区、会话投影，不允许遮蔽。命令 ID、主名或任一别名在可重叠范围内冲突，启动失败时不会留下部分候选；不相交的会话可安全复用同名。非全局 ID 必须为 `extension.<pluginId>.*`。没有经宿主验证的活跃会话时只返回全局目录；`@` 引用不扩大命令目录，也不存在把 Agent 工具自动变成斜杠命令的机制。
 
-补全、解析、授权后分发都以相同的 `InteractionContext` 解析。注册单独受宿主 owner 开关约束，只有内核完成启动后才可见；内核停用时先撤回整代，再做清理。相同参数的旧命令也不能经准备结果调用新代。已进入可信 executor 的操作不自动撤销；若之后使用宿主模型入口，入口会再次核对会话、权限与注册身份。内置 `/目标`、`/compact`（`/压缩`）由 Android 宿主通过相同贡献接口发布，保持全局名称不变。
+补全、解析、授权后分发都以相同的 `InteractionContext` 解析。注册单独受宿主 owner 开关约束，只有内核完成启动后才可见；内核停用时先撤回整代，再做清理。相同参数的旧命令也不能经准备结果调用新代。已进入可信 executor 的操作不自动撤销；若之后使用宿主模型入口，入口会再次核对会话、权限与注册身份。内置 `/compact`（`/压缩`）由 Android 宿主通过相同贡献接口发布。`/goal` 和 `/目标` 由 Cordi 工作台保留，用于持续目标。
 
 ## 第三段：用户直接管理会话试用
 

@@ -270,7 +270,7 @@ class InteractionParser(
             if (value == null) {
                 if (explicit) {
                     tokens += InteractionToken(InteractionTokenKind.FILL, start, end, TokenStatus.INVALID, key)
-                    diagnostics += InteractionDiagnostic("fill_undefined", "未定义预设变量 #$key", start, end)
+                    diagnostics += InteractionDiagnostic("fill_undefined", "找不到提示词片段 #$key", start, end)
                 }
             } else {
                 tokens += InteractionToken(InteractionTokenKind.FILL, start, end, TokenStatus.VALID, key)
