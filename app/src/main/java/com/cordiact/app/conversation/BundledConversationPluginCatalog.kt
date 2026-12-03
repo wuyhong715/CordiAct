@@ -149,6 +149,7 @@ object BundledConversationPluginCatalog {
         com.cordiact.core.automation.AutomationCapabilities.SSH_TUNNEL,
         com.cordiact.core.automation.AutomationCapabilities.TERMUX_EXEC,
         com.cordiact.core.automation.AutomationCapabilities.TERMUX_SESSION,
+        com.cordiact.core.automation.AutomationCapabilities.LINUX_EXEC,
         com.cordiact.core.automation.AutomationCapabilities.PRIV_SHELL_ADVANCED,
         com.cordiact.core.automation.AutomationCapabilities.PRIV_ROOT,
 
@@ -178,6 +179,7 @@ object BundledConversationPluginCatalog {
         browserPluginSpec(),
         privilegePluginSpec(),
         displayPluginSpec(),
+        com.cordiact.app.linux.linuxPluginSpec(),
         com.cordiact.core.security.credentialVaultPluginSpec(),
         com.cordiact.core.security.securityAuditPluginSpec(),
         extensionPackageSpec(BundledDeclarativePackages.manifest),

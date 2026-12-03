@@ -39,6 +39,25 @@
       ]
     },
     {
+      "id": "mobile-linux-workspace-proot",
+      "status": "poc-only",
+      "executionTarget": "mobile-linux-proot",
+      "evidence": [
+        "LinuxRuntimeContractsTest",
+        "AndroidLinuxWorkspaceRuntime metadata/install boundary",
+        "Fail-closed launcher and rootfs installer boundaries"
+      ]
+    },
+    {
+      "id": "mobile-linux-workspace-avf",
+      "status": "contract-only",
+      "executionTarget": "mobile-linux-avf",
+      "evidence": [
+        "LinuxRuntimeContractsTest",
+        "AvfLinuxWorkspaceRuntime fail-closed adapter"
+      ]
+    },
+    {
       "id": "codex-remote-conversation",
       "status": "implemented",
       "executionTarget": "codex-hosted",

@@ -18,6 +18,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 [独立 JVM 设置](../verification/jvm/settings.gradle.kts) 直接引用生产模块和它们自己的测试，不复制源文件，不加载 Android Gradle Plugin。首次在空缓存下需要联网获取 Gradle/Kotlin 插件与 Maven 依赖；缓存齐备后可加 `--offline`。只跑一类时把 `test` 换为 `:core:test`、`:mcp-client:test` 等；还可用 `--tests 'com.cordiact.core.tool.*'` 聚焦 core 用例。这里不需要 Android SDK 或 QuickJS 子模块。
 
+Linux 内置工作区的纯 JVM 契约位于 `core`，包括 PRoot/AVF 后端种类、签名 rootfs manifest、profile 上限、argv/cwd 校验和工作区/作业状态机。基础测试位于 `com.cordiact.core.linux.LinuxRuntimeContractsTest`，规范见 [Linux 内置工作区运行时](architecture/linux-workspace-runtime.md)，夹具约定见 [Linux 工作区测试契约](testing/linux-workspace-runtime.md)。该测试通过不能把 PRoot 或 AVF 运行时宣称为可用：
+
+```sh
+./gradlew -p verification/jvm --no-parallel --max-workers=1 :core:test \
+  --tests 'com.cordiact.core.linux.*'
+```
+
 **本工作区的现成环境。** 在 CordiAct 的父工作区运行以下命令。脚本仅为本地工作区提供 PATH、JDK、Gradle 缓存和 SDK 路径；不会改全局环境，也不需要配置 GitHub、模型或其他凭据。
 
 ```sh
@@ -38,7 +45,7 @@ sh .cordiact-dev/gradle.sh jvm test --offline --console=plain
 
 1. 先定范围：会话/工具改动本地跑对应 JVM 模块；Android 适配由主 CI 跑 App 单测和打包；真机验收使用 Actions 产物并单独取证。
 2. 不新增与主入口平行的 stub 构建作为通过证据。独立 JVM 项目的 Kotlin 插件版本需与[根项目](../build.gradle.kts)保持一致；新增生产 JVM 模块需更新[独立 JVM 设置](../verification/jvm/settings.gradle.kts)。
-3. 项目指令、补丁和远端适配等未来改动按[长期路线图](roadmap.md)与[开发能力验收场景](testing/development-capability-benchmark.md)补确定性测试，再做外部端点或真机验证。不要提交本机 SDK、缓存、密钥或 APK。
+3. 项目指令、补丁、Linux 工作区和远端适配等未来改动按[长期路线图](roadmap.md)、[开发能力验收场景](testing/development-capability-benchmark.md)与[Linux 工作区测试契约](testing/linux-workspace-runtime.md)补确定性测试，再做外部端点或真机验证。不要提交本机 SDK、缓存、密钥或 APK。
 
 ## PR 自动审查与 Actions 凭据
 

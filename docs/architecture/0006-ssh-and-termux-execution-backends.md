@@ -50,3 +50,9 @@
 - SSH passwords and private keys are stored in private app storage (`/data/user/0/.../files/ssh_hosts.json`).
 - Ad-hoc and saved command execution runs through `ShellCommandPolicy.classify(command)` before dispatch.
 - Pinned fingerprints prevent Man-in-the-Middle (MITM) attacks during SSH connection establishment.
+
+## 4. Relationship to the built-in Linux workspace
+
+Termux remains an optional external-app backend. Its package, process tree, storage and `RUN_COMMAND` permission belong to Termux, so a successful Termux probe is not evidence that an Android app-private Linux workspace is isolated or available.
+
+The built-in workspace has a separate contract and identity. PRoot provides a compatibility layer over an app-verified rootfs. AVF is an explicitly selected stronger-isolation layer when the device supports it. Both expose workspace-scoped argv execution, PTY and durable job states through the Linux runtime contract. They do not reuse Termux approval, credentials, sessions or network grants. See [Linux 内置工作区运行时](linux-workspace-runtime.md) and [Linux 工作区测试契约](../testing/linux-workspace-runtime.md).
