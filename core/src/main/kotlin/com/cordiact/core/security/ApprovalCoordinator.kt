@@ -34,6 +34,7 @@ data class PendingSecurityApproval(
     val kind: ApprovalKind,
     val createdAt: Instant,
     val expiresAt: Instant,
+    @Transient val isCurrent: (() -> Boolean)? = null,
 )
 
 /**
@@ -163,7 +164,12 @@ class SecurityApprovalCoordinator(
 ) {
     private val grants = ConcurrentHashMap<String, OneShotGrant>()
 
-    fun requestHuman(context: SecurityContext, intent: SensitiveIntent, approvalId: String): SecurityApprovalResult {
+    fun requestHuman(
+        context: SecurityContext,
+        intent: SensitiveIntent,
+        approvalId: String,
+        isCurrent: (() -> Boolean)? = null,
+    ): SecurityApprovalResult {
         val now = clock.now()
         val ticket = PendingSecurityApproval(
             requestId = approvalId,
@@ -171,6 +177,7 @@ class SecurityApprovalCoordinator(
             kind = ApprovalKind.HUMAN,
             createdAt = now,
             expiresAt = now.plusMillis(humanApprovalTtlMillis),
+            isCurrent = isCurrent,
         )
         return humanChannel.request(ticket)
     }

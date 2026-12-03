@@ -350,7 +350,8 @@ fun SettingsHost(vm: SettingsViewModel, initialLink: String? = null, onBack: () 
                     SettingsRoute.WORKSPACE_ENVIRONMENT -> if (packageApp != null && workspace != null) {
                         if (!wide) WorkspaceScopePicker(state, scopePickerDisabled, ::selectScope)
                         key(workspace.id) {
-                            WorkspaceEnvironmentPage(packageApp, workspace.id) { changed, working ->
+                            WorkspaceEnvironmentPage(packageApp, workspace.id, workspace.name,
+                                isCurrentWorkspace = { vm.snapshot.value.capabilityWorkspaceId == workspace.id }) { changed, working ->
                                 dirty = changed
                                 securityBusy = working
                             }

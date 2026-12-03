@@ -6,6 +6,7 @@ import com.cordiact.core.action.ApprovalRequest
 import com.cordiact.core.security.CredentialOperation
 import com.cordiact.core.security.HumanApprovalChannel
 import com.cordiact.core.security.PendingSecurityApproval
+import com.cordiact.core.security.PrincipalType
 import com.cordiact.core.security.SecurityApprovalDecision
 import com.cordiact.core.security.SecurityApprovalResult
 
@@ -21,10 +22,18 @@ class ApprovalGatewayHumanChannel(
     override fun request(ticket: PendingSecurityApproval): SecurityApprovalResult {
         val intent = ticket.intent
         val isTool = intent.operation == CredentialOperation.TOOL_EXECUTION
+        val settingsWrite = intent.operation == CredentialOperation.WRITE && intent.principalChain.singleOrNull()?.let {
+            it.type == PrincipalType.USER && it.id == WORKSPACE_CREDENTIAL_SETTINGS
+        } == true
         val request = ApprovalRequest(
             id = ticket.requestId,
-            toolName = if (isTool) intent.sanitizedArguments["toolId"] ?: "tool_execution" else "credential_vault",
-            owner = ApprovalOwner(intent.workspaceId, intent.sessionId.takeIf { it.isNotBlank() }),
+            toolName = when {
+                settingsWrite -> WORKSPACE_CREDENTIAL_SETTINGS
+                isTool -> intent.sanitizedArguments["toolId"] ?: "tool_execution"
+                else -> "credential_vault"
+            },
+            owner = ApprovalOwner(intent.workspaceId, if (settingsWrite) intent.toolCallId else intent.sessionId.takeIf { it.isNotBlank() }),
+            isCurrent = ticket.isCurrent,
             summary = summary(intent.operation),
             details = buildMap {
                 put("操作", intent.operation.name)
@@ -41,7 +50,7 @@ class ApprovalGatewayHumanChannel(
                     }
                 }
                 intent.expectedRevision?.let { put("版本", it.toString()) }
-                put("Agent 声称用途", intent.declaredPurpose.ifBlank { "(未提供)" })
+                put(if (settingsWrite) "用途" else "Agent 声称用途", intent.declaredPurpose.ifBlank { "(未提供)" })
                 intent.canonicalTarget?.let { put("目标", it.canonical()) }
                 intent.effectiveReceiver?.let { put("接收方", it.sanitized()) }
                 put("说明", "批准仅覆盖本次操作；不会生成可复用授权。")

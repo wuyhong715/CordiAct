@@ -58,6 +58,8 @@ private data class EnvironmentDraft(
 internal fun WorkspaceEnvironmentPage(
     app: CordiActApplication,
     workspaceId: String,
+    workspaceName: String,
+    isCurrentWorkspace: () -> Boolean,
     onState: (dirty: Boolean, busy: Boolean) -> Unit,
 ) {
     val runtime = app.credentialVaultRuntime
@@ -71,10 +73,12 @@ internal fun WorkspaceEnvironmentPage(
     var refreshing by remember { mutableStateOf(true) }
     var loaded by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var addingCredential by remember { mutableStateOf(false) }
+    var provisioningCredential by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
-    val busy = refreshing || saving
-    SideEffect { reportState(draft != initial, saving) }
+    val busy = refreshing || saving || provisioningCredential
+    SideEffect { reportState(draft != initial || addingCredential, saving || provisioningCredential) }
     DisposableEffect(workspaceId) { onDispose { reportState(false, false) } }
 
     LaunchedEffect(workspaceId, revision) {
@@ -141,7 +145,8 @@ internal fun WorkspaceEnvironmentPage(
 
     draft?.let { editor ->
         EnvironmentEditor(editor, credentials, busy, onEdit = { draft = it }, onCancel = { edit(null) },
-            canSave = editor != initial, onDelete = { deleting = editor.entry }) {
+            canSave = editor != initial, onDelete = { deleting = editor.entry },
+            onAddCredential = { addingCredential = true }) {
             val value = try {
                 if (editor.alias) {
                     val target = parseWorkspaceEnvironmentTarget(editor.url.trim(), editor.method)
@@ -153,6 +158,14 @@ internal fun WorkspaceEnvironmentPage(
                 return@EnvironmentEditor
             }
             save(editor.name, editor.entry?.revision, value)
+        }
+    }
+    if (addingCredential) {
+        WorkspaceCredentialProvisioning(app, workspaceId, workspaceName, isCurrentWorkspace,
+            onBusy = { provisioningCredential = it }, onDismiss = { addingCredential = false }) { credential ->
+            credentials = credentials + credential
+            draft = draft?.copy(credential = credential)
+            addingCredential = false
         }
     }
     if (loaded && entries.isEmpty() && draft == null) Text("暂无环境变量。可以添加构建渠道、部署区域等普通值。")
@@ -194,6 +207,7 @@ private fun EnvironmentEditor(
     onCancel: () -> Unit,
     canSave: Boolean,
     onDelete: () -> Unit,
+    onAddCredential: () -> Unit,
     onSave: () -> Unit,
 ) {
     var pickerOpen by remember { mutableStateOf(false) }
@@ -219,6 +233,7 @@ private fun EnvironmentEditor(
                     })
                 }
             }
+            TextButton(onAddCredential, enabled = !busy) { Text("新建工作区凭据") }
             OutlinedTextField(draft.url, { onEdit(draft.copy(url = it.take(2000))) }, Modifier.fillMaxWidth(),
                 enabled = !busy, label = { Text("HTTPS 接口地址") }, singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

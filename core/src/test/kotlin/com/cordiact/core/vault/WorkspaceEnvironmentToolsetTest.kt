@@ -10,6 +10,7 @@ import com.cordiact.core.security.SecurityApprovalCoordinator
 import com.cordiact.core.security.SecurityApprovalDecision
 import com.cordiact.core.security.SecurityApprovalResult
 import com.cordiact.core.security.SecurityContext
+import com.cordiact.core.security.SecurityDeniedException
 import com.cordiact.core.security.SensitiveIntent
 import com.cordiact.core.security.SensitiveOperationGate
 import com.cordiact.core.security.TestAuditSupport
@@ -146,6 +147,27 @@ class WorkspaceEnvironmentToolsetTest {
         assertEquals("https://host.example:443/v1 HEAD", parseWorkspaceEnvironmentTarget("https://HOST.example/v1", "HEAD").canonical())
     }
 
+    @Test
+    fun closedSettingsFormCannotCommitEvenWhenAnApprovalRacesWithClosure() {
+        val fixture = Fixture()
+        var formOpen = true
+        fixture.onWriteApproval = { ticket ->
+            assertEquals(true, ticket.isCurrent?.invoke())
+            formOpen = false
+            assertEquals(false, ticket.isCurrent?.invoke())
+            assertFalse(Fixture.SECRET in ticket.intent.sanitizedArguments.values)
+            SecurityApprovalDecision.ALLOW
+        }
+        val denied = assertFailsWith<SecurityDeniedException> {
+            fixture.createCredential(CredentialType.API_KEY, isApprovalCurrent = { formOpen }) {
+                if (!formOpen) throw SecurityDeniedException("WORKSPACE_CREDENTIAL_FORM_CLOSED")
+            }
+        }
+        assertEquals("WORKSPACE_CREDENTIAL_FORM_CLOSED", denied.reasonCode)
+        assertTrue(fixture.repository.all().isEmpty())
+        assertTrue(fixture.audit.query().none { it.canonicalPayload().contains(Fixture.SECRET) })
+    }
+
     private fun ToolResult.error(): String? = (values["error"] as? ToolValue.StringValue)?.value
 
     private class Fixture : WorkspaceEnvironmentStore {
@@ -158,12 +180,15 @@ class WorkspaceEnvironmentToolsetTest {
         var live = true
         var activeWorkspace = "one"
         var onApproval = { SecurityApprovalDecision.ALLOW }
+        var onWriteApproval: (com.cordiact.core.security.PendingSecurityApproval) -> SecurityApprovalDecision = {
+            SecurityApprovalDecision.ALLOW
+        }
         private val service = CredentialVaultService(
             repository, TestVaultCrypto(),
             SensitiveOperationGate(approvals = SecurityApprovalCoordinator(
                 humanChannel = HumanApprovalChannel { request ->
-                    if (request.intent.operation != CredentialOperation.USE) {
-                        SecurityApprovalResult(SecurityApprovalDecision.ALLOW, "ALLOWED")
+                    if (request.intent.operation == CredentialOperation.WRITE) {
+                        SecurityApprovalResult(onWriteApproval(request), "SETTINGS_APPROVAL")
                     } else {
                         approvals += request.intent
                         SecurityApprovalResult(onApproval(), "TEST_APPROVAL")
@@ -184,13 +209,16 @@ class WorkspaceEnvironmentToolsetTest {
         }
 
         fun bind(type: CredentialType = CredentialType.API_KEY): WorkspaceEnvironmentValue.CredentialAlias {
-            val credential = service.write(context("one"), CredentialWriteRequest(
-                type = type, metadata = CredentialMetadata("Example"),
-                payload = CredentialPayload.Secret(SECRET.toByteArray()),
-            ))
+            val credential = createCredential(type)
             return WorkspaceEnvironmentValue.CredentialAlias(credential.id, credential.revision,
                 parseWorkspaceEnvironmentTarget("https://api.example/v1/health", "HEAD")).also { put("one", "SERVICE", it) }
         }
+
+        fun createCredential(type: CredentialType, isApprovalCurrent: (() -> Boolean)? = null, requireCurrent: () -> Unit = {}) =
+            service.write(context("one"), CredentialWriteRequest(
+                type = type, metadata = CredentialMetadata("Example"),
+                payload = CredentialPayload.Secret(SECRET.toByteArray()),
+            ), isApprovalCurrent = isApprovalCurrent, requireCurrent = requireCurrent)
 
         fun context(workspace: String) = SecurityContext(
             workspace, "session-$workspace", "run", "turn", "call", listOf(Principal("test")),

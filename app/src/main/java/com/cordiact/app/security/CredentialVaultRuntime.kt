@@ -4,9 +4,11 @@ import android.content.Context
 import com.cordiact.core.security.CredentialOperation
 import com.cordiact.core.security.CredentialScopeRef
 import com.cordiact.core.security.CredentialVaultPlugin
+import com.cordiact.core.security.InvocationSource
 import com.cordiact.core.security.SecurityClock
 import com.cordiact.core.security.IntentCommitment
 import com.cordiact.core.security.Principal
+import com.cordiact.core.security.PrincipalType
 import com.cordiact.core.security.SecurityApprovalCoordinator
 import com.cordiact.core.security.SecurityAuditPlugin
 import com.cordiact.core.security.SecurityContext
@@ -18,9 +20,12 @@ import com.cordiact.core.tool.ToolDefinitionRegistry
 import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.vault.CredentialToolset
+import com.cordiact.core.vault.CredentialMetadata
+import com.cordiact.core.vault.CredentialPayload
 import com.cordiact.core.vault.CredentialScope
 import com.cordiact.core.vault.CredentialType
 import com.cordiact.core.vault.CredentialVaultService
+import com.cordiact.core.vault.CredentialWriteRequest
 import com.cordiact.core.vault.SecurityContextResolver
 import com.cordiact.core.vault.WorkspaceEnvironmentToolset
 import com.cordiact.core.vault.WorkspaceEnvironmentValue
@@ -196,6 +201,34 @@ class CredentialVaultRuntime private constructor(
         }.map { EnvironmentCredential(it.id, it.revision, it.type) }
     }
 
+    /** The user enters the value in settings. The bytes never become a tool argument. */
+    internal fun createEnvironmentCredential(
+        workspaceId: String,
+        sessionId: String,
+        formId: String,
+        type: CredentialType,
+        label: String,
+        secret: ByteArray,
+        isApprovalCurrent: () -> Boolean,
+        requireCurrent: () -> Unit,
+    ): EnvironmentCredential = try {
+        require(type == CredentialType.API_KEY || type == CredentialType.BEARER_TOKEN)
+        require(secret.isNotEmpty() && secret.none { it.toInt() in 0..31 || it == 127.toByte() })
+        val owner = newSecurityContext(workspaceId, sessionId, null, null).copy(
+            toolCallId = formId,
+            principalChain = listOf(Principal(WORKSPACE_CREDENTIAL_SETTINGS, PrincipalType.USER)),
+            source = InvocationSource.COMMAND,
+        )
+        val saved = service.write(owner, CredentialWriteRequest(
+            type = type,
+            metadata = CredentialMetadata(label),
+            payload = CredentialPayload.Secret(secret),
+        ), purpose = "从工作区设置添加凭据", isApprovalCurrent = isApprovalCurrent, requireCurrent = requireCurrent)
+        EnvironmentCredential(saved.id, saved.revision, saved.type)
+    } finally {
+        secret.fill(0)
+    }
+
     internal fun updateEnvironment(workspaceId: String, name: String, expectedRevision: String?, value: WorkspaceEnvironmentValue?) {
         if (value is WorkspaceEnvironmentValue.CredentialAlias) {
             require(environmentCredentials(workspaceId).any { it.id == value.credentialId && it.revision == value.credentialRevision }) {
@@ -238,3 +271,5 @@ class CredentialVaultRuntime private constructor(
             }
     }
 }
+
+internal const val WORKSPACE_CREDENTIAL_SETTINGS = "workspace_credential_settings"

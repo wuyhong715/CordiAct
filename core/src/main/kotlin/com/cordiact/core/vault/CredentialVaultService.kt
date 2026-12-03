@@ -130,7 +130,10 @@ class CredentialVaultService(
         request: CredentialWriteRequest,
         global: Boolean = false,
         purpose: String? = null,
+        isApprovalCurrent: (() -> Boolean)? = null,
+        requireCurrent: () -> Unit = {},
     ): CredentialSummary {
+        requireCurrent()
         val scope = scopeFor(context, global)
         validatePayloadType(request.type, request.payload)
         val intent = intent(
@@ -150,7 +153,8 @@ class CredentialVaultService(
             },
             payloadShape = CredentialPayloadCodec.shapeOf(request.payload),
         )
-        return gate.run(context, intent) {
+        return gate.run(context, intent, isApprovalCurrent = isApprovalCurrent) {
+            requireCurrent()
             if (request.credentialId == null) {
                 if (request.expectedRevision != null) throw IllegalArgumentException("create must not bind a revision")
                 createRecord(scope, request)

@@ -30,6 +30,7 @@ class SensitiveOperationGate(
         intent: SensitiveIntent,
         toolId: String = "credential-vault",
         transactional: Boolean = true,
+        isApprovalCurrent: (() -> Boolean)? = null,
         operation: () -> T,
     ): T {
         val correlationId = intent.digest()
@@ -74,7 +75,7 @@ class SensitiveOperationGate(
 
             is PolicyDecision.RequireHuman -> {
                 approvalId = UUID.randomUUID().toString()
-                val result = requestHuman(context, intent, toolId, correlationId, attemptId, approvalId)
+                val result = requestHuman(context, intent, toolId, correlationId, attemptId, approvalId, isApprovalCurrent)
                 requireAllowed(result, "HUMAN")
             }
 
@@ -96,7 +97,7 @@ class SensitiveOperationGate(
                         throw SecurityDeniedException("REVIEW_NEEDS_HUMAN")
                     }
                     approvalId = UUID.randomUUID().toString()
-                    val humanResult = requestHuman(context, intent, toolId, correlationId, attemptId, approvalId)
+                    val humanResult = requestHuman(context, intent, toolId, correlationId, attemptId, approvalId, isApprovalCurrent)
                     requireAllowed(humanResult, "REVIEW_ESCALATED_HUMAN")
                 } else {
                     requireAllowed(reviewResult, "REVIEW_MODEL")
@@ -207,6 +208,7 @@ class SensitiveOperationGate(
         correlationId: String,
         attemptId: String,
         approvalId: String,
+        isCurrent: (() -> Boolean)?,
     ): SecurityApprovalResult {
         append(
             context,
@@ -222,7 +224,7 @@ class SensitiveOperationGate(
                 attemptId = attemptId,
             ),
         )
-        val result = approvals.requestHuman(context, intent, approvalId)
+        val result = approvals.requestHuman(context, intent, approvalId, isCurrent)
         appendApprovalDecided(
             context, intent, toolId, correlationId, attemptId, approvalId, result,
             decidedBy = ApprovalAuthority.HUMAN,

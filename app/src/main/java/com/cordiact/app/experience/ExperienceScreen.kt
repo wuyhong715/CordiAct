@@ -466,15 +466,26 @@ private fun ExperienceContent(
         goalError = null
         commandScope.launch {
             try {
-                val (goal, evidence) = withContext(Dispatchers.IO) {
-                    operation()
+                val (goal, evidence, operationError) = withContext(Dispatchers.IO) {
+                    val operationError = try {
+                        operation()
+                        null
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        failure.message ?: "无法更新工作区目标"
+                    }
                     val goal = settingsApp.workspaceGoals.current(workspace, session)
-                    goal to goal?.let { runCatching { workspaceGoalEvidence(settingsApp, it) }.getOrDefault(emptyList()) }.orEmpty()
+                    val evidence = goal?.let {
+                        runCatching { workspaceGoalEvidence(settingsApp, it) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    Triple(goal, evidence, operationError)
                 }
                 if (sameLoadedOwner()) {
                     currentGoal = goal
                     goalEvidence = evidence
-                    draft?.let { viewModel.composerController.clearSubmittedText(session, it) }
+                    goalError = operationError
+                    if (draft != null && operationError == null) viewModel.composerController.clearSubmittedText(session, draft)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
