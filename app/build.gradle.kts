@@ -73,6 +73,13 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
 
+tasks.withType<Test>().configureEach {
+    // Robolectric resolves its Android SDK jars separately from Gradle's repositories.
+    val repositoryProperty = "robolectric.dependency.repo.url"
+    systemProperty(repositoryProperty, providers.systemProperty(repositoryProperty)
+        .getOrElse("https://repo.maven.apache.org/maven2"))
+}
+
 dependencies {
     implementation(project(":core"))
     implementation("com.google.code.gson:gson:2.11.0")

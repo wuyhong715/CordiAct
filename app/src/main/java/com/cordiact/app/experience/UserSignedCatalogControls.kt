@@ -142,7 +142,7 @@ internal fun UserSignedCatalogControls(
                 TextButton(enabled = !blocked && !working, onClick = {
                     preview = null
                     commit("目录未添加。请检查包名前缀、来源 ID 和已安装包是否冲突。",
-                        { app.approveUserCatalogImport(page, candidate) }, { onAdded(candidate.rootSource) })
+                        { app.extensionPackages.approveUserCatalogImport(page, candidate) }, { onAdded(candidate.rootSource) })
                 }) { Text("信任此根") }
             },
             dismissButton = { TextButton(onClick = { preview = null }) { Text("取消") } },
@@ -156,7 +156,7 @@ internal fun UserSignedCatalogControls(
             confirmButton = {
                 TextButton(enabled = !blocked && !working, onClick = {
                     removing = null
-                    commit("目录停用未确认。", { app.approveUserCatalogRemoval(page, directory) })
+                    commit("目录停用未确认。", { app.extensionPackages.approveUserCatalogRemoval(page, directory) })
                 }) { Text("停用目录") }
             },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("取消") } },

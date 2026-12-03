@@ -16,7 +16,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         (application as CordiActApplication).let {
             it.authoredPluginForeground.resume(this)
-            it.workspaceExtensionPackages.resume(this)
+            it.extensionPackages.workspacePackages.resume(this)
         }
         runCatching { com.cordiact.app.service.ExecutionPresenceHost.onUserForeground(this) }
             .onFailure { android.util.Log.w("MainActivity", "Execution state refresh failed", it) }
@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         (application as CordiActApplication).let {
-            it.workspaceExtensionPackages.pause(this)
+            it.extensionPackages.workspacePackages.pause(this)
             it.authoredPluginForeground.pause(this)
         }
         super.onPause()

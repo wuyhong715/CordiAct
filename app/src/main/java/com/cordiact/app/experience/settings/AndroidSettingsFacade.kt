@@ -50,7 +50,7 @@ class AndroidSettingsFacade(private val app: CordiActApplication) : SettingsFaca
     }
     override suspend fun pluginDiagnostics(workspaceId: String) = withContext(Dispatchers.IO) {
         val selected = snapshotScope?.takeIf { it.workspaceId == workspaceId } ?: return@withContext null
-        app.readPluginDiagnostics(workspaceId) { snapshotScope === selected }
+        app.extensionPackages.readPluginDiagnostics(workspaceId) { snapshotScope === selected }
     }
     override suspend fun testRoot() = withContext(Dispatchers.IO) {
         val id = selection.workspaceId ?: app.workspaceManager.activeWorkspace().id

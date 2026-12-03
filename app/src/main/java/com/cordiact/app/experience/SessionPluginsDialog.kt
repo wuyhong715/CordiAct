@@ -72,7 +72,7 @@ internal fun SessionPluginsRoute(
     LaunchedEffect(owner, refresh) {
         reading = true
         try {
-            inventory = SessionPluginInventorySnapshot(withContext(Dispatchers.IO) { app.listSessionPlugins(owner) })
+            inventory = SessionPluginInventorySnapshot(withContext(Dispatchers.IO) { app.sessionPluginActions.listSessionPlugins(owner) })
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -99,7 +99,7 @@ internal fun SessionPluginsRoute(
                     note = null
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { app.revokeSessionPlugin(owner, confirmation, receipt) }
+                            withContext(Dispatchers.IO) { app.sessionPluginActions.revokeSessionPlugin(owner, confirmation, receipt) }
                             note = "已撤回 ${receipt.id}，草稿仍保留。"
                         } catch (cancel: CancellationException) {
                             throw cancel

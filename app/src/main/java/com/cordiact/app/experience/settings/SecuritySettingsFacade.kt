@@ -68,7 +68,7 @@ class SecuritySettingsFacade(private val app: CordiActApplication) {
                 override fun commit(expectedRevision: Long) = app.authoredPluginForeground.whileUpdatingPolicy(workspaceId) {
                     // A plugin commit already in progress can finish; no old or new confirmation
                     // can be submitted during the subsequent settings write.
-                    app.workspaceExtensionPackages.whileUpdatingPolicy(workspaceId) {
+                    app.extensionPackages.workspacePackages.whileUpdatingPolicy(workspaceId) {
                         profiles.setPreset(workspaceId, preset, reviewer = resolved, expectedRevision = expectedRevision)
                     }
                 }

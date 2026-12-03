@@ -25,6 +25,17 @@
 | `app` | Android 入口、Compose UI、Android adapter、插件装配 | 所有 JVM 模块及 Android 依赖 | 收敛中，禁止新增通用领域规则 |
 | `plugin-sdk` | 声明式扩展包类型、打包、签名和 Node 测试 | Node 24 | 独立工具链 |
 
+## 代码职责导航
+
+| 范围 | 实现入口 |
+|---|---|
+| Android 启动与插件 | `CordiActApplication` 装配运行时。插件生命周期、扩展包目录和会话插件操作分别由 `AndroidPluginManagement`、`AndroidWorkspacePluginPackages` 和 `AndroidSessionPluginActions` 负责。 |
+| 会话存储 | `AndroidConversationSessionStore` 管理共享 SQLite 连接及会话消息事务。`ConversationDatabaseSchema` 管理建表和迁移。工作区、子 Agent、压缩记录和后台任务由各自的存储实现读写同一数据库。 |
+| 工作台 | `ExperienceScreen` 负责入口与会话路由，`ExperienceContent` 负责布局与面板装配。命令、项目对话框和工具检查器有各自的组件。`WorkbenchTurnSubmitter` 将工作台输入交给共享回合服务。 |
+| 模型与回合 | `ConfigurableModelBackend` 管理调用生命周期。请求体、响应事件、附件传输和 Gemini 缓存各有独立实现。`ConversationTurnService` 调度回合，`TurnContext` 处理历史投影和压缩，`ToolTurnModelRound` 驱动工具回合的模型调用。 |
+| 核心契约与扩展包 | 会话和工具的接口与插件实现各有源文件。扩展包由 `ExtensionPackageSource` 进入严格解析，再按清单、客户端、Agent、provider、工具和命令分派。 |
+| 自动化工具 | `AutomationTaskTools` 执行任务操作，`AutomationTaskToolSchema` 声明参数，`AutomationTaskToolValues` 统一编码结构化结果和 JSON。 |
+
 ## 运行目标状态
 
 | 运行目标 | 当前状态 | 发布条件 |

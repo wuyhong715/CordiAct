@@ -58,7 +58,7 @@ internal fun PluginDraftsRoute(app: CordiActApplication, owner: InteractionConte
     var selected by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedCursor, revision) {
         try {
-            page = withContext(Dispatchers.IO) { app.listSessionPluginDrafts(owner, requestedCursor) }
+            page = withContext(Dispatchers.IO) { app.sessionPluginActions.listSessionPluginDrafts(owner, requestedCursor) }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
@@ -111,13 +111,13 @@ internal fun PluginVersionPreviewRoute(
         val confirmation = app.authoredPluginForeground.openConfirmation(owner.workspaceId, owner.sessionId)
         try {
             snapshot = withContext(Dispatchers.IO) {
-                val definition = if (saved == null) app.previewSessionPluginDraft(owner, pluginId) else {
+                val definition = if (saved == null) app.sessionPluginActions.previewSessionPluginDraft(owner, pluginId) else {
                     require(saved.workspaceId == owner.workspaceId && saved.id == pluginId)
-                    app.previewSavedPluginVersion(owner, saved)
+                    app.sessionPluginActions.previewSavedPluginVersion(owner, saved)
                 }
                 val replacement = if (saved != null) {
                     try {
-                        app.previewSessionPluginDraft(owner, pluginId) to null
+                        app.sessionPluginActions.previewSessionPluginDraft(owner, pluginId) to null
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (failure: Exception) {
@@ -126,8 +126,8 @@ internal fun PluginVersionPreviewRoute(
                         null to note
                     }
                 } else null to null
-                VersionPreviewSnapshot(definition, app.listSessionPlugins(owner).firstOrNull { it.id == pluginId },
-                    app.sessionPluginProfile(owner), confirmation, replacement.first, replacement.second)
+                VersionPreviewSnapshot(definition, app.sessionPluginActions.listSessionPlugins(owner).firstOrNull { it.id == pluginId },
+                    app.sessionPluginActions.sessionPluginProfile(owner), confirmation, replacement.first, replacement.second)
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -153,26 +153,26 @@ internal fun PluginVersionPreviewRoute(
                 when (action) {
                     DraftAction.ENABLE -> enabledHere = runInterruptible(Dispatchers.IO) {
                         val definition = approved.definition
-                        if (saved == null) app.activateSessionPlugin(owner, confirmation, approved.profile, definition.id, definition.sha256)
-                        else app.activateSavedPluginVersion(owner, confirmation, approved.profile, saved)
+                        if (saved == null) app.sessionPluginActions.activateSessionPlugin(owner, confirmation, approved.profile, definition.id, definition.sha256)
+                        else app.sessionPluginActions.activateSavedPluginVersion(owner, confirmation, approved.profile, saved)
                     }
                     DraftAction.SAVE -> {
                         check(saved == null) { "Cannot save a saved version again from this preview" }
                         runInterruptible(Dispatchers.IO) {
-                            app.saveSessionPluginVersion(owner, confirmation, approved.profile, approved.definition.id, approved.definition.sha256)
+                            app.sessionPluginActions.saveSessionPluginVersion(owner, confirmation, approved.profile, approved.definition.id, approved.definition.sha256)
                         }
                         savedHere = true
                     }
                     DraftAction.REMOVE -> {
                         val expected = requireNotNull(saved)
-                        runInterruptible(Dispatchers.IO) { app.removeSavedPluginVersion(owner, confirmation, approved.profile, expected) }
+                        runInterruptible(Dispatchers.IO) { app.sessionPluginActions.removeSavedPluginVersion(owner, confirmation, approved.profile, expected) }
                         onSavedVersionChanged?.invoke()
                     }
                     DraftAction.REPLACE -> {
                         val expected = requireNotNull(saved)
                         val draft = requireNotNull(approved.replacement)
                         runInterruptible(Dispatchers.IO) {
-                            app.replaceSavedPluginVersion(owner, confirmation, approved.profile, expected, draft.sha256)
+                            app.sessionPluginActions.replaceSavedPluginVersion(owner, confirmation, approved.profile, expected, draft.sha256)
                         }
                         onSavedVersionChanged?.invoke()
                     }

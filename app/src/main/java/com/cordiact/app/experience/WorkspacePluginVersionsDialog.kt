@@ -42,7 +42,7 @@ internal fun WorkspacePluginVersionsRoute(app: CordiActApplication, owner: Inter
     var statusMessage by remember(owner) { mutableStateOf<String?>(null) }
     LaunchedEffect(owner, revision) {
         try {
-            entries = withContext(Dispatchers.IO) { app.listWorkspacePluginVersions(owner) }
+            entries = withContext(Dispatchers.IO) { app.sessionPluginActions.listWorkspacePluginVersions(owner) }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
