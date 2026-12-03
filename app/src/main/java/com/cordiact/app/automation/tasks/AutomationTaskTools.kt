@@ -1,52 +1,30 @@
 package com.cordiact.app.automation.tasks
 
-import com.cordiact.core.automation.AutomationRun
 import com.cordiact.core.automation.AutomationService
 import com.cordiact.core.automation.AutomationTask
 import com.cordiact.core.automation.TaskDestination
 import com.cordiact.core.automation.TaskTrigger
 import com.cordiact.core.automation.TriggerKind
 import com.cordiact.core.conversation.SessionManagerService
-import com.cordiact.core.plugin.PluginSpec
-import com.cordiact.core.plugin.PluginTarget
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDefinition
 import com.cordiact.core.tool.ToolDefinitionRegistry
-import com.cordiact.core.tool.ToolDescriptor
 import com.cordiact.core.tool.ToolExecutor
-import com.cordiact.core.tool.ToolInputSchema
 import com.cordiact.core.tool.ToolInvocationContext
-import com.cordiact.core.tool.ToolParameter
 import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
-import com.cordiact.core.tool.ToolValueType
 import java.time.Instant
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.lang.reflect.Modifier
 import java.util.UUID
 
-const val TASK_PLUGIN_ID = "automation-tasks"
-const val TASK_CAPABILITY = "automation.tasks"
-private const val TASK_TOOL_ID = "automation.tasks"
-private const val TASK_TOOL_NAME = "automation_tasks"
-private const val TASK_PLUGIN_VERSION = "0.1.0"
 private const val DEFAULT_TIMEZONE = "Asia/Shanghai"
 private const val DEFAULT_LOCAL_TIME = "09:00"
 private const val DEFAULT_MAX_DURATION_MINUTES = 8
 private const val DEFAULT_MAX_TOOL_ROUNDS = 12
 private const val MAX_HISTORY_ITEMS = 50
-
-/** Plugin declaration for the automation task tool surface. */
-fun automationTasksPluginSpec(): PluginSpec = PluginSpec(
-    id = TASK_PLUGIN_ID,
-    version = TASK_PLUGIN_VERSION,
-    target = PluginTarget.ANDROID_NATIVE,
-    requestedCapabilities = setOf(TASK_CAPABILITY),
-    dependencies = setOf("core.tool-manager"),
-)
 
 /**
  * Registers the single `automation_tasks` tool. The parent app owns the runtime lifecycle; this
@@ -66,133 +44,6 @@ fun registerAutomationTaskTools(
         ),
     )
 }
-
-private fun automationTasksDescriptor(): ToolDescriptor = ToolDescriptor(
-    id = TASK_TOOL_ID,
-    name = TASK_TOOL_NAME,
-    description = "Manage scheduled automation tasks for the current workspace. " +
-        "Actions: list, create, edit, pause, resume, run_now, history, cancel, delete. " +
-        "Triggers support once, interval, daily and weekly schedules. " +
-        "DESTRUCTIVE: delete permanently removes the task and its run history; delete requires confirm=true.",
-    inputSchema = ToolInputSchema(
-        parameters = listOf(
-            ToolParameter(
-                name = "action",
-                type = ToolValueType.STRING,
-                required = true,
-                description = "Operation to perform.",
-                enumValues = listOf(
-                    "list",
-                    "create",
-                    "edit",
-                    "pause",
-                    "resume",
-                    "run_now",
-                    "history",
-                    "cancel",
-                    "delete",
-                ),
-            ),
-            ToolParameter(
-                name = "id",
-                type = ToolValueType.STRING,
-                description = "Automation task id. Required for edit, pause, resume, run_now and delete; optional for history.",
-            ),
-            ToolParameter(
-                name = "run_id",
-                type = ToolValueType.STRING,
-                description = "Automation run id, required for cancel.",
-            ),
-            ToolParameter(
-                name = "name",
-                type = ToolValueType.STRING,
-                description = "Human-readable task name (create) or replacement name (edit).",
-            ),
-            ToolParameter(
-                name = "prompt",
-                type = ToolValueType.STRING,
-                description = "Prompt sent to the agent when the task fires.",
-            ),
-            ToolParameter(
-                name = "trigger_kind",
-                type = ToolValueType.STRING,
-                description = "Schedule kind: once, interval, daily or weekly.",
-                enumValues = listOf("once", "interval", "daily", "weekly"),
-            ),
-            ToolParameter(
-                name = "at",
-                type = ToolValueType.STRING,
-                description = "For a once trigger: ISO-8601 Instant, for example 2026-11-18T01:00:00Z.",
-            ),
-            ToolParameter(
-                name = "interval_minutes",
-                type = ToolValueType.INTEGER,
-                description = "For an interval trigger: minutes between runs (minimum 15).",
-                minimum = 15.0,
-            ),
-            ToolParameter(
-                name = "local_time",
-                type = ToolValueType.STRING,
-                description = "For daily/weekly triggers: local wall-clock time in HH:mm form.",
-            ),
-            ToolParameter(
-                name = "weekdays",
-                type = ToolValueType.ARRAY,
-                description = "For a weekly trigger: ISO weekdays, 1=Monday through 7=Sunday.",
-                itemType = ToolValueType.INTEGER,
-                minItems = 1,
-                maxItems = 7,
-            ),
-            ToolParameter(
-                name = "timezone",
-                type = ToolValueType.STRING,
-                description = "IANA timezone id for daily/weekly triggers. Default Asia/Shanghai.",
-            ),
-            ToolParameter(
-                name = "destination",
-                type = ToolValueType.STRING,
-                description = "Where runs go: new for a fresh session, existing for target_session_id.",
-                enumValues = listOf("new", "existing"),
-            ),
-            ToolParameter(
-                name = "target_session_id",
-                type = ToolValueType.STRING,
-                description = "Existing, unarchived session id in this workspace. Required when destination=existing.",
-            ),
-            ToolParameter(
-                name = "max_duration_minutes",
-                type = ToolValueType.INTEGER,
-                description = "Maximum run duration in minutes (1-8 on Android background).",
-                minimum = 1.0,
-                maximum = 8.0,
-            ),
-            ToolParameter(
-                name = "max_tool_rounds",
-                type = ToolValueType.INTEGER,
-                description = "Maximum tool rounds per run (1-50).",
-                minimum = 1.0,
-                maximum = 50.0,
-            ),
-            ToolParameter(
-                name = "expected_revision",
-                type = ToolValueType.INTEGER,
-                description = "Required for edit: revision returned by list/create. Guards against lost updates.",
-                minimum = 1.0,
-            ),
-            ToolParameter(
-                name = "confirm",
-                type = ToolValueType.BOOLEAN,
-                description = "Required for delete. Must be exactly true to permanently delete the task.",
-            ),
-        ),
-        allowAdditional = false,
-    ),
-    ownerPluginId = TASK_PLUGIN_ID,
-    defaultEnabled = true,
-    requiredCapabilities = setOf(TASK_CAPABILITY),
-    timeoutMs = 30_000L,
-    concurrencySafe = false,
-)
 
 private fun executeAutomationTasks(
     context: ToolInvocationContext,
@@ -303,7 +154,7 @@ private fun createTask(
     return success(
         action = "create",
         message = "Created automation task '${saved.name}' (${saved.id}).",
-        extra = linkedMapOf("task" to taskValue(saved), "json" to ToolValue.StringValue(toolValueJson(taskValue(saved)))),
+        extra = automationValueWithJson("task", taskValue(saved)),
     )
 }
 
@@ -352,7 +203,7 @@ private fun editTask(
     return success(
         action = "edit",
         message = "Updated automation task '${saved.name}' (${saved.id}) at revision ${saved.revision}.",
-        extra = linkedMapOf("task" to taskValue(saved), "json" to ToolValue.StringValue(toolValueJson(taskValue(saved)))),
+        extra = automationValueWithJson("task", taskValue(saved)),
     )
 }
 
@@ -370,10 +221,7 @@ private fun pauseTask(
     return success(
         action = "pause",
         message = "Paused automation task '$id'.",
-        extra = linkedMapOf(
-            "task" to (task?.let(::taskValue) ?: ToolValue.NullValue),
-            "json" to ToolValue.StringValue(task?.let { toolValueJson(taskValue(it)) } ?: "null"),
-        ),
+        extra = automationValueWithJson("task", task?.let(::taskValue) ?: ToolValue.NullValue),
     )
 }
 
@@ -397,10 +245,7 @@ private fun resumeTask(
     return success(
         action = "resume",
         message = "Resumed automation task '$id'.",
-        extra = linkedMapOf(
-            "task" to (updated?.let(::taskValue) ?: ToolValue.NullValue),
-            "json" to ToolValue.StringValue(updated?.let { toolValueJson(taskValue(it)) } ?: "null"),
-        ),
+        extra = automationValueWithJson("task", updated?.let(::taskValue) ?: ToolValue.NullValue),
     )
 }
 
@@ -423,7 +268,7 @@ private fun runTaskNow(
     return success(
         action = "run_now",
         message = "Queued automation task '$id' for immediate execution.",
-        extra = linkedMapOf("run" to runValue(run), "json" to ToolValue.StringValue(toolValueJson(runValue(run)))),
+        extra = automationValueWithJson("run", runValue(run)),
     )
 }
 
@@ -459,10 +304,7 @@ private fun cancelRun(
     return success(
         action = "cancel",
         message = "Cancelled automation run '$runId'.",
-        extra = linkedMapOf(
-            "run" to runValue(cancelled),
-            "json" to ToolValue.StringValue(toolValueJson(runValue(cancelled))),
-        ),
+        extra = automationValueWithJson("run", runValue(cancelled)),
     )
 }
 
@@ -641,46 +483,6 @@ private fun parseWeekdays(arguments: ToolArguments): Set<Int> {
     return weekdays
 }
 
-private fun taskValue(task: AutomationTask): ToolValue.ObjectValue = ToolValue.ObjectValue(
-    linkedMapOf(
-        "id" to ToolValue.StringValue(task.id),
-        "workspace_id" to ToolValue.StringValue(task.workspaceId),
-        "name" to ToolValue.StringValue(task.name),
-        "prompt" to ToolValue.StringValue(task.prompt),
-        "trigger" to triggerValue(task.trigger),
-        "destination" to ToolValue.StringValue(task.destination.name),
-        "target_session_id" to nullableString(task.targetSessionId),
-        "enabled" to ToolValue.BooleanValue(task.enabled),
-        "next_fire_at" to nullableLong(task.nextFireAt),
-        "revision" to ToolValue.NumberValue(task.revision.toDouble()),
-        "max_duration_minutes" to ToolValue.NumberValue(task.maxDurationMinutes.toDouble()),
-        "max_tool_rounds" to ToolValue.NumberValue(task.maxToolRounds.toDouble()),
-        "created_at" to ToolValue.NumberValue(task.createdAt.toDouble()),
-        "updated_at" to ToolValue.NumberValue(task.updatedAt.toDouble()),
-    ),
-)
-
-private fun triggerValue(trigger: TaskTrigger): ToolValue.ObjectValue = ToolValue.ObjectValue(
-    linkedMapOf(
-        "kind" to ToolValue.StringValue(trigger.kind.name),
-        "at_millis" to nullableLong(trigger.atMillis),
-        "interval_minutes" to nullableLong(trigger.intervalMinutes),
-        "local_time" to ToolValue.StringValue(trigger.localTime),
-        "weekdays" to ToolValue.ArrayValue(
-            trigger.weekdays.sorted().map { ToolValue.NumberValue(it.toDouble()) },
-        ),
-        "timezone" to ToolValue.StringValue(trigger.zoneId),
-    ),
-)
-
-private fun runValue(run: AutomationRun): ToolValue = toToolValue(run)
-
-private fun nullableString(value: String?): ToolValue =
-    value?.let(ToolValue::StringValue) ?: ToolValue.NullValue
-
-private fun nullableLong(value: Long?): ToolValue =
-    value?.let { ToolValue.NumberValue(it.toDouble()) } ?: ToolValue.NullValue
-
 private fun hasArgument(arguments: ToolArguments, name: String): Boolean = arguments.values.containsKey(name)
 
 private fun stringArg(arguments: ToolArguments, name: String): String? = when (val value = arguments.values[name]) {
@@ -754,96 +556,3 @@ private fun safeMessage(failure: Throwable): String {
 }
 
 private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-
-/** Converts arbitrary runtime values (including AutomationRun) into the tool value tree. */
-private fun toToolValue(value: Any?, depth: Int = 0): ToolValue = when {
-    value == null -> ToolValue.NullValue
-    value is ToolValue -> value
-    value is String -> ToolValue.StringValue(value)
-    value is Boolean -> ToolValue.BooleanValue(value)
-    value is Number -> ToolValue.NumberValue(value.toDouble())
-    value is Enum<*> -> ToolValue.StringValue(value.name)
-    value is Map<*, *> && depth < MAX_VALUE_DEPTH -> ToolValue.ObjectValue(
-        value.entries.associateTo(linkedMapOf()) { (key, item) ->
-            key.toString() to toToolValue(item, depth + 1)
-        },
-    )
-    value is Iterable<*> && depth < MAX_VALUE_DEPTH -> ToolValue.ArrayValue(
-        value.map { toToolValue(it, depth + 1) },
-    )
-    value is Array<*> && depth < MAX_VALUE_DEPTH -> ToolValue.ArrayValue(
-        value.map { toToolValue(it, depth + 1) },
-    )
-    depth < MAX_VALUE_DEPTH -> reflectiveObject(value, depth)
-    else -> ToolValue.StringValue(value.toString())
-}
-
-private fun reflectiveObject(value: Any, depth: Int): ToolValue.ObjectValue {
-    val values = linkedMapOf<String, ToolValue>()
-    value.javaClass.declaredFields
-        .filterNot { Modifier.isStatic(it.modifiers) || it.isSynthetic }
-        .forEach { field ->
-            try {
-                field.isAccessible = true
-                values[field.name] = toToolValue(field.get(value), depth + 1)
-            } catch (_: Exception) {
-                // Host implementation detail; skip values the JVM refuses to expose.
-            }
-        }
-    return ToolValue.ObjectValue(values)
-}
-
-private const val MAX_VALUE_DEPTH = 5
-
-/** Small JSON serializer used for the human/model-readable `json` mirror; no secrets are added. */
-private fun toolValueJson(value: ToolValue): String = buildString { appendToolValue(this, value) }
-
-private fun appendToolValue(out: StringBuilder, value: ToolValue) {
-    when (value) {
-        ToolValue.NullValue -> out.append("null")
-        is ToolValue.StringValue -> out.append(jsonQuote(value.value))
-        is ToolValue.NumberValue -> {
-            val number = value.value
-            if (number.isFinite() && number == number.toLong().toDouble()) {
-                out.append(number.toLong())
-            } else {
-                out.append(number)
-            }
-        }
-        is ToolValue.BooleanValue -> out.append(value.value)
-        is ToolValue.ArrayValue -> {
-            out.append('[')
-            value.values.forEachIndexed { index, item ->
-                if (index > 0) out.append(',')
-                appendToolValue(out, item)
-            }
-            out.append(']')
-        }
-        is ToolValue.ObjectValue -> {
-            out.append('{')
-            var first = true
-            value.values.forEach { (key, item) ->
-                if (!first) out.append(',')
-                first = false
-                out.append(jsonQuote(key)).append(':')
-                appendToolValue(out, item)
-            }
-            out.append('}')
-        }
-    }
-}
-
-private fun jsonQuote(value: String): String = buildString {
-    append('"')
-    value.forEach { character ->
-        when (character) {
-            '"' -> append("\\\"")
-            '\\' -> append("\\\\")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            '\t' -> append("\\t")
-            else -> if (character.code < 0x20) append("\\u%04x".format(character.code)) else append(character)
-        }
-    }
-    append('"')
-}

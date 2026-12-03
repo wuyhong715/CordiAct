@@ -71,11 +71,11 @@ internal fun WorkspacePackageManagement(
     val agentPackageOffer = app.authoredPackagePreviews.current.collectAsStateWithLifecycle().value
         ?.takeIf { it.workspaceId == workspaceId }
     val catalogLoad by produceState<Result<com.cordiact.app.plugin.AndroidUserCatalogs>?>(null, app) {
-        value = runInterruptible(Dispatchers.IO) { runCatching { checkNotNull(app.userSignedCatalogs) } }
+        value = runInterruptible(Dispatchers.IO) { runCatching { checkNotNull(app.extensionPackages.userSignedCatalogs) } }
     }
     val userCatalogs = catalogLoad?.getOrNull()
     val customDirectories = userCatalogs?.directories?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val apkDirectory = app.signedCatalogAccess
+    val apkDirectory = app.extensionPackages.signedCatalogAccess
     val directories = listOfNotNull(apkDirectory) + customDirectories.map { it.access }
     var directorySource by rememberSaveable(workspaceId) { mutableStateOf<String?>(null) }
     val activeDirectory = directories.firstOrNull { it.trustSourceId == directorySource } ?: directories.firstOrNull()
@@ -193,7 +193,7 @@ internal fun WorkspacePackageManagement(
     fun previewTrial(record: AuthoredPluginInstalledRecord) {
         trials = null
         start {
-            val read = { app.readSavedTrialPackage(workspaceId, record) }
+            val read = { app.sessionPluginActions.readSavedTrialPackage(workspaceId, record) }
             val preview = runInterruptible(Dispatchers.IO) { page.previewSavedTrial(read) }
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) pending = PackagePrompt.Import(preview, read)
         }
@@ -268,7 +268,7 @@ internal fun WorkspacePackageManagement(
     }
     TextButton(enabled = !controlsBlocked, onClick = {
         start {
-            val entries = runInterruptible(Dispatchers.IO) { app.listSavedTrialsForPackage(workspaceId) }
+            val entries = runInterruptible(Dispatchers.IO) { app.sessionPluginActions.listSavedTrialsForPackage(workspaceId) }
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) trials = entries
         }
     }) { Text("从已保存试用版本转包") }
@@ -283,7 +283,7 @@ internal fun WorkspacePackageManagement(
         }) { Text("预览 Agent 提交的插件包 · ${offer.manifest.title}") }
     }
     Text("导入或转包只保存批准版本，不会运行插件。", style = MaterialTheme.typography.bodySmall)
-    if (app.signedCatalogPolicyInvalid) {
+    if (app.extensionPackages.signedCatalogPolicyInvalid) {
         Text("此构建的签名目录配置无效；无法导入、启动或导出可能占用受控包名的声明包。",
             color = MaterialTheme.colorScheme.error)
     }
@@ -352,7 +352,7 @@ internal fun WorkspacePackageManagement(
         UserSignedCatalogControls(app, page, store, customDirectories,
             blocked = blocked || busy || signedBusy || pickerRequested || exportRequest != null ||
                 pendingWorkflow != null || pending != null || trials != null,
-            canImport = !app.signedCatalogPolicyInvalid,
+            canImport = !app.extensionPackages.signedCatalogPolicyInvalid,
             onBusy = { catalogConfigurationBusy = it; publishBusy() },
             onAdded = { directorySource = it },
         )
@@ -369,7 +369,7 @@ internal fun WorkspacePackageManagement(
     activeDirectory?.let { access -> key(access) {
         SignedPackageDirectoryPanel(
             trustSourceId = access.trustSourceId, page = page,
-            blocked = app.signedCatalogPolicyInvalid || blocked || busy || catalogConfigurationBusy || pickerRequested ||
+            blocked = app.extensionPackages.signedCatalogPolicyInvalid || blocked || busy || catalogConfigurationBusy || pickerRequested ||
                 exportRequest != null || pending != null || pendingWorkflow != null || trials != null,
             onBusy = { signedBusy = it; publishBusy() },
             onPreview = { preview ->

@@ -438,7 +438,7 @@ class ExperienceViewModel(private val app: CordiActApplication) : ViewModel() {
                         try {
                             app.workspaceManager.select(snapshot.workspace.id)
                             app.selectForegroundSession(snapshot.selected.id)
-                            app.workspaceExtensionPackages.enterWorkspace(snapshot.workspace.id)
+                            app.extensionPackages.workspacePackages.enterWorkspace(snapshot.workspace.id)
                         } catch (failure: Exception) {
                             runCatching { app.workspaceManager.select(previous) }
                             throw failure
