@@ -31,6 +31,7 @@ import com.cordiact.core.conversation.normalizeSessionTitle
 import com.cordiact.core.development.ProjectPatchReviewStore
 import com.cordiact.core.jobs.JobSnapshot
 import com.cordiact.core.subagent.AgentRunRecord
+import com.cordiact.core.subagent.ChildNotice
 import com.cordiact.core.subagent.ChildRunState
 import org.json.JSONObject
 import java.util.UUID
@@ -90,8 +91,12 @@ class AndroidConversationSessionStore(
 
     override fun put(run: AgentRunRecord) = agentRuns.put(run)
     override fun updateState(sessionId: String, state: ChildRunState, diagnostic: String?) = agentRuns.updateState(sessionId, state, diagnostic)
+    override fun updateState(sessionId: String, state: ChildRunState, diagnostic: String?, notice: ChildNotice?) =
+        agentRuns.updateState(sessionId, state, diagnostic, notice)
     override fun runOf(sessionId: String) = agentRuns.runOf(sessionId)
     override fun runsOf(parentSessionId: String) = agentRuns.runsOf(parentSessionId)
+    override fun pendingNotices() = agentRuns.pendingNotices()
+    override fun acknowledgeNotices(parentSessionId: String, ids: List<String>) = agentRuns.acknowledgeNotices(parentSessionId, ids)
     override fun abortRunning() = agentRuns.abortRunning()
 
     override fun insert(record: CompactionRecord) = compactions.insert(record)

@@ -55,6 +55,8 @@ class BackgroundSubagentRuntime(
      * head of the next one, and decide whether an idle Session should be woken.
      */
     private val onReportQueued: ((ChildNotice) -> Unit)? = null,
+    /** Projects active child runs onto the host's foreground execution/notification surface. */
+    private val onPresenceChanged: ((Set<String>) -> Unit)? = null,
     private val executor: ExecutorService = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "cordiact-subagent-bg").apply { isDaemon = true }
     },
@@ -67,6 +69,9 @@ class BackgroundSubagentRuntime(
 
     internal fun onEnable() {
         completionLock.withLock { if (activation == null) activation = Any() }
+        // Rehydrate terminal reports produced by a previous process before any parent turn can
+        // inspect this source. The durable outbox makes this idempotent by notice id.
+        runs.pendingNotices().forEach(::enqueue)
     }
 
     internal fun onDisable() {
@@ -74,6 +79,7 @@ class BackgroundSubagentRuntime(
             activation = null
             completionChanged.signalAll()
         }
+        publishPresence()
     }
 
     /** In-flight work for this process only; the durable record is what survives a restart. */
@@ -179,6 +185,7 @@ class BackgroundSubagentRuntime(
         }
         val run = LiveRun(record, admitted.preset)
         live[admitted.sessionId] = run
+        publishPresence()
 
         // The worker owns the slot until its turn finishes.
         submit(run, admitted, acceptedActivation)
@@ -210,11 +217,21 @@ class BackgroundSubagentRuntime(
         completion: TurnCompletion,
         acceptedActivation: Any,
     ) {
+        var watchdog: Thread? = null
         try {
             synchronized(run) {
                 if (run.closed) return
                 run.worker = Thread.currentThread()
             }
+            watchdog = Thread {
+                val delay = (clockMillis() + limits.runTimeoutMillis - clockMillis()).coerceAtLeast(1)
+                try {
+                    Thread.sleep(delay)
+                    synchronized(run) { if (!run.completion.settled) run.worker?.interrupt() }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }.apply { isDaemon = true; name = "cordiact-subagent-watchdog"; start() }
             val result = runtime.execute(admitted, clockMillis() + limits.runTimeoutMillis) {
                 activation === acceptedActivation && !run.closed
             }
@@ -225,6 +242,7 @@ class BackgroundSubagentRuntime(
         } catch (failure: Exception) {
             settle(run, null, failure.message ?: "The delegated turn failed")
         } finally {
+            runCatching { watchdog?.interrupt() }
             synchronized(run) { run.worker = null }
             finish(completion)
         }
@@ -236,11 +254,17 @@ class BackgroundSubagentRuntime(
             run.result = result
             run.state = if (result?.stop == ToolLoopStop.COMPLETED) ChildRunState.COMPLETED else ChildRunState.FAILED
             run.diagnostic = diagnostic
-            runs.updateState(run.childSessionId, run.state,
-                (diagnostic ?: result?.text).takeIf { run.state == ChildRunState.FAILED })
-            completionNotice(run, result)
+            val notice = completionNotice(run, result)
+            runs.updateState(
+                run.childSessionId,
+                run.state,
+                (diagnostic ?: result?.text).takeIf { run.state == ChildRunState.FAILED },
+                notice,
+            )
+            notice
         }
         enqueue(notice)
+        publishPresence()
     }
 
     private fun finish(completion: TurnCompletion) {
@@ -334,6 +358,7 @@ class BackgroundSubagentRuntime(
                 run.state = ChildRunState.CLOSED
                 signalSettled(run.completion)
             }
+            publishPresence()
             describe(run)
         }
     }
@@ -382,6 +407,7 @@ class BackgroundSubagentRuntime(
             run.completion = TurnCompletion()
             run.state = ChildRunState.RUNNING
             submit(run, (admission as SubagentRuntime.Admission.Admitted).child, acceptedActivation)
+            publishPresence()
             describe(run)
         }
     }
@@ -421,6 +447,7 @@ class BackgroundSubagentRuntime(
 
     override fun acknowledgeNotices(parentSessionId: String, ids: List<String>) {
         if (ids.isEmpty()) return
+        runs.acknowledgeNotices(parentSessionId, ids)
         synchronized(pending) {
             pending[parentSessionId]?.removeAll { it.id in ids }
             if (pending[parentSessionId]?.isEmpty() == true) pending.remove(parentSessionId)
@@ -429,20 +456,9 @@ class BackgroundSubagentRuntime(
 
     override fun recoverAbandonedRuns(): List<AgentRunRecord> {
         val abandoned = runs.abortRunning()
-        abandoned.forEach { record ->
-            enqueue(
-                ChildNotice(
-                    id = "abandoned:${record.sessionId}",
-                    parentSessionId = record.parentSessionId,
-                    childSessionId = record.sessionId,
-                    label = record.label,
-                    state = ChildRunState.ABORTED,
-                    summary = "A delegated task did not finish: the app was closed while " +
-                        "\"${record.label}\" was still running.",
-                    body = "Its Session still holds everything it wrote before the app stopped.",
-                ),
-            )
-        }
+        // The durable store includes both newly-aborted runs and terminal runs whose notice was
+        // queued by a previous process but never acknowledged by a parent turn.
+        runs.pendingNotices().forEach(::enqueue)
         return abandoned
     }
 
@@ -502,14 +518,23 @@ class BackgroundSubagentRuntime(
     }
 
     private fun enqueue(notice: ChildNotice) {
-        synchronized(pending) {
+        val added = synchronized(pending) {
             val list = pending.getOrPut(notice.parentSessionId) { mutableListOf() }
-            // Acknowledgements identify one attempt, including when a child has already restarted.
-            list.removeAll { it.id == notice.id }
-            list += notice
+            if (list.any { it.id == notice.id }) false else {
+                list += notice
+                true
+            }
         }
+        if (!added) return
         // Outside the lock: the host may start a turn from here, and that must not run while the
         // queue is held.
         runCatching { onReportQueued?.invoke(notice) }
+    }
+
+    private fun publishPresence() {
+        onPresenceChanged?.invoke(
+            live.values.filter { it.state == ChildRunState.RUNNING && !it.closed }
+                .map { it.childSessionId }.toSet(),
+        )
     }
 }

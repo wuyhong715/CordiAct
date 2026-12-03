@@ -20,6 +20,7 @@ import com.cordiact.core.plugin.PluginToolContributions
 import com.cordiact.core.subagent.AgentRunRecord
 import com.cordiact.core.subagent.AgentRunStore
 import com.cordiact.core.subagent.BackgroundLimits
+import com.cordiact.core.subagent.ChildNotice
 import com.cordiact.core.subagent.CLOSE_CHILD_TOOL_ID
 import com.cordiact.core.subagent.CHILD_MESSAGE_STATUS_TOOL_ID
 import com.cordiact.core.subagent.ChildRun
@@ -103,14 +104,39 @@ private class MemoryRunStore : AgentRunStore, ParentAgentInbox {
         if (state == ChildRunState.CLOSED) pending.removeAll { it.sessionId == sessionId }
     }
 
+    @Synchronized override fun updateState(sessionId: String, state: ChildRunState, diagnostic: String?, notice: ChildNotice?) {
+        val existing = rows[sessionId] ?: return
+        rows[sessionId] = existing.copy(state = state, diagnostic = diagnostic, notice = notice ?: existing.notice,
+            noticeAcknowledged = if (notice == null) existing.noticeAcknowledged else false)
+        if (state == ChildRunState.CLOSED) pending.removeAll { it.sessionId == sessionId }
+    }
+
     override fun runOf(sessionId: String) = rows[sessionId]
     override fun runsOf(parentSessionId: String) = synchronized(rows) {
         rows.values.filter { it.parentSessionId == parentSessionId }.toList()
     }
 
+    override fun pendingNotices(): List<ChildNotice> = synchronized(rows) {
+        rows.values.filter { it.state != ChildRunState.CLOSED && !it.noticeAcknowledged }
+            .mapNotNull { it.notice }
+    }
+
+    @Synchronized override fun acknowledgeNotices(parentSessionId: String, ids: List<String>) {
+        rows.values.filter { it.parentSessionId == parentSessionId && it.notice?.id in ids }
+            .forEach { rows[it.sessionId] = it.copy(noticeAcknowledged = true) }
+    }
+
     override fun abortRunning(): List<AgentRunRecord> = synchronized(rows) {
         val abandoned = rows.values.filter { it.state == ChildRunState.RUNNING }.toList()
-        abandoned.forEach { rows[it.sessionId] = it.copy(state = ChildRunState.ABORTED) }
+        abandoned.forEach { record ->
+            val notice = ChildNotice(
+                id = "abandoned:${record.sessionId}", parentSessionId = record.parentSessionId,
+                childSessionId = record.sessionId, label = record.label, state = ChildRunState.ABORTED,
+                summary = "A delegated task did not finish: the app was closed while \"${record.label}\" was still running.",
+                body = "Its Session still holds everything it wrote before the app stopped.",
+            )
+            rows[record.sessionId] = record.copy(state = ChildRunState.ABORTED, notice = notice, noticeAcknowledged = false)
+        }
         abandoned
     }
 
@@ -787,6 +813,18 @@ class BackgroundSubagentTest {
 
         assertEquals(1, h.background.pendingNotices(h.root.id).size)
         assertTrue(h.background.pendingNotices(other.id).isEmpty())
+    }
+
+    @Test
+    fun `a fresh runtime rehydrates an unacknowledged terminal notice`() {
+        val h = BackgroundHarness()
+        val run = h.spawn()
+        h.background.waitFor(h.context(), listOf(run.sessionId), 5_000)
+        val first = h.background.pendingNotices(h.root.id).single()
+
+        val restored = BackgroundSubagentRuntime(h.runtime, h.runStore, h.runStore).apply { onEnable() }
+
+        assertEquals(first.id, restored.pendingNotices(h.root.id).single().id)
     }
 
     @Test

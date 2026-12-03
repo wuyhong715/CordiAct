@@ -122,8 +122,23 @@ data class BackgroundLimits(
 interface AgentRunStore {
     fun put(run: AgentRunRecord)
     fun updateState(sessionId: String, state: ChildRunState, diagnostic: String? = null)
+
+    /**
+     * Updates a run and, when supplied, persists the exact notice produced by that attempt in the
+     * same transaction. Keeping these writes together prevents a process death between a terminal
+     * state update and notice publication from leaving the parent with no completion event.
+     */
+    fun updateState(sessionId: String, state: ChildRunState, diagnostic: String?, notice: ChildNotice?) {
+        updateState(sessionId, state, diagnostic)
+    }
     fun runOf(sessionId: String): AgentRunRecord?
     fun runsOf(parentSessionId: String): List<AgentRunRecord>
+
+    /** Notices that have not yet been acknowledged by a parent turn. */
+    fun pendingNotices(): List<ChildNotice> = emptyList()
+
+    /** Marks notices delivered after the parent turn carrying them has started successfully. */
+    fun acknowledgeNotices(parentSessionId: String, ids: List<String>) = Unit
 
     /**
      * Marks every RUNNING row [ChildRunState.ABORTED] and returns them.
@@ -141,6 +156,9 @@ data class AgentRunRecord(
     val state: ChildRunState,
     val startedAtMillis: Long,
     val diagnostic: String? = null,
+    /** Durable delivery receipt for the terminal attempt, if one has been published. */
+    val notice: ChildNotice? = null,
+    val noticeAcknowledged: Boolean = false,
 )
 
 interface BackgroundSubagentService {
