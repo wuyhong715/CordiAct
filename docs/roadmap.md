@@ -10,6 +10,7 @@
 | M3 Codex | 从手机连接已认证 App Server，选择宿主已有线程或新建线程，发送、审批、中断、重连。主机持有文件、线程及执行状态。 | [固定版本真实宿主工作流](../.github/workflows/native-remote.yml)及 `RemoteSessionBackendTest` |
 | M4 Harness | 通过原生 Gateway 连接，可发现、创建和续聊宿主会话。只读 Follow 配置继续使用独立的旧协议。 | 同一真实宿主工作流中的 Harness 问答与历史恢复用例 |
 | M5 持续开发 | 本体项目页展示任务范围、剩余预算、变更状态、验证修订以及相关子 Agent 和作业。进程重启后显式恢复任务授权。 | `ProjectChangeSetsTest` 的预算和恢复用例，以及 M1 的设备夹具 |
+| M6 Cordi 目标和环境 | `/goal` 保存工作区目标，在显式关联的对话中推进。`/目标` 打开目标面板，带正文的旧写法提示如何转换草稿。工作区设置提供模型可读变量及凭据绑定。输入框用 `#` 插入提示词片段或标记重点。 | `WorkbenchCommandTest`、`AndroidWorkspaceGoalStoreTest`、环境变量工具用例、`PromptEmphasisCompletionTest` |
 
 ## 早期路线存档
 

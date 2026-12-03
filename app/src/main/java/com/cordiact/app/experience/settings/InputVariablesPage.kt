@@ -35,8 +35,8 @@ internal fun InputVariablesPage() {
     }
     BackHandler(open || deletion != null) { if (!busy) { open = false; deletion = null } }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("变量原文会随提示词发送给模型。这不是凭证库，请勿保存密码或密钥。", style = MaterialTheme.typography.bodySmall)
-        Button(enabled = !busy, onClick = { original = null; key = ""; value = ""; error = null; open = true }) { Text("新增变量") }
+        Text("在输入框键入 # 选择片段。发送时会将引用替换为片段正文。", style = MaterialTheme.typography.bodySmall)
+        Button(enabled = !busy, onClick = { original = null; key = ""; value = ""; error = null; open = true }) { Text("新增片段") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         entries.forEach { (name, text) ->
             SettingsCard() {
@@ -47,28 +47,28 @@ internal fun InputVariablesPage() {
                 }
             }
         }
-        if (entries.isEmpty()) Text("尚未设置变量。输入 # 可补全；发送时按原文展开。")
+        if (entries.isEmpty() && error == null) Text("暂无片段")
     }
-    if (open) AlertDialog(onDismissRequest = { if (!busy) open = false }, title = { Text(if (original == null) "新增变量" else "编辑变量") },
+    if (open) AlertDialog(onDismissRequest = { if (!busy) open = false }, title = { Text(if (original == null) "新增片段" else "编辑片段") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = key, onValueChange = { key = it }, enabled = !busy && original == null,
                 label = { Text("名称（不含 #）") }, singleLine = true)
             OutlinedTextField(value = value, onValueChange = { value = it }, enabled = !busy,
-                label = { Text("原文（支持多行）") }, minLines = 4, maxLines = 10)
+                label = { Text("片段正文") }, minLines = 4, maxLines = 10)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } }, confirmButton = { TextButton(enabled = !busy, onClick = {
             if (!InputSyntax.validFillKey(key)) { error = "名称须为 1–64 个字母、数字、下划线或连字符"; return@TextButton }
             busy = true
             scope.launch {
                 runCatching { withContext(Dispatchers.IO) {
-                    require(original != null || store.get(key) == null) { "同名变量已存在" }
+                    require(original != null || store.get(key) == null) { "同名片段已存在" }
                     store.set(key, value)
                 } }.onSuccess { open = false; error = null; revision++ }.onFailure { error = it.message ?: "保存失败" }
                 busy = false
             }
         }) { Text(if (busy) "保存中" else "保存") } }, dismissButton = { TextButton(enabled = !busy, onClick = { open = false }) { Text("取消") } })
     deletion?.let { name -> AlertDialog(onDismissRequest = { if (!busy) deletion = null }, title = { Text("删除 #$name？") },
-        text = { Text("已发送的历史内容不受影响。删除后可重新创建变量。") },
+        text = { Text("删除后，新的消息无法展开此片段。") },
         confirmButton = { TextButton(enabled = !busy, onClick = {
             busy = true
             scope.launch {

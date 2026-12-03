@@ -1,5 +1,6 @@
 package com.cordiact.app.remote
 
+import com.cordiact.core.goal.GoalTurnReference
 import com.cordiact.core.remote.RemoteBackendKind
 import com.cordiact.core.remote.RemoteEndpoint
 import com.cordiact.core.remote.RemoteItemKind
@@ -24,7 +25,13 @@ internal data class RemoteDirectorySnapshot(
     val refreshedAt: Long,
 )
 
-internal data class CordiRemoteDraft(val id: String, val owner: String, val target: RemoteTarget, val text: String)
+internal data class CordiRemoteDraft(
+    val id: String,
+    val owner: String,
+    val target: RemoteTarget,
+    val text: String,
+    val goalTurn: GoalTurnReference? = null,
+)
 
 internal class RemoteDirectory(
     private val store: RemoteConnectionStore,
@@ -73,7 +80,8 @@ internal class RemoteDirectory(
     @Synchronized
     private fun publish(owner: String, target: RemoteTarget, text: String, context: ToolInvocationContext) {
         require(isForegroundSession(owner)) { "仅当前前台 Cordi 对话可准备远端消息" }
-        drafts.value = drafts.value + (owner to CordiRemoteDraft(UUID.randomUUID().toString(), owner, target, text))
+        val goalTurn = context.goalTurn?.takeIf { it.workspaceId == target.address.workspace && it.sessionId == owner }
+        drafts.value = drafts.value + (owner to CordiRemoteDraft(UUID.randomUUID().toString(), owner, target, text, goalTurn))
     }
 
     private suspend fun <T> use(address: RemoteAddress, action: suspend (SessionBackend) -> T): T =

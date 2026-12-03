@@ -196,11 +196,46 @@ class CredentialVaultService(
         request: CredentialUseRequest,
         global: Boolean = false,
         purpose: String = "Use credential through the HTTPS adapter",
+    ): CredentialUseResult = use(context, request, global, purpose, null)
+
+    /** Use the saved request once after the standard credential approval. */
+    internal fun useEnvironmentAlias(
+        context: SecurityContext,
+        entry: WorkspaceEnvironmentEntry,
+        purpose: String,
+        requireCurrentBinding: () -> Unit,
+    ): Int {
+        val alias = entry.value as WorkspaceEnvironmentValue.CredentialAlias
+        val request = CredentialUseRequest(alias.credentialId, alias.target, includeResponseBody = false)
+        return use(context, request, global = false, purpose = purpose,
+            binding = EnvironmentUse(entry.name, entry.revision, alias.credentialRevision, requireCurrentBinding)).statusCode
+    }
+
+    private data class EnvironmentUse(
+        val name: String,
+        val revision: String,
+        val credentialRevision: Long,
+        val requireCurrent: () -> Unit,
+    )
+
+    private fun use(
+        context: SecurityContext,
+        rawRequest: CredentialUseRequest,
+        global: Boolean,
+        purpose: String,
+        binding: EnvironmentUse?,
     ): CredentialUseResult {
-        require(request.adapterId == "https_request") { "unsupported credential adapter: ${request.adapterId}" }
+        require(rawRequest.adapterId == "https_request") { "unsupported credential adapter: ${rawRequest.adapterId}" }
         val executor = httpExecutor ?: throw ControlledUseUnavailableException("HTTPS controlled-use adapter is not configured")
         val scope = scopeFor(context, global)
-        val approvedRecord = requireRecord(request.credentialId, scope)
+        val approvedRecord = requireRecord(rawRequest.credentialId, scope)
+        val request = if (binding == null) rawRequest else {
+            binding.requireCurrent()
+            checkEligibleAlias(approvedRecord, binding.credentialRevision)
+            if (approvedRecord.type == CredentialType.API_KEY) {
+                rawRequest.copy(authMode = CredentialAuthMode.HEADER, headerName = "X-API-Key")
+            } else rawRequest.copy(authMode = CredentialAuthMode.BEARER)
+        }
         val intent = intent(
             context = context,
             operation = CredentialOperation.USE,
@@ -219,6 +254,8 @@ class CredentialVaultService(
                 request.authMode.name,
                 request.headerName ?: "",
                 request.body?.let { commitment.commitBytes(it.toByteArray(Charsets.UTF_8)) } ?: "",
+                binding?.name.orEmpty(),
+                binding?.revision.orEmpty(),
             ),
             sanitizedArguments = buildMap {
                 put("credentialId", request.credentialId)
@@ -226,17 +263,40 @@ class CredentialVaultService(
                 put("target", request.target.canonical())
                 put("authMode", request.authMode.name)
                 request.headerName?.let { put("headerName", it) }
+                binding?.let {
+                    put("credentialAlias", it.name)
+                    put("bindingRevision", it.revision)
+                }
             },
             payloadShape = "controlled-use",
         )
         // A network send is not rollbackable; record EXECUTION_STARTED before it and let the
         // terminal audit failure surface as UNKNOWN instead of pretending the request was undone.
-        return gate.run(context, intent, transactional = false) {
+        return gate.run(context, intent, toolId = if (binding == null) "credential-vault" else WorkspaceEnvironmentToolIds.USE,
+            transactional = false) {
             val record = requireRecord(request.credentialId, scope)
+            if (binding != null) checkEligibleAlias(record, binding.credentialRevision)
             check(record.revision == intent.expectedRevision) { "STALE_REVISION" }
             val payload = decryptPayload(record)
-            executor.execute(payload, request.copy(credentialType = record.type))
+            try {
+                if (binding != null) {
+                    binding.requireCurrent()
+                    checkEligibleAlias(requireRecord(request.credentialId, scope), binding.credentialRevision)
+                }
+                executor.execute(payload, request.copy(credentialType = record.type))
+            } finally {
+                if (binding != null) (payload as? CredentialPayload.Secret)?.bytes?.fill(0)
+            }
         }
+    }
+
+    private fun checkEligibleAlias(record: StoredCredential, expectedRevision: Long) {
+        if (record.revision != expectedRevision) {
+            throw com.cordiact.core.security.SecurityDeniedException("ENVIRONMENT_CREDENTIAL_REVISION_CHANGED")
+        }
+        if (record.type !in setOf(CredentialType.API_KEY, CredentialType.BEARER_TOKEN) || record.disabledAt != null ||
+            record.expiresAt?.isAfter(clock.now()) == false
+        ) throw com.cordiact.core.security.SecurityDeniedException("ENVIRONMENT_CREDENTIAL_UNAVAILABLE")
     }
 
     private fun createRecord(scope: CredentialScope, request: CredentialWriteRequest): CredentialSummary {

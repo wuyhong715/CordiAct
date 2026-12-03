@@ -12,6 +12,9 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
         toolId.startsWith("extension.authored.") || com.cordiact.core.plugin.AuthoredPluginNames.isOwner(ownerPluginId) ->
             if (com.cordiact.core.plugin.AuthoredPluginNames.isPureTool(toolId, ownerPluginId)) ToolEffectClass.PURE
             else ToolEffectClass.UNKNOWN
+        ownerPluginId == com.cordiact.core.security.CREDENTIAL_VAULT_PLUGIN_ID &&
+            toolId in setOf(com.cordiact.core.vault.WorkspaceEnvironmentToolIds.LIST,
+                com.cordiact.core.vault.WorkspaceEnvironmentToolIds.READ) -> ToolEffectClass.BOUNDED_WORKSPACE_READ
         ownerPluginId == com.cordiact.core.security.CREDENTIAL_VAULT_PLUGIN_ID -> ToolEffectClass.CREDENTIAL
         toolId.startsWith("security_audit_") -> ToolEffectClass.PURE
         toolId in setOf("job_list", "job_output", "job_probe", "tool_output_read", "skill.open") -> ToolEffectClass.WORKSPACE_READ

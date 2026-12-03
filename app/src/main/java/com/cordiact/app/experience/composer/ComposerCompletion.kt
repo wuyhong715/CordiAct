@@ -22,6 +22,11 @@ import com.cordiact.core.composer.WorkbenchCommand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun emphasisCompletion(target: InputCompletionTarget): InputCompletionCandidate? {
+    if (target.kind != '#' || target.endExclusive != target.start + 1) return null
+    return InputCompletionCandidate("标为重点", "重点: ", "在消息中插入可编辑的重点标记")
+}
+
 @Composable
 internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, workspaceId: String?, text: String,
     enabled: Boolean, onText: (String) -> Unit, onSubmit: () -> Unit, maxLines: Int = 6, compact: Boolean = false,
@@ -39,10 +44,13 @@ internal fun CompletionEditor(app: CordiActApplication?, sessionId: String, work
     LaunchedEffect(snapshot, sessionId, workspaceId, enabled, dismissed, commandRevision, workbenchCommands) {
         candidates = emptyList(); candidateOwner = null; selected = 0
         if (target != null && snapshot != dismissed && workspaceId != null) {
-            val builtIn = if (target.kind == '/') workbenchCommands.filter {
-                it.invocation.startsWith(snapshot.text.substring(target.start, target.endExclusive), ignoreCase = true)
-            }.map { InputCompletionCandidate(it.invocation, it.invocation + " ", "${it.description} ${it.usage}".trim()) }
-            else emptyList()
+            val builtIn = when (target.kind) {
+                '/' -> workbenchCommands.filter {
+                    it.invocation.startsWith(snapshot.text.substring(target.start, target.endExclusive), ignoreCase = true)
+                }.map { InputCompletionCandidate(it.invocation, it.invocation + " ", "${it.description} ${it.usage}".trim()) }
+                '#' -> if (app == null) emptyList() else listOfNotNull(emphasisCompletion(target))
+                else -> emptyList()
+            }
             val registered = if (app == null) emptyList() else withContext(Dispatchers.IO) {
                 runCatching {
                     val registry = app.conversationCatalog.interactionPlugin.commandRegistry

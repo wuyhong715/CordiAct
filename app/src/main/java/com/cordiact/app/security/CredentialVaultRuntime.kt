@@ -18,8 +18,12 @@ import com.cordiact.core.tool.ToolDefinitionRegistry
 import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.vault.CredentialToolset
+import com.cordiact.core.vault.CredentialScope
+import com.cordiact.core.vault.CredentialType
 import com.cordiact.core.vault.CredentialVaultService
 import com.cordiact.core.vault.SecurityContextResolver
+import com.cordiact.core.vault.WorkspaceEnvironmentToolset
+import com.cordiact.core.vault.WorkspaceEnvironmentValue
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -35,6 +39,7 @@ class CredentialVaultRuntime private constructor(
     approvalGateway: com.cordiact.core.action.ApprovalGateway,
 ) {
     val profileStore = SecurityProfileStore(context)
+    internal val environmentStore = AndroidWorkspaceEnvironment(context)
     val sensitivePayloads = com.cordiact.core.security.SensitivePayloadRegistry()
     val auditSigner = AndroidAuditSigner()
     val database = AndroidSecurityDatabase(context.applicationContext, auditSigner)
@@ -174,9 +179,30 @@ class CredentialVaultRuntime private constructor(
     )
     val auditToolset = com.cordiact.core.security.SecurityAuditToolset(database, resolver)
 
-    fun registerTools(registry: ToolDefinitionRegistry) {
+    fun registerTools(registry: ToolDefinitionRegistry, isCurrentEnvironmentSession: (String, String) -> Boolean) {
         toolset.register(registry)
         auditToolset.register(registry)
+        WorkspaceEnvironmentToolset(environmentStore, service, resolver, isCurrentEnvironmentSession).register(registry)
+    }
+
+    internal data class EnvironmentCredential(val id: String, val revision: Long, val type: CredentialType)
+
+    /** Metadata needed by the settings picker. No protected record labels, notes or payloads. */
+    internal fun environmentCredentials(workspaceId: String): List<EnvironmentCredential> {
+        val now = java.time.Instant.now()
+        return database.list(CredentialScope.Workspace(workspaceId)).filter {
+            it.type in setOf(CredentialType.API_KEY, CredentialType.BEARER_TOKEN) &&
+                it.disabledAt == null && it.expiresAt?.isAfter(now) != false
+        }.map { EnvironmentCredential(it.id, it.revision, it.type) }
+    }
+
+    internal fun updateEnvironment(workspaceId: String, name: String, expectedRevision: String?, value: WorkspaceEnvironmentValue?) {
+        if (value is WorkspaceEnvironmentValue.CredentialAlias) {
+            require(environmentCredentials(workspaceId).any { it.id == value.credentialId && it.revision == value.credentialRevision }) {
+                "ENVIRONMENT_CREDENTIAL_REVISION_CHANGED"
+            }
+        }
+        environmentStore.update(workspaceId, name, expectedRevision, value)
     }
 
     /**

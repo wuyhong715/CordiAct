@@ -156,9 +156,14 @@ class RemoteWorkbenchModelTest {
 
             model.edit("")
             var accepted = 0
-            model.sendConfirmed(target, "edited text") { accepted++ }
+            var settled = 0
+            model.sendConfirmed(target, "edited text", settled = { settled++ }) {
+                assertEquals(1, settled)
+                accepted++
+            }
             model.sendConfirmed(target, "double click") { accepted++ }
             model.awaitIdle()
+            assertEquals(1, settled)
             assertEquals(1, accepted)
             assertEquals(listOf("thread" to "edited text"), backend.sent)
         }

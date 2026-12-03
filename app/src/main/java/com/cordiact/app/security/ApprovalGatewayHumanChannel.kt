@@ -33,6 +33,12 @@ class ApprovalGatewayHumanChannel(
                     intent.sanitizedArguments.forEach { (name, value) -> put(name, value) }
                 } else {
                     put("凭证", intent.credentialId ?: "(列表/新建)")
+                    intent.sanitizedArguments["credentialAlias"]?.let { alias ->
+                        put("环境变量", alias)
+                        intent.sanitizedArguments["bindingRevision"]?.let { put("绑定版本", it) }
+                        val header = intent.sanitizedArguments["headerName"] ?: "Authorization（Bearer）"
+                        put("认证请求头", header)
+                    }
                 }
                 intent.expectedRevision?.let { put("版本", it.toString()) }
                 put("Agent 声称用途", intent.declaredPurpose.ifBlank { "(未提供)" })

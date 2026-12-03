@@ -388,6 +388,8 @@ data class CredentialUseRequest(
     val body: String? = null,
     /** Filled by the vault service from the stored record; never trusted from the model. */
     val credentialType: CredentialType? = null,
+    /** A bound environment alias can consume status only, even if the service echoes its secret. */
+    val includeResponseBody: Boolean = true,
 )
 
 data class CredentialUseResult(

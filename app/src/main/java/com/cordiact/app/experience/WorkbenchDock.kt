@@ -74,6 +74,7 @@ internal fun MobileActivityDialog(
     onDismiss: () -> Unit,
     onOpenSession: (String) -> Unit,
     onCancelJob: (String) -> Unit,
+    onOpenGoal: (() -> Unit)? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -83,6 +84,7 @@ internal fun MobileActivityDialog(
                 Modifier.fillMaxWidth().heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                onOpenGoal?.let { open -> item { TextButton(onClick = open) { Text("工作区目标") } } }
                 if (activity.agents.isEmpty() && activity.jobs.isEmpty()) {
                     item { Text("当前没有后台活动", style = MaterialTheme.typography.bodySmall) }
                 }

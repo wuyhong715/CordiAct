@@ -243,7 +243,6 @@ class BundledConversationPlugins private constructor(
     }
     val fillValueStore: MutableFillValueStore get() = fillValues
     var manualCompactionExecutor: InteractionCommandExecutor? = null
-    var targetTaskExecutor: InteractionCommandExecutor? = null
     lateinit var interactionPlugin: InteractionPlugin
         private set
     lateinit var interactionDirectory: AndroidInteractionDirectory
@@ -628,7 +627,10 @@ class BundledConversationPlugins private constructor(
         )
         val sessionManager = SessionManagerPlugin(conversationStore, workspaceManager,
             invalidateSessionResources = invalidateSessionResources)
-        val commandRegistry = InteractionCommandRegistry { context ->
+        val commandRegistry = InteractionCommandRegistry(
+            reservedNames = setOf(com.cordiact.core.composer.WorkbenchCommand.GOAL.verb,
+                com.cordiact.core.composer.WorkbenchCommand.GOAL_VIEW.verb),
+        ) { context ->
             val session = sessionManager.getSession(context.sessionId)
             session != null && session.workspaceId == context.workspaceId &&
                 session.kind == com.cordiact.core.conversation.SessionKind.USER && session.archivedAtMillis == null &&
@@ -648,18 +650,6 @@ class BundledConversationPlugins private constructor(
             authorization = interactionAuthorization,
         )
         val builtInCommands = listOf(
-            CommandDescriptor(
-                id = "core.interaction.target",
-                name = "目标",
-                ownerPluginId = INTERACTION_PLUGIN_ID,
-                allowedMentionTypes = MentionType.entries.toSet(),
-                requiredCapabilities = setOf("interaction.execute"),
-                requiresMention = false,
-                executor = InteractionCommandExecutor { envelope, modelId, submitter, onEvent ->
-                    requireNotNull(targetTaskExecutor) { "自动化任务执行器尚未就绪" }
-                        .execute(envelope, modelId, submitter, onEvent)
-                },
-            ),
             CommandDescriptor(
                 id = "core.interaction.compact",
                 name = "compact",

@@ -60,12 +60,13 @@ internal data class OverviewEntry(val title: String, val glyph: GlyphName, val r
 internal data class OverviewCategory(val title: String, val entries: List<OverviewEntry>)
 internal val settingsCatalog = listOf(
     OverviewCategory("工作区", listOf(OverviewEntry("项目指令", GlyphName.File, SettingsRoute.PROJECT_INSTRUCTIONS),
+        OverviewEntry("环境变量", GlyphName.Code, SettingsRoute.WORKSPACE_ENVIRONMENT),
         OverviewEntry("工作区记忆", GlyphName.File, SettingsRoute.MEMORY),
         OverviewEntry("提供商声明", GlyphName.File, SettingsRoute.PROVIDER_DRAFTS),
         OverviewEntry("MCP 声明", GlyphName.File, SettingsRoute.MCP_DRAFTS),
         OverviewEntry("工具策略", GlyphName.File, SettingsRoute.WORKSPACE_TOOLS))),
     OverviewCategory("Agent", listOf(OverviewEntry("Agent 预设", GlyphName.AgentPreset, SettingsRoute.AGENT_PRESETS))),
-    OverviewCategory("输入", listOf(OverviewEntry("预设变量", GlyphName.Code, SettingsRoute.INPUT_VARIABLES))),
+    OverviewCategory("输入", listOf(OverviewEntry(SettingsRoute.INPUT_VARIABLES.title, GlyphName.Code, SettingsRoute.INPUT_VARIABLES))),
     OverviewCategory("模型与服务", listOf(
         OverviewEntry("模型提供商", GlyphName.Link, SettingsRoute.PROVIDERS),
         OverviewEntry("模型角色", GlyphName.Sparkle, SettingsRoute.ROLES),
@@ -103,7 +104,8 @@ internal val settingsDirectory = listOf(
 )
 
 internal fun settingsDirectoryRoute(route: SettingsRoute): SettingsRoute = when (route) {
-    SettingsRoute.AGENT_PRESETS, SettingsRoute.AGENT_PRESET_EDITOR, SettingsRoute.PROJECT_INSTRUCTIONS, SettingsRoute.MEMORY -> SettingsRoute.WORKSPACE_DEFAULTS
+    SettingsRoute.AGENT_PRESETS, SettingsRoute.AGENT_PRESET_EDITOR, SettingsRoute.PROJECT_INSTRUCTIONS,
+    SettingsRoute.WORKSPACE_ENVIRONMENT, SettingsRoute.MEMORY -> SettingsRoute.WORKSPACE_DEFAULTS
     SettingsRoute.PROVIDER_DRAFTS, SettingsRoute.PROVIDERS, SettingsRoute.ADD, SettingsRoute.DETAIL, SettingsRoute.ROLES -> SettingsRoute.MODELS
     SettingsRoute.WORKSPACE_PACKAGES, SettingsRoute.WORKSPACE_PACKAGE_DESCRIPTION, SettingsRoute.PLUGIN_DIAGNOSTICS, SettingsRoute.WORKSPACE_TOOLS,
     SettingsRoute.MCP_DRAFTS, SettingsRoute.CONNECTIONS, SettingsRoute.MCP, SettingsRoute.SSH, SettingsRoute.SEARCH -> SettingsRoute.PLUGINS
@@ -144,7 +146,7 @@ internal fun SettingsBranch(route: SettingsRoute, navigate: (SettingsRoute) -> U
             ),
         )
         SettingsRoute.APP_PREFERENCES -> listOf("应用" to listOf(
-            Triple(SettingsRoute.INPUT_VARIABLES, "预设变量", "输入与快捷变量"),
+            Triple(SettingsRoute.INPUT_VARIABLES, SettingsRoute.INPUT_VARIABLES.title, "用 # 插入常用提示词"),
             Triple(SettingsRoute.ATTACHMENTS, "附件限制", "大小、数量和文件类型"),
             Triple(SettingsRoute.USAGE, "用量与统计", "调用、模型及令牌统计"),
             Triple(SettingsRoute.TASKS, "自动化任务", "查看工作区中的任务"),

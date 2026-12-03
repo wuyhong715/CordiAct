@@ -5,9 +5,11 @@ import java.util.Collections
 
 /** Host-owned command directory. Aliases never shadow another registration in the same view. */
 class InteractionCommandRegistry(
+    reservedNames: Set<String> = emptySet(),
     // The caller supplies a persisted, usable session-to-workspace check; no check means global only.
     private val isLiveContext: (InteractionContext) -> Boolean = { false },
 ) {
+    private val reserved = reservedNames.mapTo(hashSetOf()) { it.lowercase() }
     private class Registration(
         val descriptor: CommandDescriptor,
         val publisher: PluginContext?,
@@ -51,7 +53,7 @@ class InteractionCommandRegistry(
         localText: String?,
     ): CommandDescriptor {
         val snapshot = descriptor.copy(
-            aliases = Collections.unmodifiableSet(descriptor.aliases.toSet()),
+            aliases = Collections.unmodifiableSet(descriptor.aliases.filterNot(::isReserved).toSet()),
             allowedMentionTypes = Collections.unmodifiableSet(descriptor.allowedMentionTypes.toSet()),
             requiredCapabilities = Collections.unmodifiableSet(descriptor.requiredCapabilities.toSet()),
         )
@@ -104,7 +106,7 @@ class InteractionCommandRegistry(
     /** Main-thread half of an already checked session action; does not perform a storage read. */
     @Synchronized
     internal fun remainsPublishedLocalPrimary(command: CommandDescriptor, publisher: PluginContext): Boolean =
-        publisher.isContributionActive() && registrations.any {
+        !isReserved(command.name) && publisher.isContributionActive() && registrations.any {
             it.publisher === publisher && it.descriptor === command && it.localText != null && it.admitted()
         }
 
@@ -115,6 +117,7 @@ class InteractionCommandRegistry(
         visibleRegistrations(context, name).map { it.descriptor }
 
     private fun visibleRegistrations(context: InteractionContext?, name: String?): List<Registration> {
+        if (name != null && isReserved(name)) return emptyList()
         // Do not read host storage to resolve a global-only view. Never hold the registry lock
         // across the persisted-session check, and sample publication after it returns.
         val needsScopedContext = context != null && synchronized(this) {
@@ -126,6 +129,7 @@ class InteractionCommandRegistry(
             val publication = mutableMapOf<PluginContext, Boolean>()
             registrations.asSequence().filter { registration ->
                 (name == null || name in registration.names) &&
+                    !isReserved(registration.descriptor.name) &&
                     (!registration.requiresOwnerSwitch || registration.descriptor.ownerPluginId in enabledOwners) &&
                     registration.belongsTo(scopedContext) &&
                     (registration.publisher?.let { publisher ->
@@ -134,4 +138,6 @@ class InteractionCommandRegistry(
             }.toList()
         }
     }
+
+    private fun isReserved(name: String): Boolean = name.lowercase() in reserved
 }

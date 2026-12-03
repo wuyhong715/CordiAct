@@ -130,7 +130,7 @@ internal class RemoteWorkbenchModel(
         else runCommand { invoke(parsed.first, parsed.second) }
     }
 
-    fun sendConfirmed(target: RemoteTarget, text: String, accepted: () -> Unit) = runCommand {
+    fun sendConfirmed(target: RemoteTarget, text: String, settled: () -> Unit = {}, accepted: () -> Unit) = runCommand {
         val session = requireNotNull(mutable.value.session)
         check(address == target.address && session.id == target.id && session.directory == target.directory &&
             session.writable && mutable.value.connected) { "确认的目标已变化，请重新打开会话" }
@@ -140,10 +140,10 @@ internal class RemoteWorkbenchModel(
         check(store.draft(key).isBlank()) { "请先处理该会话的已有草稿" }
         store.edit(key, text)
         mutable.value = mutable.value.copy(draft = text)
-        sendText(text, accepted)
+        sendText(text, accepted, settled)
     }
 
-    private suspend fun sendText(text: String, accepted: () -> Unit = {}) {
+    private suspend fun sendText(text: String, accepted: () -> Unit = {}, settled: () -> Unit = {}) {
         val before = mutable.value
         val session = requireNotNull(before.session)
         val key = requireNotNull(currentKey())
@@ -152,7 +152,11 @@ internal class RemoteWorkbenchModel(
         reconciledKey = null
         withContext(Dispatchers.IO) { store.markSending(key) }
         mutable.value = mutable.value.copy(uncertain = true, historyChecked = false)
-        withContext(Dispatchers.IO) { client.send(session.id, text); store.settle(key, clearDraft = true) }
+        withContext(Dispatchers.IO) {
+            client.send(session.id, text)
+            store.settle(key, clearDraft = true)
+            settled()
+        }
         accepted()
         mutable.value = mutable.value.copy(draft = "", uncertain = false)
     }

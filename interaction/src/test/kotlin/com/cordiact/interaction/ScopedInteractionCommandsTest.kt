@@ -14,7 +14,7 @@ class ScopedInteractionCommandsTest {
     private val a2 = InteractionContext("a2", "a")
     private val b1 = InteractionContext("b1", "b")
     private val live = mutableSetOf(a1, a2, b1)
-    private val registry = InteractionCommandRegistry(live::contains)
+    private val registry = InteractionCommandRegistry(reservedNames = setOf("goal", "目标"), isLiveContext = live::contains)
     private val adapter = PluginCommandContributions(registry)
     private val kernel = PluginKernel()
     private val directory = object : MentionDirectory {
@@ -23,6 +23,22 @@ class ScopedInteractionCommandsTest {
     }
     private val fills = InMemoryFillValueStore()
     private val model = ModelId("fixture", "fixture")
+
+    @Test fun `reserved workbench names do not disable other commands from an installed package`() {
+        val id = PluginInstanceId("demo", "a")
+        kernel.register(id, object : ContextPlugin {
+            override fun start(context: PluginContext) {
+                adapter.register(context, command("demo", "goal", "shadow"))
+                adapter.register(context, command("demo", "check", "visible").copy(aliases = setOf("目标", "check-now")))
+            }
+        })
+        kernel.enable(id)
+        assertNull(registry.find("goal", a1))
+        assertNull(registry.find("goal-alias", a1))
+        assertNull(registry.find("目标", a1))
+        assertEquals(listOf("check"), registry.candidates(a1).map { it.name })
+        assertEquals("check", registry.find("check-now", a1)?.name)
+    }
 
     @Test fun `completion parsing and dispatch share the persisted workspace and session view`() {
         registry.register(command("host", "global", "global"))
