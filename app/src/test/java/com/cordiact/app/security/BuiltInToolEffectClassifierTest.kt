@@ -71,7 +71,10 @@ class BuiltInToolEffectClassifierTest {
         assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, classifier.classify("cordi_remote_progress", owner))
         assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, classifier.classify("cordi_remote_diff", owner))
         assertEquals(ToolEffectClass.COMMAND, classifier.classify("cordi_remote_interrupt", owner))
+        assertEquals(ToolEffectClass.BOUNDED_WORKSPACE_READ, classifier.classify("cordi_remote_capabilities", owner))
+        assertEquals(ToolEffectClass.COMMAND, classifier.classify("cordi_remote_command", owner))
         assertEquals(ToolEffectClass.UNKNOWN, classifier.classify("cordi_remote_interrupt", "third-party"))
+        assertEquals(ToolEffectClass.UNKNOWN, classifier.classify("cordi_remote_command", "third-party"))
     }
 
     @Test fun pluginAndMcpToolsPassTheEnvelopeButNotInReadOnly() {

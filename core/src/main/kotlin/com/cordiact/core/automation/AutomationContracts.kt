@@ -14,6 +14,7 @@ object AutomationPlugins {
     const val BROWSER = "com.cordiact.browser"
     const val SSH = "com.cordiact.ssh"
     const val TERMUX = "com.cordiact.termux"
+    const val LINUX = "com.cordiact.linux"
 }
 
 object AutomationCapabilities {
@@ -52,6 +53,9 @@ object AutomationCapabilities {
 
     /** Run interactive tmux-based sessions in Termux. */
     const val TERMUX_SESSION = "termux.session"
+
+    /** Execute argv commands inside the CordiAct-managed Linux workspace. */
+    const val LINUX_EXEC = "linux.exec"
 }
 
 /**

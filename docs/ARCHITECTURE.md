@@ -28,6 +28,8 @@ User-uninstallable plugins can be disabled or removed through the plugin manager
 
 Kotlin plugins integrate Android lifecycle and Android APIs through narrow host services. They declare capabilities and never bypass the native policy/consent gate. The runtime should isolate failures and keep the plugin API versioned; Android code is trusted app code unless a separate verified sandbox is implemented.
 
+The built-in Linux workspace is an execution backend under the native host boundary, with its own workspace identity, rootfs, resource profile, job ledger and runtime session. PRoot is the compatibility layer and AVF is the explicitly selected stronger-isolation layer. They are not Termux or SSH aliases. A Linux command, PTY, signal or file export still passes the native policy gate, and an unavailable AVF backend fails closed instead of silently selecting PRoot. See [Linux workspace runtime](architecture/linux-workspace-runtime.md).
+
 ### Local Cordis plugins
 
 The Cordis core under DSH's `vendor/cordis` has no direct Node built-in imports in its core source, so it is a plausible embedded-runtime target. This does **not** make every Cordis plugin portable: transitive dependencies, module loading, timers/event-loop behavior, host services, and permission assumptions must be checked. Pin and reproducibly package Cordis; host it behind a `CordisRuntime` adapter. Select the concrete Android JS engine only after a proof of concept validates ESM loading, Promises, timers, cancellation, memory limits, persistence boundaries, and lifecycle behavior.

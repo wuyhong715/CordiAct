@@ -12,6 +12,17 @@
 | M5 持续开发 | 本体项目页展示任务范围、剩余预算、变更状态、验证修订以及相关子 Agent 和作业。进程重启后显式恢复任务授权。 | `ProjectChangeSetsTest` 的预算和恢复用例，以及 M1 的设备夹具 |
 | M6 Cordi 目标和环境 | `/goal` 保存工作区目标，在显式关联的对话中推进。`/目标` 打开目标面板，带正文的旧写法提示如何转换草稿。工作区设置提供模型可读变量及凭据绑定。输入框用 `#` 插入提示词片段或标记重点。 | `WorkbenchCommandTest`、`AndroidWorkspaceGoalStoreTest`、环境变量工具用例、`PromptEmphasisCompletionTest` |
 
+## Linux 内置工作区路线
+
+Linux 工作区是 Android 内置的受限执行后端，和 Termux、SSH、Harness 宿主保持不同身份。架构、状态和权限边界见 [Linux 内置工作区运行时](architecture/linux-workspace-runtime.md)，测试夹具约定见 [Linux 工作区测试契约](testing/linux-workspace-runtime.md)。
+
+| 增量 | 交付 | 退出条件 |
+|---|---|---|
+| L0 契约 | `core` 定义 PRoot/AVF 种类、签名 rootfs manifest、工作区/作业状态、argv 执行和网络策略 | 纯 JVM 覆盖字段校验、路径边界、状态迁移和 `UNKNOWN` 终态；没有通过契约测试不接入工具注册 |
+| L1 PRoot | 应用私有 rootfs、固定项目目录、受限命令/PTY、启动恢复和作业账本 | 无网络默认值、越界路径和跨工作区访问均拒绝；取消、超时、杀进程和重启不重复副作用 |
+| L2 AVF | 设备能力探测和明确选择的 AVF 运行时 | 独立内核/资源边界有 Android CI 或支持设备证据；不可用时失败关闭，不静默降级到 PRoot |
+| L3 签名交付 | 签名 rootfs 下载、校验、原子安装、轮换和撤销 | 错签名、错误 ABI、摘要不符、半安装和磁盘不足均无可启动残留；旧版本可回退 |
+
 ## 早期路线存档
 
 以下内容保留原设计时的参考提交、工期和取舍，便于追溯已有实现。当前交付目标和验收入口见上表。

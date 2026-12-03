@@ -1,6 +1,8 @@
 package com.cordiact.core.jobs
 
 enum class JobKind {
+    /** Command or PTY work executed inside an isolated CordiAct Linux workspace. */
+    LINUX,
     SHELL,
     SSH,
     TERMUX,

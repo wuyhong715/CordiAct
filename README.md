@@ -27,7 +27,9 @@ python3 tools/check-architecture-governance.py
 
 客户端 DIY 扩展目前覆盖工作区布局、插件设置、声明式工具与命令、隔离文本脚本、技能与上下文、搜索和模型 Provider、回合与工具策略、前台会话及子 Agent 预设、文本工作流、会话视图及组件和签名插件目录。插件 SDK 与签发工具位于 [`plugin-sdk`](plugin-sdk/README.md)。内置开发 Agent Cordi 支持手机工作区开发。统一会话入口可打开 Cordi、Codex CLI、DeepSeek Harness 或 Claude Code 会话。Cordi 可查阅远端进展和真实 diff、请求停止活动回合和起草消息，用户核对目标与正文后发送。停止远端回合属于受控命令效果，仍经过工作区权限和审批策略。远端审批与执行状态以宿主为准。Claude Code 宿主的安装与会话交接见[配置说明](host-claude/README.md)。
 
-Cordi 的高频工作台指令包括 `/plan`、`/status`、`/tasks`、`/tasks stop <任务 ID>`、`/diff` 和 `/fork`。远端会话按后端能力显示 `/model`、`/compact`、`/review` 和 `/fork`，不支持的指令不会发送给宿主。
+Cordi 还可以读取每个远端会话当前的控制能力，并在宿主允许时控制计划模式、上下文压缩、改动审查、模型选择和会话分支。每次控制操作都会重新打开目标会话并校验宿主能力，消息正文发送和远端审批仍由用户在客户端确认。
+
+Cordi 的高频工作台指令包括 `/plan`、`/status`、`/tasks`、`/tasks stop <任务 ID>`、`/diff` 和 `/fork`。远端会话按后端能力显示 `/model`、`/plan`、`/compact`、`/review`、`/diff` 和 `/fork`，不支持的指令不会发送给宿主。
 
 ## Agent 编写插件
 

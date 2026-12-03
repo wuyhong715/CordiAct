@@ -12,6 +12,7 @@ enum class ToolExecutionBackend {
     PRIVILEGED_ROOT,
     SSH,
     TERMUX,
+    LINUX,
 }
 
 /** Privilege the action explicitly requests from the backend. */
@@ -107,6 +108,7 @@ val TOOL_EXECUTION_CAPABILITIES: Set<String> = setOf(
     com.cordiact.core.automation.AutomationCapabilities.PRIV_ROOT,
     com.cordiact.core.automation.AutomationCapabilities.TERMUX_EXEC,
     com.cordiact.core.automation.AutomationCapabilities.TERMUX_SESSION,
+    com.cordiact.core.automation.AutomationCapabilities.LINUX_EXEC,
 )
 
 /** Parameter names that are treated as an execution payload for registration validation. */
@@ -285,6 +287,7 @@ class ToolExecutionAuthorizationPolicy(
                 ToolExecutionBackend.PRIVILEGED_ROOT -> "ROOT shell"
                 ToolExecutionBackend.SSH -> "SSH 远程主机"
                 ToolExecutionBackend.TERMUX -> "Termux 会话"
+                ToolExecutionBackend.LINUX -> "CordiAct Linux 工作区"
             },
         )
         request.target?.let { append(" ").append(it) }
