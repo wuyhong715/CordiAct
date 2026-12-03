@@ -476,6 +476,18 @@ private fun ExperienceContent(
                     val state = run?.state?.name?.lowercase() ?: "untracked"
                     "$state · ${run?.label?.takeIf(String::isNotBlank) ?: child.title.ifBlank { "子 Agent" }} · ${child.id.take(8)}"
                 }
+                val projectTask = settingsApp.conversationCatalog.projectChangeSets?.let { changes ->
+                    runCatching {
+                        val status = settingsApp.conversationCatalog.sessionProjects.status(workspace, session)
+                        val task = status.selection?.let(changes::developmentStatus)?.task
+                        task?.let {
+                            val verification = it.latestVerification?.let { result ->
+                                " · 验证 ${result.status.lowercase()}"
+                            }.orEmpty()
+                            "${it.state.name.lowercase()} · 项目任务 ${it.id.take(8)} · 剩余应用 ${it.applicationsRemaining}$verification"
+                        }
+                    }.getOrNull()
+                }
                 val taskArgument = argument.removePrefix("stop ").trim()
                 if (argument.startsWith("stop ")) {
                     val targetJob = jobs.singleOrNull { it.id == taskArgument || it.id.startsWith(taskArgument) }
@@ -493,8 +505,8 @@ private fun ExperienceContent(
                         }.getOrElse { "无法停止子 Agent：${it.message ?: "任务已结束"}" }
                         else -> "未找到任务 $taskArgument"
                     }
-                } else if (jobs.isEmpty() && children.isEmpty()) localCommandResult = "当前会话没有后台任务"
-                else localCommandResult = (children + jobs.take(24).map { job ->
+                } else if (jobs.isEmpty() && children.isEmpty() && projectTask == null) localCommandResult = "当前会话没有后台任务"
+                else localCommandResult = (listOfNotNull(projectTask) + children + jobs.take(24).map { job ->
                     val progress = job.progressLine?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
                     "${job.state.name.lowercase()} · ${job.label} · ${job.id.take(8)}$progress"
                 }).take(24).joinToString("\n")
