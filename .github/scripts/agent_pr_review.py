@@ -101,7 +101,13 @@ def api_json(url, token, service, payload=None, limit=4_000_000):
     except (URLError, OSError) as error:
         status = getattr(error, "code", None)
         suffix = f" (HTTP {status})" if type(status) is int else ""
-        raise ReviewError(f"{service} request failed{suffix}.") from None
+        guidance = ""
+        if service == "Review model":
+            if status in {301, 302, 303, 307, 308}:
+                guidance = " Set CORDIACT_REVIEW_BASE_URL to the final HTTPS endpoint."
+            elif status in {401, 403}:
+                guidance = " Check the review API key and its endpoint permissions."
+        raise ReviewError(f"{service} request failed{suffix}.{guidance}") from None
     if len(raw) > limit:
         raise ReviewError(f"{service} response exceeded the size limit.")
     try:
@@ -254,19 +260,23 @@ def review_input(snapshot):
 
 
 def responses_endpoint(base):
+    invalid_url = "CORDIACT_REVIEW_BASE_URL must be an HTTPS URL ending in /v1."
     try:
         parts = urlsplit(base)
         port = parts.port
     except ValueError:
-        raise ReviewError("CORDIACT_REVIEW_BASE_URL must be an HTTPS URL ending in /v1.") from None
+        raise ReviewError(invalid_url) from None
+    path = parts.path.rstrip("/")
     if (
         parts.scheme != "https" or not parts.hostname or port == 0
         or parts.username is not None or parts.password is not None
-        or parts.path.rstrip("/") != "/v1" or "?" in base or "#" in base or "\\" in base
+        or not re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)*/v1", path)
+        or any(segment in {".", ".."} for segment in path.split("/"))
+        or "?" in base or "#" in base or "\\" in base
         or any(not 33 <= ord(character) <= 126 for character in base)
     ):
-        raise ReviewError("CORDIACT_REVIEW_BASE_URL must be an HTTPS URL ending in /v1.")
-    return f"https://{parts.netloc}/v1/responses"
+        raise ReviewError(invalid_url)
+    return f"https://{parts.netloc}{path}/responses"
 
 
 def model_findings(files, endpoint, key, model):

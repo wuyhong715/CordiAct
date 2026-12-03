@@ -23,7 +23,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: agent-pr-review-${{ github.event.pull_request.number || inputs.pr_number }}
+  group: agent-pr-review-${{ github.event.pull_request.number || inputs.pr_number }}-${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'dry-run' || 'publish' }}
   cancel-in-progress: true
 
 jobs:
