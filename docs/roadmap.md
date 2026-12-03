@@ -1,6 +1,6 @@
 # CordiAct 开发工作台路线与验收
 
-当前路线以 CordiAct `fbceeaaa` 的实现为起点。协议基线为 Codex `86581fda` 和 DeepSeek Harness `841f76d3`。每个提交的结果以对应 GitHub Actions 运行记录为准。
+当前路线以 CordiAct `fbceeaaa` 的实现为起点。协议基线为 Codex App Server `0.173.0` 和 DeepSeek Harness `841f76d3`。GitHub Actions 下载固定版本的 Codex App Server 官方二进制包，并在启动前校验 SHA-256。每个提交的结果以对应 GitHub Actions 运行记录为准。
 
 | 阶段 | 用户入口和数据归属 | 回归证据 |
 |---|---|---|

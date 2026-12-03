@@ -20,17 +20,26 @@ permissions:
 jobs:
   codex:
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: openai/codex
-          ref: 86581fdabe4435738486951288f72c9cc52b2996
-          path: .native-codex
-          persist-credentials: false
+      - name: Download and verify pinned Codex App Server
+        shell: bash
+        env:
+          CODEX_APP_SERVER_RELEASE: rust-v0.173.0
+          CODEX_APP_SERVER_SHA256: 0a33940390f78ceebd2cfcfc36a7eb1481f82beacdd05faf127d3a9b777a041b
+        run: |
+          asset=codex-app-server-x86_64-unknown-linux-musl
+          archive="$RUNNER_TEMP/$asset.tar.gz"
+          binary="$RUNNER_TEMP/codex-app-server"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://github.com/openai/codex/releases/download/$CODEX_APP_SERVER_RELEASE/$asset.tar.gz"
+          printf '%s  %s\n' "$CODEX_APP_SERVER_SHA256" "$archive" | sha256sum --check --strict
+          tar -xzOf "$archive" -- "$asset" > "$binary"
+          chmod 0755 "$binary"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -39,11 +48,8 @@ jobs:
         with:
           node-version: '24'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build pinned App Server
-        working-directory: .native-codex/codex-rs
-        run: cargo build --locked --profile dev-small -p codex-app-server --bin codex-app-server
       - name: Exercise a hosted approval and reconnect
-        run: node .github/scripts/run-native-remote-fixture.mjs CODEX .native-codex/codex-rs/target/dev-small/codex-app-server
+        run: node .github/scripts/run-native-remote-fixture.mjs CODEX "$RUNNER_TEMP/codex-app-server"
 
   harness:
     runs-on: ubuntu-24.04
