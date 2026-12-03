@@ -69,7 +69,7 @@ internal class AndroidWorkspaceGoalStore(context: Context, database: String = "w
             SELECT id, ?, ?, ?, revision, ? FROM goals
             WHERE id = ? AND workspace_id = ? AND revision = ? AND state = 'ACTIVE'
             """.trimIndent(),
-            arrayOf(reference.sessionId, key, summary, System.currentTimeMillis(),
+            arrayOf<Any>(reference.sessionId, key, summary, System.currentTimeMillis(),
                 reference.goalId, reference.workspaceId, reference.revision),
         )
     }
