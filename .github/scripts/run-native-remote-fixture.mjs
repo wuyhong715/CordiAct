@@ -141,6 +141,7 @@ trust_level = "trusted"
 [features]
 code_mode = false
 tool_suggest = false
+plugins = false
 recommended_plugins = false
 [analytics]
 enabled = false
@@ -152,7 +153,7 @@ request_max_retries = 0
 stream_max_retries = 0
 `)
     host = start(binary, ['--listen', 'ws://127.0.0.1:0', '--ws-auth', 'capability-token',
-      '--ws-token-file', tokenFile, '--disable-plugin-startup-tasks-for-tests'], {
+      '--ws-token-file', tokenFile], {
       ...env, CODEX_HOME: hostHome, RUST_LOG: 'warn',
     })
     connection = await waitFor(host, async output => {
