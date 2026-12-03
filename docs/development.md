@@ -46,11 +46,11 @@ sh .cordiact-dev/gradle.sh jvm test --offline --console=plain
 
 | Environment | Secret 与触发方式 |
 | --- | --- |
-| `pr-review` | 配置专供审查使用的 Secret `CORDIACT_REVIEW_API_KEY` 和变量 `CORDIACT_REVIEW_BASE_URL`。端点须为以 `/v1` 结尾的 HTTPS URL，并支持 OpenAI Responses API 和结构化输出。可选变量 `CORDIACT_REVIEW_MODEL`，默认 `gpt-5-mini`。 |
+| `pr-review` | 配置专供审查使用的 Secret `CORDIACT_REVIEW_API_KEY` 和变量 `CORDIACT_REVIEW_BASE_URL`。CordiAct 使用 `https://cpa.cordiact.dev/jiang/v1`。端点须为以 `/v1` 结尾的 HTTPS URL，直接支持 OpenAI Responses API 和结构化输出。工作流在完整路径后追加 `/responses`。可选变量 `CORDIACT_REVIEW_MODEL`，默认 `gpt-5-mini`。 |
 | `live-models` | 迁移 `CORDIACT_LIVE_OPENAI_KEY`、`CORDIACT_LIVE_DEEPSEEK_KEY`、`CORDIACT_LIVE_ANTHROPIC_KEY`、`CORDIACT_LIVE_GEMINI_KEY`。在 `main` 手动运行 Model interoperability 并勾选 `run_live`。四个模型名变量仍可自定义。 |
 | `release-signing` | 迁移 `CORDIACT_BETA_KEYSTORE_BASE64`、`CORDIACT_BETA_STORE_PASSWORD`、`CORDIACT_BETA_KEY_ALIAS`、`CORDIACT_BETA_KEY_PASSWORD`。签名与分发见 [Beta 放行清单](beta-readiness.md)。 |
 
-[Agent PR review](../.github/workflows/agent-pr-review.yml) 自动审查目标为 `main` 的同仓非草稿 PR。Fork PR 可由维护者从 `main` 手动运行，填写 PR 编号和完整 head SHA。手动运行默认启用 `dry_run`，会调用模型并在 Actions 摘要记录覆盖文件数和发现数量。取消勾选可在当前提交下发布最多五条行内发现。结果供人工审查参考。
+[Agent PR review](../.github/workflows/agent-pr-review.yml) 自动审查目标为 `main` 的同仓非草稿 PR。Fork PR 可由维护者从 `main` 手动运行，填写 PR 编号和完整 head SHA。手动运行默认启用 `dry_run`，会调用模型并在 Actions 摘要记录覆盖文件数和发现数量。试跑与会发布的评审分别排队。取消勾选可在当前提交下发布最多五条行内发现。结果供人工审查参考。
 
 审查代码来自 `main`，将筛查后的有界文本差异发往配置好的 Responses 端点。输入上限为约 80 KB，优先覆盖工作流、工具权限、存储、插件和宿主相关文件。疑似凭据会阻止发送，二进制及不完整或超出预算的补丁会计入未覆盖范围。分析任务的 GitHub 令牌仅供读取，模型 Key 仅进入模型调用步骤。发布任务使用独立的 GitHub 写权限，并再次核对提交和行号。配置缺失、未覆盖全部差异与模型错误均可在 Actions 摘要查看。
 

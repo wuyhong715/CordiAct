@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import agent_pr_review as review
 
@@ -115,6 +116,20 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(request.get_header("User-agent"), "CordiAct-Agent-Review/1.0")
         self.assertIs(build_opener.call_args.args[0], review.NoRedirects)
 
+    def test_http_failure_guides_endpoint_and_key_configuration(self):
+        endpoint = review.responses_endpoint(MODEL_BASE)
+        for status, guidance in (
+            (308, "final HTTPS endpoint"),
+            (401, "review API key"),
+            (403, "review API key"),
+        ):
+            with self.subTest(status=status), patch.object(review, "build_opener") as build_opener:
+                opener = build_opener.return_value
+                opener.open.side_effect = HTTPError(endpoint, status, "", {}, None)
+                with self.assertRaisesRegex(review.ReviewError, guidance):
+                    review.api_json(endpoint, "fixture", "Review model", {})
+                opener.open.assert_called_once()
+
     def test_unfinished_or_refused_model_response_is_an_error(self):
         responses = [
             {"status": "incomplete"},
@@ -132,9 +147,16 @@ class ReviewTests(unittest.TestCase):
             MODEL_BASE + "?key=fixture", MODEL_BASE + "#part", MODEL_BASE + "/responses",
             "https://review.example.test:99999/v1", "https://review.example.test:0/v1",
             "https://review.example.test\\other/v1", "\n" + MODEL_BASE,
+            "https://review.example.test/team/../v1", "https://review.example.test/team/./v1",
+            "https://review.example.test/%2e%2e/v1", "https://review.example.test/team//v1",
         ):
             with self.subTest(invalid=invalid), self.assertRaises(review.ReviewError):
                 review.responses_endpoint(invalid)
+
+    def test_endpoint_preserves_gateway_path(self):
+        base = "https://cpa.cordiact.dev/jiang/v1"
+        self.assertEqual(review.responses_endpoint(base), base + "/responses")
+        self.assertEqual(review.responses_endpoint(base + "/"), base + "/responses")
 
     def test_missing_endpoint_does_not_send_the_key_to_a_default_host(self):
         with (
