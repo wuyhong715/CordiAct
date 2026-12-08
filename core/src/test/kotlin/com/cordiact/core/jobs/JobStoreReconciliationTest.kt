@@ -1,6 +1,11 @@
 package com.cordiact.core.jobs
 
 import com.cordiact.core.context.StandardSpillStore
+import com.cordiact.core.linux.LinuxRuntimeKind
+import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
+import com.cordiact.core.tool.ToolArguments
+import com.cordiact.core.tool.ToolInvocationContext
+import com.cordiact.core.tool.ToolValue
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -10,6 +15,57 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 
 class JobStoreReconciliationTest {
+
+    @Test
+    fun `lost Linux worker preserves its exact receipt without replaying it`(@TempDir tempDir: File) {
+        val store = InMemoryJobStore()
+        val spill = StandardSpillStore(tempDir)
+        val argv = mutableListOf("git", "status", "--short")
+        val origin = LinuxJobOrigin("workspace", LinuxRuntimeKind.PROOT, "runtime-1", "a".repeat(64), argv, "/workspace")
+        val first = DefaultJobRegistry(spill, store)
+        val job = first.start(JobSpec(JobKind.LINUX, JobSurvival.PROCESS_LOCAL, "linux", "session", linuxOrigin = origin,
+            cancel = { error("Restart cannot send a signal to a lost worker") }))
+        argv[0] = "changed"
+        job.append("prior output")
+
+        val reopened = DefaultJobRegistry(spill, store)
+        val recovered = reopened.reconcileOnStartup().single()
+        assertEquals(JobState.UNKNOWN, recovered.state)
+        assertEquals(origin.copy(argv = listOf("git", "status", "--short")), recovered.linuxOrigin)
+        assertEquals("prior output", reopened.read(job.id)?.text)
+        assertTrue(recovered.isTerminal)
+        assertTrue(reopened.reconcileOnStartup().isEmpty())
+        assertEquals(recovered, reopened.kill(job.id))
+    }
+
+    @Test
+    fun `Linux output and cancellation require the original workspace and session`(@TempDir tempDir: File) {
+        val jobs = DefaultJobRegistry(StandardSpillStore(tempDir), InMemoryJobStore())
+        val origin = LinuxJobOrigin("workspace", LinuxRuntimeKind.PROOT, "runtime-1", "b".repeat(64), listOf("make"), "/workspace")
+        var cancelled = false
+        val job = jobs.start(JobSpec(JobKind.LINUX, JobSurvival.PROCESS_LOCAL, "linux", "session", linuxOrigin = origin,
+            cancel = { cancelled = true }))
+        job.append("private output")
+        val tools = InMemoryToolDefinitionRegistry()
+        registerJobTools(tools, jobs)
+        val args = ToolArguments(mapOf("job_id" to ToolValue.StringValue(job.id)))
+        for (tool in listOf(JOB_OUTPUT_ID, JOB_KILL_ID, JOB_PROBE_ID)) {
+            val invoke = tools.get(tool)!!.executor
+            assertEquals(ToolValue.BooleanValue(false),
+                invoke.invoke(ToolInvocationContext("other", sessionId = "session"), args).values["ok"])
+            assertEquals(ToolValue.BooleanValue(false),
+                invoke.invoke(ToolInvocationContext("workspace", sessionId = "other"), args).values["ok"])
+        }
+        assertFalse(cancelled)
+        assertEquals(JobState.RUNNING, job.snapshot.state)
+
+        val owner = ToolInvocationContext("workspace", sessionId = "session")
+        assertEquals(ToolValue.StringValue("private output"), tools.get(JOB_OUTPUT_ID)!!.executor.invoke(owner, args).values["text"])
+        assertEquals(ToolValue.StringValue("stopping"), tools.get(JOB_KILL_ID)!!.executor.invoke(owner, args).values["state"])
+        assertTrue(cancelled)
+        job.settle(JobState.SUCCEEDED, 0)
+        assertEquals(JobState.UNKNOWN, job.snapshot.state)
+    }
 
     @Test
     fun `local jobs abort on restart while detached remote jobs become unknown`(@TempDir tempDir: File) {

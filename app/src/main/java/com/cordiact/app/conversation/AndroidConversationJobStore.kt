@@ -2,22 +2,25 @@ package com.cordiact.app.conversation
 
 import android.content.ContentValues
 import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.cordiact.core.jobs.JobKind
 import com.cordiact.core.jobs.JobSnapshot
 import com.cordiact.core.jobs.JobState
 import com.cordiact.core.jobs.JobStore
 import com.cordiact.core.jobs.JobSurvival
+import com.cordiact.core.jobs.LinuxJobOrigin
+import com.cordiact.core.jobs.afterWorkerLost
+import com.cordiact.core.linux.LinuxRuntimeKind
+import com.cordiact.core.linux.LinuxSignal
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal class AndroidConversationJobStore(private val database: SQLiteOpenHelper) : JobStore {
     private val readableDatabase get() = database.readableDatabase
     private val writableDatabase get() = database.writableDatabase
 
     override fun insert(snapshot: JobSnapshot) {
-        writableDatabase.insertWithOnConflict(
-            TABLE_JOBS, null, snapshot.toJobValues(), SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        writableDatabase.insertOrThrow(TABLE_JOBS, null, snapshot.toJobValues())
     }
 
     override fun update(snapshot: JobSnapshot) {
@@ -52,36 +55,17 @@ internal class AndroidConversationJobStore(private val database: SQLiteOpenHelpe
         writableDatabase.update(TABLE_JOBS, values, "$COL_JOB_ID = ?", arrayOf(jobId))
     }
 
-    /**
-     * Reconciles jobs left running by a previous process.
-     *
-     * A `PROCESS_LOCAL` job cannot have survived the restart, so it becomes ABORTED. A
-     * `REMOTE_DETACHED` job may still be running on the far side, so it becomes
-     * DETACHED_UNKNOWN: claiming either success or failure would be a guess.
-     */
     override fun reconcileOnStartup(): List<JobSnapshot> {
-        val stranded = listActive()
-        val reconciled = mutableListOf<JobSnapshot>()
-        val now = System.currentTimeMillis()
-        for (job in stranded) {
-            val updated = if (job.survival == JobSurvival.PROCESS_LOCAL) {
-                job.copy(
-                    state = JobState.ABORTED,
-                    finishedAtMillis = now,
-                    diagnostic = "The app was closed while this job was running; it did not survive.",
-                )
-            } else {
-                job.copy(
-                    state = JobState.DETACHED_UNKNOWN,
-                    finishedAtMillis = now,
-                    diagnostic = "The app restarted. The remote process may still be running; " +
-                        "use job_probe to check before assuming an outcome.",
-                )
-            }
-            update(updated)
-            reconciled.add(updated)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            val reconciled = listActive().map { job -> job.afterWorkerLost(now).also(::update) }
+            db.setTransactionSuccessful()
+            return reconciled
+        } finally {
+            db.endTransaction()
         }
-        return reconciled
     }
 
     private fun JobSnapshot.toJobValues(): ContentValues = ContentValues().apply {
@@ -101,6 +85,9 @@ internal class AndroidConversationJobStore(private val database: SQLiteOpenHelpe
         remoteHostRef?.let { put(COL_JOB_REMOTE_HOST, it) } ?: putNull(COL_JOB_REMOTE_HOST)
         diagnostic?.let { put(COL_JOB_DIAGNOSTIC, it) } ?: putNull(COL_JOB_DIAGNOSTIC)
         put(COL_JOB_HEARTBEAT, lastHeartbeatAtMillis)
+        put(COL_JOB_LINUX_ORIGIN, linuxOrigin?.toJson())
+        put(COL_JOB_SIGNAL, signal?.name)
+        put(COL_JOB_OUTPUT_TRUNCATED, if (outputTruncated) 1 else 0)
     }
 
     private fun Cursor.toJobSnapshot(): JobSnapshot =
@@ -128,5 +115,39 @@ internal class AndroidConversationJobStore(private val database: SQLiteOpenHelpe
             diagnostic = getColumnIndex(COL_JOB_DIAGNOSTIC)
                 .takeIf { it >= 0 && !isNull(it) }?.let { getString(it) },
             lastHeartbeatAtMillis = getLong(getColumnIndexOrThrow(COL_JOB_HEARTBEAT)),
+            linuxOrigin = getString(getColumnIndexOrThrow(COL_JOB_LINUX_ORIGIN))?.let(::readLinuxOrigin),
+            signal = getString(getColumnIndexOrThrow(COL_JOB_SIGNAL))?.let(LinuxSignal::valueOf),
+            outputTruncated = getInt(getColumnIndexOrThrow(COL_JOB_OUTPUT_TRUNCATED)) != 0,
         )
+
+    private fun LinuxJobOrigin.toJson(): String = JSONObject()
+        .put("workspace", workspaceId)
+        .put("runtime", runtimeKind.name)
+        .put("runtimeSession", runtimeSessionId)
+        .put("rootfsSha256", rootfsSha256)
+        .put("argv", JSONArray(argv))
+        .put("cwd", cwd)
+        .put("operation", operation.name)
+        .put("background", background)
+        .put("projectId", projectId)
+        .put("projectCwd", projectCwd)
+        .toString()
+
+    private fun readLinuxOrigin(value: String): LinuxJobOrigin {
+        val json = JSONObject(value)
+        val argv = json.getJSONArray("argv")
+        return LinuxJobOrigin(
+            workspaceId = json.getString("workspace"),
+            runtimeKind = LinuxRuntimeKind.valueOf(json.getString("runtime")),
+            runtimeSessionId = json.getString("runtimeSession"),
+            rootfsSha256 = json.getString("rootfsSha256"),
+            argv = List(argv.length()) { argv.getString(it) },
+            cwd = json.getString("cwd"),
+            operation = json.optString("operation", com.cordiact.core.jobs.LinuxJobOperation.COMMAND.name)
+                .let(com.cordiact.core.jobs.LinuxJobOperation::valueOf),
+            background = json.optBoolean("background", false),
+            projectId = json.takeUnless { it.isNull("projectId") }?.optString("projectId")?.takeIf { it.isNotBlank() },
+            projectCwd = json.takeUnless { it.isNull("projectCwd") }?.optString("projectCwd")?.takeIf { it.isNotBlank() },
+        )
+    }
 }

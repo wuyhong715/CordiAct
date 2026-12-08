@@ -23,9 +23,6 @@ internal fun workspaceGoalEvidence(app: CordiActApplication, goal: WorkspaceGoal
                 add(session.title.ifBlank { "关联会话" })
                 task?.let { receipt ->
                     add("项目任务 ${receipt.id.take(8)} · 剩余应用 ${receipt.applicationsRemaining}")
-                    receipt.latestVerification?.let { verification ->
-                        add("验证记录 ${verification.status} · ${verification.entry} · 修订 ${verification.revision.take(12)}")
-                    }
                 }
                 agents.take(5).forEach { add("子 Agent ${it.title} · ${it.status}") }
                 jobs.take(5).forEach { add("后台任务 ${it.label} · ${it.state.name.lowercase()}") }

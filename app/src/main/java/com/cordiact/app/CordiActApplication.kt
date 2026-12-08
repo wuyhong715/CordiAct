@@ -15,6 +15,7 @@ import com.cordiact.app.conversation.WorkbenchTurnSubmitter
 import com.cordiact.app.conversation.observeConversationTurns
 import com.cordiact.app.conversation.scheduleConversationStorageCleanup
 import com.cordiact.app.model.AndroidProviderApiKeyStore
+import com.cordiact.app.mission.AndroidMissionStateStore
 import com.cordiact.app.plugin.AndroidPluginLifecycle
 import com.cordiact.app.plugin.AndroidPluginManagement
 import com.cordiact.app.plugin.AndroidSessionPluginActions
@@ -29,6 +30,10 @@ import com.cordiact.core.conversation.ModelToolSpec
 import com.cordiact.core.conversation.SessionManagerPlugin
 import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.file.WorkspaceFileService
+import com.cordiact.core.mission.CordiCoordinatorPlugin
+import com.cordiact.core.mission.CordiCoordinatorService
+import com.cordiact.core.mission.InMemoryCordiCoordinator
+import com.cordiact.core.mission.registerMissionTools
 import com.cordiact.core.plugin.AuthoredPluginForeground
 import com.cordiact.core.plugin.AuthoredPluginRuntime
 import com.cordiact.core.plugin.ContextPlugin
@@ -108,6 +113,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
 
     lateinit var workspaceManager: WorkspaceManagerService
         private set
+    lateinit var cordiCoordinatorPlugin: CordiCoordinatorPlugin
+        private set
+    val missionCoordinator: CordiCoordinatorService
+        get() = cordiCoordinatorPlugin
     lateinit var modelAdapterPlugin: ModelAdapterPlugin
         private set
     lateinit var providerApiKeyStore: AndroidProviderApiKeyStore
@@ -197,6 +206,11 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 session = { sessions.getSession(it) }, workspaceActive = { workspaceManager.findSessionWorkspace(it) != null })
     }
     val tools: ToolManagerService get() = conversationCatalog.toolManagerService
+    /** First-class Linux runtime binding for the active CordiAct workspace. */
+    val linuxPlugin: com.cordiact.app.linux.LinuxPlugin
+        get() = automationRuntime.linuxPlugin
+    val linuxWorkspaceCatalog: com.cordiact.app.linux.LinuxWorkspaceCatalog
+        get() = automationRuntime.linuxWorkspaceCatalog
 
     private val skillIndexRenderer = SkillIndexRenderer()
 
@@ -402,6 +416,13 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
             runs = conversationStore,
             parentMessages = conversationStore.parentAgentInbox,
             onReportQueued = ::onChildReportQueued,
+            onPresenceChanged = { childIds ->
+                com.cordiact.app.service.ExecutionPresenceHost.replace(
+                    this,
+                    "subagent",
+                    childIds.map { id -> com.cordiact.core.jobs.ExecutionPresence(id, com.cordiact.core.jobs.ExecutionPhase.MODEL, foregroundEligible = true) },
+                )
+            },
         )
     }
 
@@ -552,15 +573,30 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         scheduleConversationStorageCleanup(this)
         remoteDirectory.registerTools(conversationCatalog.toolRegistry)
         automationRuntime = createAutomationRuntime()
-        automationRuntime.registerTools(conversationCatalog.toolRegistry, conversationCatalog.jobRegistry)
+        automationRuntime.registerTools(
+            conversationCatalog.toolRegistry,
+            conversationCatalog.jobRegistry,
+            workspaceExists = { id -> conversationCatalog.workspacePlugin.findSessionWorkspace(id) != null },
+            projectScope = { workspaceId, sessionId ->
+                conversationCatalog.sessionProjects.status(workspaceId, sessionId).takeIf { it.isCurrent }?.let { status ->
+                    val selection = requireNotNull(status.selection)
+                    val projectRoot = requireNotNull(status.project).relativeRoot
+                    val guestRoot = "/workspace/$projectRoot" +
+                        selection.cwd.takeUnless { it == "." }?.let { "/$it" }.orEmpty()
+                    com.cordiact.app.linux.LinuxProjectScope(
+                        selection.selectionId,
+                        guestRoot,
+                    )
+                }
+            },
+        )
         val capabilitySettings = com.cordiact.app.settings.CapabilitySettingsStore(this)
         val automationReadiness = com.cordiact.app.settings.AutomationReadiness(this, automationRuntime)
 
 
-        // Jobs left RUNNING by the previous process must be classified before anything reads them:
-        // a local job is provably dead, a detached remote one is merely unknown.
         runCatching { conversationCatalog.jobRegistry.reconcileOnStartup() }
             .onFailure { Log.e(TAG, "Job reconciliation failed", it) }
+        automationRuntime.linuxWorkspaceCatalog.reconcileOnStartup()
         val executionManager = com.cordiact.app.service.AgentExecutionManager(this, conversationCatalog.jobRegistry)
         executionManager.start()
 
@@ -607,7 +643,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     if (record.state != PluginState.ENABLED || !record.spec.requestedCapabilities.containsAll(required)) return false
                     // Host runtime delegation is separate from device/connection consent.
                     val hostRuntime = record.origin == com.cordiact.core.plugin.PluginOrigin.BUNDLED_SYSTEM &&
-                        record.spec.id in setOf("core.subagent", "core.subagent-orchestration", "core.subagent-background")
+                        record.spec.id in setOf(
+                            "core.subagent", "core.subagent-orchestration", "core.subagent-background",
+                            "core.cordi-coordinator",
+                        )
                     if (hostRuntime) return required.all { it in BundledConversationPluginCatalog.BUNDLED_GRANTED_CAPABILITIES }
                     return pluginLifecycle.store.workspaceConsents(workspaceId, record.spec.id).containsAll(required) &&
                         pluginLifecycle.store.activeConsents(record.spec.id).containsAll(required)
@@ -636,7 +675,22 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                 workspaceConnections.toolVisible(workspaceId, descriptor.id) &&
                 com.cordiact.core.settings.WorkspaceCapabilityPolicy.visible(descriptor.ownerPluginId,
                 { capabilitySettings.enabled(workspaceId, it) },
-                { id -> if (id.startsWith("mcp.")) pluginLifecycle.manager.get("core.$id")?.state == PluginState.ENABLED else id == "search" || id == "privilege" && automationRuntime.privilegeSettings.read().root && automationRuntime.rootChannel.peekReady() || automationReadiness.probe(id).state == com.cordiact.core.settings.ReadinessState.READY })
+                { id ->
+                    when {
+                        id == "linux" -> when (descriptor.id) {
+                            "linux_status" -> true
+                            "linux_workspace_create" -> linuxPlugin.runtime.canInstallRootfs()
+                            // Tool Manager also checks visibility after dispatch. Starting a job must not hide its own receipt.
+                            "linux_exec", "linux_project_task" ->
+                                linuxWorkspaceCatalog.get(workspaceId)?.let(linuxPlugin.runtime::supportsInstalledWorkspace) == true
+                            else -> false
+                        }
+                        id.startsWith("mcp.") -> pluginLifecycle.manager.get("core.$id")?.state == PluginState.ENABLED
+                        id == "search" -> true
+                        id == "privilege" && automationRuntime.privilegeSettings.read().root && automationRuntime.rootChannel.peekReady() -> true
+                        else -> automationReadiness.probe(id).state == com.cordiact.core.settings.ReadinessState.READY
+                    }
+                })
         }
         modelAdapterPlugin = plugins.filterIsInstance<ModelAdapterPlugin>().single()
         modelAdapterPlugin.setScopedBackendResolver(
@@ -680,6 +734,12 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         )
         val kernel = conversationCatalog.pluginKernel
         observeConversationTurns(this, kernel)
+        // The coordinator remains platform-neutral while Android supplies the durable snapshot
+        // adapter. The snapshot is bounded and replaced atomically on every control-plane write.
+        cordiCoordinatorPlugin = CordiCoordinatorPlugin(
+            InMemoryCordiCoordinator(stateStore = AndroidMissionStateStore(this)),
+        )
+        registerMissionTools(conversationCatalog.toolRegistry, cordiCoordinatorPlugin)
         val automaticReviewSettings = com.cordiact.app.conversation.WorkspaceAutomaticCodeReviewSettings(conversationStore)
         val automaticReviews = com.cordiact.app.conversation.AutomaticProjectReviewRunner(
             conversationStore.projectPatchOperationStore, automaticReviewSettings, conversationCatalog.sessionProjects, turnService,
@@ -722,7 +782,8 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         val subagentPlugin = SubagentPlugin(kernel, conversationCatalog.toolContributions, subagentRuntime)
         val backgroundSubagentPlugin = BackgroundSubagentPlugin(kernel, conversationCatalog.toolContributions, backgroundSubagents)
         val systemPlugins = plugins + loopRuntime + automationRuntime.plugins() + sandboxManagerPlugin +
-            subagentPlugin + orchestrationPlugin + backgroundSubagentPlugin + pluginManagerPlugin + authoredPluginHost
+            subagentPlugin + orchestrationPlugin + backgroundSubagentPlugin + pluginManagerPlugin +
+            cordiCoordinatorPlugin + authoredPluginHost
         extensionPackages.bundledDiagnosticPlugins = systemPlugins.filter { BundledConversationPluginCatalog.verifier.isTrustedBundled(it.spec) }
         systemPlugins.forEach(pluginManagement::registerAndEnableSystemPlugin)
         com.cordiact.app.automation.tasks.registerAutomationTaskTools(

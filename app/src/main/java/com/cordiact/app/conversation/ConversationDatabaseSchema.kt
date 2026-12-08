@@ -16,6 +16,7 @@ internal object ConversationDatabaseSchema {
         createToolPreferenceSchema(db)
         createPluginSettingsSchema(db)
         createAgentRunSchema(db)
+        AndroidAgentRunNoticeStore.create(db)
         AndroidParentAgentInbox.create(db)
         AndroidSessionProjectStore.create(db)
         AndroidProjectPatchOperationStore.create(db)
@@ -44,7 +45,52 @@ internal object ConversationDatabaseSchema {
         if (oldVersion < 14 && newVersion >= 14) AndroidProjectPatchOperationStore.create(db)
         if (oldVersion < 15 && newVersion >= 15) migrateV14ToV15(db)
         if (oldVersion < 16 && newVersion >= 16) AndroidProjectPatchOperationStore.addReviewColumns(db)
+        if (oldVersion < 17 && newVersion >= 17) migrateV16ToV17(db)
+        if (oldVersion < 18 && newVersion >= 18) {
+            addJobColumn(db, COL_JOB_LINUX_ORIGIN, "TEXT")
+            addJobColumn(db, COL_JOB_SIGNAL, "TEXT")
+            addJobColumn(db, COL_JOB_OUTPUT_TRUNCATED, "INTEGER NOT NULL DEFAULT 0")
+        }
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
+    }
+
+    private fun addJobColumn(db: SQLiteDatabase, column: String, definition: String) {
+        if (!db.hasColumn(TABLE_JOBS, column)) {
+            db.execSQL("ALTER TABLE $TABLE_JOBS ADD COLUMN $column $definition")
+        }
+    }
+
+    private fun migrateV16ToV17(db: SQLiteDatabase) {
+        db.beginTransaction()
+        try {
+            listOf(
+                COL_RUN_NOTICE_ID to "TEXT",
+                COL_RUN_NOTICE_PARENT to "TEXT",
+                COL_RUN_NOTICE_CHILD to "TEXT",
+                COL_RUN_NOTICE_LABEL to "TEXT",
+                COL_RUN_NOTICE_STATE to "TEXT",
+                COL_RUN_NOTICE_SUMMARY to "TEXT",
+                COL_RUN_NOTICE_BODY to "TEXT",
+                COL_RUN_NOTICE_ACKNOWLEDGED to "INTEGER NOT NULL DEFAULT 0",
+            ).forEach { (column, type) ->
+                if (!db.hasColumn(TABLE_AGENT_RUNS, column)) {
+                    db.execSQL("ALTER TABLE $TABLE_AGENT_RUNS ADD COLUMN $column $type")
+                }
+            }
+            // SQLite uses the same namespace for tables and indexes.
+            db.execSQL("DROP INDEX IF EXISTS $TABLE_AGENT_RUN_NOTICES")
+            createLegacyNoticeIndex(db)
+            AndroidAgentRunNoticeStore.create(db)
+            db.execSQL("""INSERT OR IGNORE INTO $TABLE_AGENT_RUN_NOTICES
+                (notice_id,parent_session_id,child_session_id,label,state,summary,body,acknowledged,created_at)
+                SELECT $COL_RUN_NOTICE_ID,$COL_RUN_NOTICE_PARENT,$COL_RUN_NOTICE_CHILD,$COL_RUN_NOTICE_LABEL,
+                    $COL_RUN_NOTICE_STATE,$COL_RUN_NOTICE_SUMMARY,$COL_RUN_NOTICE_BODY,
+                    $COL_RUN_NOTICE_ACKNOWLEDGED,$COL_RUN_STARTED_AT
+                FROM $TABLE_AGENT_RUNS WHERE $COL_RUN_NOTICE_ID IS NOT NULL""".trimIndent())
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     private fun migrateV14ToV15(db: SQLiteDatabase) {
@@ -323,14 +369,28 @@ internal object ConversationDatabaseSchema {
             $COL_RUN_LABEL TEXT NOT NULL,
             $COL_RUN_STATE TEXT NOT NULL,
             $COL_RUN_STARTED_AT INTEGER NOT NULL,
-            $COL_RUN_DIAGNOSTIC TEXT
+            $COL_RUN_DIAGNOSTIC TEXT,
+            $COL_RUN_NOTICE_ID TEXT,
+            $COL_RUN_NOTICE_PARENT TEXT,
+            $COL_RUN_NOTICE_CHILD TEXT,
+            $COL_RUN_NOTICE_LABEL TEXT,
+            $COL_RUN_NOTICE_STATE TEXT,
+            $COL_RUN_NOTICE_SUMMARY TEXT,
+            $COL_RUN_NOTICE_BODY TEXT,
+            $COL_RUN_NOTICE_ACKNOWLEDGED INTEGER NOT NULL DEFAULT 0
         )""".trimIndent(),
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS conversation_agent_runs_parent " +
                 "ON $TABLE_AGENT_RUNS($COL_RUN_PARENT_SESSION_ID,$COL_RUN_STARTED_AT)",
         )
+        createLegacyNoticeIndex(db)
     }
+
+    private fun createLegacyNoticeIndex(db: SQLiteDatabase) = db.execSQL(
+        "CREATE INDEX IF NOT EXISTS conversation_agent_runs_notice_owner " +
+            "ON $TABLE_AGENT_RUNS($COL_RUN_NOTICE_PARENT,$COL_RUN_NOTICE_ACKNOWLEDGED,$COL_RUN_STARTED_AT)",
+    )
 
     private fun migrateV5ToV6(db: SQLiteDatabase) {
         db.beginTransaction()
@@ -383,6 +443,9 @@ internal object ConversationDatabaseSchema {
                 $COL_JOB_REMOTE_HOST TEXT,
                 $COL_JOB_DIAGNOSTIC TEXT,
                 $COL_JOB_HEARTBEAT INTEGER NOT NULL,
+                $COL_JOB_LINUX_ORIGIN TEXT,
+                $COL_JOB_SIGNAL TEXT,
+                $COL_JOB_OUTPUT_TRUNCATED INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY ($COL_JOB_OWNER) REFERENCES $TABLE_SESSIONS($COL_SESSION_ID) ON DELETE CASCADE
             )""".trimIndent(),
         )
@@ -391,7 +454,7 @@ internal object ConversationDatabaseSchema {
     }
 }
 
-internal const val DATABASE_VERSION = 16
+internal const val DATABASE_VERSION = 18
 internal const val TABLE_WORKSPACES = "workspaces"
 internal const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
 internal const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"
@@ -406,6 +469,7 @@ internal const val TABLE_WORKSPACE_STATE = "workspace_state"
 internal const val TABLE_SESSIONS = "conversation_sessions"
 private const val TABLE_SESSIONS_NEW = "conversation_sessions_v2"
 internal const val TABLE_AGENT_RUNS = "conversation_agent_runs"
+internal const val TABLE_AGENT_RUN_NOTICES = "conversation_agent_run_notices"
 internal const val TABLE_CONTEXT_COMPACTIONS = "context_compactions"
 internal const val COL_COMPACTION_ID = "id"
 internal const val COL_COMPACTION_SESSION_ID = "session_id"
@@ -443,12 +507,15 @@ internal const val COL_JOB_REMOTE_PID = "remote_pid"
 internal const val COL_JOB_REMOTE_HOST = "remote_host_ref"
 internal const val COL_JOB_DIAGNOSTIC = "diagnostic"
 internal const val COL_JOB_HEARTBEAT = "last_heartbeat_at"
+internal const val COL_JOB_LINUX_ORIGIN = "linux_origin_json"
+internal const val COL_JOB_SIGNAL = "termination_signal"
+internal const val COL_JOB_OUTPUT_TRUNCATED = "output_truncated"
 internal val JOB_COLUMNS = arrayOf(
     COL_JOB_ID, COL_JOB_KIND, COL_JOB_SURVIVAL, COL_JOB_OWNER, COL_JOB_LABEL,
     COL_JOB_STATE, COL_JOB_STARTED_AT, COL_JOB_FINISHED_AT, COL_JOB_EXIT_CODE,
     COL_JOB_PROGRESS, COL_JOB_OUTPUT_PATH, COL_JOB_OUTPUT_BYTES, COL_JOB_REMOTE_PID,
     COL_JOB_REMOTE_HOST,
-    COL_JOB_DIAGNOSTIC, COL_JOB_HEARTBEAT,
+    COL_JOB_DIAGNOSTIC, COL_JOB_HEARTBEAT, COL_JOB_LINUX_ORIGIN, COL_JOB_SIGNAL, COL_JOB_OUTPUT_TRUNCATED,
 )
 internal const val TABLE_MESSAGES = "conversation_messages"
 private const val TABLE_MESSAGES_NEW = "conversation_messages_v2"
@@ -486,8 +553,18 @@ internal const val COL_RUN_LABEL = "label"
 internal const val COL_RUN_STATE = "state"
 internal const val COL_RUN_STARTED_AT = "started_at"
 internal const val COL_RUN_DIAGNOSTIC = "diagnostic"
+internal const val COL_RUN_NOTICE_ID = "notice_id"
+internal const val COL_RUN_NOTICE_PARENT = "notice_parent_session_id"
+internal const val COL_RUN_NOTICE_CHILD = "notice_child_session_id"
+internal const val COL_RUN_NOTICE_LABEL = "notice_label"
+internal const val COL_RUN_NOTICE_STATE = "notice_state"
+internal const val COL_RUN_NOTICE_SUMMARY = "notice_summary"
+internal const val COL_RUN_NOTICE_BODY = "notice_body"
+internal const val COL_RUN_NOTICE_ACKNOWLEDGED = "notice_acknowledged"
 internal val MESSAGE_COLUMNS = arrayOf(COL_MESSAGE_ID,COL_MESSAGE_SESSION_ID,COL_ROLE,COL_CONTENT,COL_CREATED_AT,COL_MESSAGE_METADATA)
 internal val RUN_COLUMNS = arrayOf(
     COL_RUN_SESSION_ID,COL_RUN_PARENT_SESSION_ID,COL_RUN_LABEL,
     COL_RUN_STATE,COL_RUN_STARTED_AT,COL_RUN_DIAGNOSTIC,
+    COL_RUN_NOTICE_ID,COL_RUN_NOTICE_PARENT,COL_RUN_NOTICE_CHILD,COL_RUN_NOTICE_LABEL,
+    COL_RUN_NOTICE_STATE,COL_RUN_NOTICE_SUMMARY,COL_RUN_NOTICE_BODY,COL_RUN_NOTICE_ACKNOWLEDGED,
 )

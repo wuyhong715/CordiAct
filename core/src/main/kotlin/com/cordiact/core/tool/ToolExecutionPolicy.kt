@@ -12,6 +12,7 @@ enum class ToolExecutionBackend {
     PRIVILEGED_ROOT,
     SSH,
     TERMUX,
+    LINUX,
 }
 
 /** Privilege the action explicitly requests from the backend. */
@@ -37,6 +38,9 @@ enum class ToolExecutionInputKind {
     /** File content sent to a remote destination (outbound data transfer). */
     FILE_CONTENT,
 
+    /** Install a versioned artifact after exact human approval. */
+    ARTIFACT_INSTALL,
+
     /**
      * A structurally bounded read-only operation whose inputs are fully
      * understood by the tool. Only this kind may opt into auto-approval; it is
@@ -50,6 +54,7 @@ enum class ToolDataClass {
     SHELL_COMMAND,
     INTERACTIVE_INPUT,
     FILE_CONTENT,
+    ROOTFS_ARTIFACT,
     REMOTE_TARGET,
 }
 
@@ -107,6 +112,7 @@ val TOOL_EXECUTION_CAPABILITIES: Set<String> = setOf(
     com.cordiact.core.automation.AutomationCapabilities.PRIV_ROOT,
     com.cordiact.core.automation.AutomationCapabilities.TERMUX_EXEC,
     com.cordiact.core.automation.AutomationCapabilities.TERMUX_SESSION,
+    com.cordiact.core.automation.AutomationCapabilities.LINUX_EXEC,
 )
 
 /** Parameter names that are treated as an execution payload for registration validation. */
@@ -285,6 +291,7 @@ class ToolExecutionAuthorizationPolicy(
                 ToolExecutionBackend.PRIVILEGED_ROOT -> "ROOT shell"
                 ToolExecutionBackend.SSH -> "SSH 远程主机"
                 ToolExecutionBackend.TERMUX -> "Termux 会话"
+                ToolExecutionBackend.LINUX -> "CordiAct Linux 工作区"
             },
         )
         request.target?.let { append(" ").append(it) }
@@ -300,7 +307,12 @@ class ToolExecutionAuthorizationPolicy(
         request.cwd?.let { put("cwd", it) }
         request.session?.let { put("session", it) }
         if (request.showInputInApproval) {
-            put(if (request.inputKind == ToolExecutionInputKind.INTERACTIVE_INPUT) "input" else "command", request.input)
+            val key = when (request.inputKind) {
+                ToolExecutionInputKind.INTERACTIVE_INPUT -> "input"
+                ToolExecutionInputKind.ARTIFACT_INSTALL -> "artifact"
+                else -> "command"
+            }
+            put(key, request.input)
         }
         request.supplementalInputs.forEach { (name, value) -> put(name, value) }
         put("input_parameter", request.inputParameterName)

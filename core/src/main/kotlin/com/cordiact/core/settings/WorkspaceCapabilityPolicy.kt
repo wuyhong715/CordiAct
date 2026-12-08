@@ -7,7 +7,7 @@ object WorkspaceCapabilityPolicy {
         "com.cordiact.browser" to "browser", "com.cordiact.priv" to "privilege", "com.cordiact.display" to "screen",
         "core.ssh" to "ssh", "core.termux" to "termux", "core.screen" to "screen",
         "core.browser" to "browser", "core.privilege" to "privilege", "core.search" to "search",
-        "core.project-javascript" to "project-javascript",
+        "com.cordiact.linux" to "linux",
     )
     fun capabilityFor(ownerPluginId: String): String? = owners[ownerPluginId] ?: ownerPluginId.takeIf { it.startsWith("core.mcp.") }?.removePrefix("core.")
     fun visible(ownerPluginId: String, enabled: (String) -> Boolean, ready: (String) -> Boolean): Boolean {

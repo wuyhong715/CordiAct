@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# Linux-first development entry point for CordiAct.
+#
+# This command intentionally does not build an APK. Android packaging and device
+# evidence remain CI jobs. The local Linux path owns JVM, Node and host checks.
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+GRADLEW="$ROOT_DIR/gradlew"
+ANDROID_PLATFORM="android-36"
+ANDROID_BUILD_TOOLS="36.0.0"
+ANDROID_NDK="27.2.12479018"
+ANDROID_CMAKE="3.22.1"
+
+if [[ -n "${CORDIACT_JDK21_HOME:-}" && -z "${JAVA_HOME:-}" ]]; then
+  export JAVA_HOME="$CORDIACT_JDK21_HOME"
+fi
+if [[ -n "${CORDIACT_JDK17_HOME:-}" && -z "${JAVA17_HOME:-}" ]]; then
+  export JAVA17_HOME="$CORDIACT_JDK17_HOME"
+fi
+if [[ -n "${CORDIACT_ANDROID_HOME:-}" && -z "${ANDROID_HOME:-}" ]]; then
+  export ANDROID_HOME="$CORDIACT_ANDROID_HOME"
+fi
+if [[ -z "${ANDROID_HOME:-}" && -n "${ANDROID_SDK_ROOT:-}" ]]; then
+  export ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+
+pass() { printf 'PASS  %s\n' "$*"; }
+info() { printf 'INFO  %s\n' "$*"; }
+warn() { printf 'WARN  %s\n' "$*" >&2; }
+fail() { printf 'FAIL  %s\n' "$*" >&2; return 1; }
+
+major_from_version() {
+  local value="$1"
+  value="${value#v}"
+  value="${value%%.*}"
+  [[ "$value" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$value"
+}
+
+node_major() {
+  local version
+  version="$("$NODE_BIN" --version 2>/dev/null)" || return 1
+  major_from_version "$version"
+}
+
+java_major() {
+  local java_bin="$1" version
+  [[ -x "$java_bin" ]] || return 1
+  version="$("$java_bin" -version 2>&1 | sed -n '1p')"
+  if [[ "$version" =~ 'version "1.' ]]; then
+    major_from_version "${version#*version \"1.}"
+  elif [[ "$version" =~ 'version "' ]]; then
+    major_from_version "${version#*version \"}"
+  else
+    return 1
+  fi
+}
+
+find_java() {
+  local requested="$1" candidate
+  if [[ "$requested" == "21" && -n "${JAVA_HOME:-}" ]]; then
+    candidate="$JAVA_HOME/bin/java"
+    [[ -x "$candidate" ]] && { printf '%s' "$candidate"; return 0; }
+  fi
+  if [[ "$requested" == "17" && -n "${JAVA17_HOME:-}" ]]; then
+    candidate="$JAVA17_HOME/bin/java"
+    [[ -x "$candidate" ]] && { printf '%s' "$candidate"; return 0; }
+  fi
+  candidate="$(command -v java 2>/dev/null || true)"
+  [[ -n "$candidate" ]] && { printf '%s' "$candidate"; return 0; }
+  return 1
+}
+
+check_node() {
+  local required_major
+  IFS= read -r required_major < "$ROOT_DIR/.node-version" ||
+    fail "Cannot read Node baseline from .node-version"
+  [[ "$required_major" =~ ^[1-9][0-9]*$ ]] ||
+    fail ".node-version must specify a Node major version"
+  [[ -x "$NODE_BIN" && "$NODE_BIN" == /* ]] || fail "Set CORDIACT_NODE_BIN to the absolute path to Node"
+  local major
+  major="$(node_major)" || fail "cannot read Node version from $NODE_BIN"
+  if [[ "$major" != "$required_major" ]]; then
+    fail "Node $required_major is required, found $major"
+  fi
+  NODE_DIR="$(dirname "$NODE_BIN")"
+  [[ -x "$NODE_DIR/npm" && "$NODE_BIN" == "$NODE_DIR/node" ]] ||
+    fail "Use Node's bin/node executable with npm beside it"
+  pass "Node $("$NODE_BIN" --version)"
+}
+
+check_java() {
+  local gradle_java toolchain_java
+  gradle_java="$(find_java 21)" || fail "Set CORDIACT_JDK21_HOME to JDK 21"
+  toolchain_java="$(find_java 17)" || fail "Set CORDIACT_JDK17_HOME to JDK 17"
+  GRADLE_JDK="$(dirname "$(dirname "$(readlink -f "$gradle_java")")")"
+  TOOLCHAIN_JDK="$(dirname "$(dirname "$(readlink -f "$toolchain_java")")")"
+  [[ "$(java_major "$gradle_java")" == "21" && -x "$GRADLE_JDK/bin/javac" ]] ||
+    fail "Gradle needs JDK 21. Set CORDIACT_JDK21_HOME."
+  [[ "$(java_major "$toolchain_java")" == "17" && -x "$TOOLCHAIN_JDK/bin/javac" ]] ||
+    fail "The Kotlin toolchain needs JDK 17. Set CORDIACT_JDK17_HOME."
+  pass "Gradle JDK 21 at $GRADLE_JDK"
+  pass "JVM toolchain JDK 17 at $TOOLCHAIN_JDK"
+}
+
+check_git() {
+  local version
+  version="$(git --version 2>/dev/null)" || fail "Git is required for project worktrees"
+  [[ "$version" =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]] || fail "Cannot read Git version"
+  (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 29) )) ||
+    fail "Git 2.29 or newer is required, found $version"
+  pass "$version"
+}
+
+check_gradle() {
+  [[ -x "$GRADLEW" ]] || fail "Gradle Wrapper is missing or not executable"
+  [[ -f "$ROOT_DIR/gradle/wrapper/gradle-wrapper.properties" ]] || fail "Gradle Wrapper properties are missing"
+  grep -q 'distributionUrl=.*gradle-9\.8\.2-' "$ROOT_DIR/gradle/wrapper/gradle-wrapper.properties" ||
+    fail "Gradle Wrapper is not pinned to 9.8.2"
+  pass "Gradle Wrapper 9.8.2"
+}
+
+check_android_sdk() {
+  local sdk="${ANDROID_HOME:-}"
+  if [[ -z "$sdk" ]]; then
+    warn "Android SDK is not configured. Android packaging remains a CI-only gate."
+    return 0
+  fi
+  [[ -d "$sdk/platforms/$ANDROID_PLATFORM" ]] || fail "missing Android platform $ANDROID_PLATFORM under $sdk"
+  [[ -x "$sdk/build-tools/$ANDROID_BUILD_TOOLS/aapt2" ]] || fail "missing Android Build Tools $ANDROID_BUILD_TOOLS under $sdk"
+  [[ -d "$sdk/ndk/$ANDROID_NDK" ]] || fail "missing Android NDK $ANDROID_NDK under $sdk"
+  [[ -d "$sdk/cmake/$ANDROID_CMAKE" ]] || fail "missing CMake $ANDROID_CMAKE under $sdk"
+  pass "Android SDK $sdk has platform 36, Build Tools $ANDROID_BUILD_TOOLS, NDK $ANDROID_NDK and CMake $ANDROID_CMAKE"
+}
+
+check_repo() {
+  [[ "$(uname -s)" == "Linux" ]] || fail "The CordiAct development host requires Linux"
+  [[ -f "$ROOT_DIR/settings.gradle.kts" ]] || fail "not a CordiAct repository: $ROOT_DIR"
+  [[ -d "$ROOT_DIR/core" && -d "$ROOT_DIR/host-development" && -d "$ROOT_DIR/plugin-sdk" ]] ||
+    fail "required CordiAct modules are missing"
+  pass "CordiAct repository $ROOT_DIR"
+}
+
+check() {
+  check_repo
+  check_git
+  NODE_BIN="${CORDIACT_NODE_BIN:-$(command -v node 2>/dev/null || true)}"
+  [[ -n "$NODE_BIN" ]] || fail "Node.js is not available"
+  check_node
+  check_java
+  check_gradle
+  check_android_sdk
+  pass "Linux user-space toolchain is ready for local verification"
+}
+
+run_gradle_jvm() {
+  check_repo
+  check_java
+  check_gradle
+  JAVA_HOME="$GRADLE_JDK" JAVA17_HOME="$TOOLCHAIN_JDK" \
+    "$GRADLEW" -p "$ROOT_DIR/verification/jvm" \
+    -Porg.gradle.java.installations.fromEnv=JAVA_HOME,JAVA17_HOME \
+    --no-parallel --max-workers=1 test --console=plain "$@"
+}
+
+run_node_tests() {
+  check_repo
+  NODE_BIN="${CORDIACT_NODE_BIN:-$(command -v node 2>/dev/null || true)}"
+  [[ -n "$NODE_BIN" ]] || fail "Node.js is not available"
+  check_node
+  (cd "$ROOT_DIR/plugin-sdk" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" test)
+  (cd "$ROOT_DIR/host-development" && "$NODE_BIN" --test --test-concurrency=1 test/*.test.mjs)
+  (cd "$ROOT_DIR/host-claude" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" test)
+}
+
+run_governance() {
+  check_repo
+  python3 "$ROOT_DIR/tools/check-architecture-governance.py"
+}
+
+bootstrap() {
+  check
+  info "Installing locked Node dependencies without lifecycle scripts"
+  (cd "$ROOT_DIR/plugin-sdk" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" ci --ignore-scripts)
+  (cd "$ROOT_DIR/host-claude" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" ci --ignore-scripts)
+  pass "Node dependencies installed"
+}
+
+all_checks() {
+  run_governance
+  run_gradle_jvm
+  run_node_tests
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: tools/cordiact-linux <command>
+
+Commands:
+  check       Check Linux, Git, Node, JDK, Gradle and optional Android SDK inputs.
+  bootstrap   Check the toolchain and install locked Node dependencies.
+  governance  Run architecture governance checks.
+  jvm         Run all JVM verification with one Gradle worker.
+  node        Run plugin SDK, Linux host and Claude host tests.
+  all         Run governance, JVM and Node verification sequentially.
+
+Environment overrides:
+  CORDIACT_JDK21_HOME  JDK 21 directory for Gradle.
+  CORDIACT_JDK17_HOME  JDK 17 directory for Kotlin toolchains.
+  CORDIACT_NODE_BIN    Absolute Node executable, defaulting to PATH node.
+  CORDIACT_ANDROID_HOME Android SDK directory for optional SDK checks.
+USAGE
+}
+
+main() {
+  local command="${1:-help}"
+  NODE_BIN="${CORDIACT_NODE_BIN:-$(command -v node 2>/dev/null || true)}"
+  case "$command" in
+    check) check ;;
+    bootstrap) bootstrap ;;
+    governance) run_governance ;;
+    jvm) shift; run_gradle_jvm "$@" ;;
+    node) run_node_tests ;;
+    all) all_checks ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; return 2 ;;
+  esac
+}
+
+main "$@"

@@ -28,6 +28,11 @@ import com.cordiact.app.ssh.registerSshTools
 import com.cordiact.app.termux.TermuxBridge
 import com.cordiact.app.termux.TermuxPlugin
 import com.cordiact.app.termux.registerTermuxTools
+import com.cordiact.app.linux.AndroidLinuxWorkspaceRuntime
+import com.cordiact.app.linux.LinuxPlugin
+import com.cordiact.app.linux.LinuxProjectScope
+import com.cordiact.app.linux.LinuxWorkspaceCatalog
+import com.cordiact.app.linux.registerLinuxTools
 import com.cordiact.core.automation.ScreenDriver
 import com.cordiact.core.automation.ScreenHandle
 import com.cordiact.core.plugin.ManagedPlugin
@@ -99,6 +104,8 @@ class AutomationRuntime(
         }
     }
     val termuxPlugin = TermuxPlugin(bridge = termuxBridge)
+    val linuxWorkspaceCatalog = LinuxWorkspaceCatalog(appContext)
+    val linuxPlugin = LinuxPlugin(AndroidLinuxWorkspaceRuntime.bundled(appContext))
 
     /** Returns the background driver for [handle], creating it on first use. */
     fun backgroundDriver(handle: ScreenHandle): BackgroundScreenDriver =
@@ -112,11 +119,14 @@ class AutomationRuntime(
         browserPlugin,
         sshPlugin,
         termuxPlugin,
+        linuxPlugin,
     )
 
     fun registerTools(
         registry: ToolDefinitionRegistry,
         jobRegistry: com.cordiact.core.jobs.JobRegistry? = null,
+        workspaceExists: (String) -> Boolean = { true },
+        projectScope: (String, String) -> LinuxProjectScope? = { _, _ -> null },
     ) {
         registerPrivilegeTools(registry, privilegeService)
         registerScreenTools(registry, screenService, screenGuard)
@@ -131,5 +141,11 @@ class AutomationRuntime(
         }
         registerSshTools(registry, sshPlugin, jobRegistry, sshProbe)
         registerTermuxTools(registry, termuxPlugin, jobRegistry)
+        registerLinuxTools(
+            registry, linuxPlugin, linuxWorkspaceCatalog,
+            workspaceExists = workspaceExists,
+            jobs = requireNotNull(jobRegistry) { "Linux tools require the durable job registry" },
+            projectScope = projectScope,
+        )
     }
 }

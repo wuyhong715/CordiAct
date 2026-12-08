@@ -30,3 +30,7 @@ add_library(cordiact_qjs_poc SHARED quickjs_poc_jni.c quickjs_plugin_jni.c)
 target_compile_definitions(cordiact_qjs_poc PRIVATE _GNU_SOURCE)
 target_compile_options(cordiact_qjs_poc PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cordiact_qjs_poc PRIVATE quickjs_ng m ${CMAKE_DL_LIBS} log)
+
+add_library(cordiact_linux_pty SHARED linux_pty_jni.c)
+target_compile_definitions(cordiact_linux_pty PRIVATE _GNU_SOURCE)
+target_compile_options(cordiact_linux_pty PRIVATE -Wall -Wextra -Werror)

@@ -7,6 +7,7 @@ plugins {
 val betaBuild = providers.gradleProperty("cordiactBeta").orNull == "true"
 val betaCode = providers.gradleProperty("cordiactBetaVersionCode").orNull
 val betaName = providers.gradleProperty("cordiactBetaVersionName").orNull
+val linuxBundle = providers.gradleProperty("cordiactLinuxBundle").orNull?.let(::file)
 
 android { namespace = "com.cordiact.app"; compileSdk = 36
     ndkVersion = "27.2.12479018"
@@ -17,8 +18,25 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
         }
     }
     sourceSets.named("androidTest") {
-        assets.srcDir(rootProject.file("docs/testing/fixtures/mobile-javascript-project"))
         assets.srcDir(file("build/generated/androidTest/plugin-fixtures"))
+    }
+    linuxBundle?.let { bundle ->
+        for (artifact in listOf("publisher.der", "revocations", "revocations.sig")) {
+            check(bundle.resolve("assets/linux/rootfs/$artifact").isFile) { "Linux bundle is missing $artifact" }
+        }
+        for (abi in listOf("arm64-v8a", "x86_64")) {
+            for (artifact in listOf("libcordiact_proot.so", "libcordiact_proot_loader.so", "libcordiact_proot_offline.so")) {
+                check(bundle.resolve("jniLibs/$abi/$artifact").isFile) { "Linux bundle is missing $abi/$artifact" }
+            }
+        }
+        sourceSets.named("main") {
+            assets.srcDir(bundle.resolve("assets"))
+            jniLibs.srcDir(bundle.resolve("jniLibs"))
+        }
+        // The PRoot launch chain contains executables started by path.
+        packaging.jniLibs.useLegacyPackaging = true
+        packaging.jniLibs.keepDebugSymbols.add("**/libcordiact_proot*.so")
+        androidResources.noCompress.add("tar.gz")
     }
     buildFeatures {
         compose = true
@@ -83,6 +101,7 @@ tasks.withType<Test>().configureEach {
 dependencies {
     implementation(project(":core"))
     implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.apache.commons:commons-compress:1.28.0")
     implementation(project(":interaction"))
     implementation(project(":model-providers"))
     implementation(project(":search-providers"))

@@ -206,10 +206,7 @@ internal fun workbenchCommandControls(
                         val status = settingsApp.conversationCatalog.sessionProjects.status(workspace, session)
                         val task = status.selection?.let(changes::developmentStatus)?.task
                         task?.let {
-                            val verification = it.latestVerification?.let { result ->
-                                " · 验证 ${result.status.lowercase()}"
-                            }.orEmpty()
-                            "${it.state.name.lowercase()} · 项目任务 ${it.id.take(8)} · 剩余应用 ${it.applicationsRemaining}$verification"
+                            "${it.state.name.lowercase()} · 项目任务 ${it.id.take(8)} · 剩余应用 ${it.applicationsRemaining}"
                         }
                     }.getOrNull()
                 }

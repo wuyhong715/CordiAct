@@ -426,17 +426,6 @@ private fun ProjectDevelopmentDialog(
                     }, style = MaterialTheme.typography.titleSmall)
                     if (task.plan.isNotBlank()) SelectionContainer { Text(task.plan) }
                     Text("可修改 ${task.paths.size} 个文件，剩余 ${task.applicationsRemaining} 次应用")
-                    if (task.verificationEntry != null) {
-                        Text("测试入口 ${task.verificationEntry}，剩余 ${(task.verificationBudget - task.verificationsUsed).coerceAtLeast(0)} 次验证")
-                    }
-                    task.latestVerification?.let { result ->
-                        val label = when (result.status) {
-                            "PASSED" -> "通过"
-                            "FAILED" -> "失败"
-                            else -> "执行出错"
-                        }
-                        SelectionContainer { Text("最近一次验证 $label\n快照修订 ${result.revision}") }
-                    }
                 }
                 if (snapshot.changes.isNotEmpty()) Text("最近变更", style = MaterialTheme.typography.titleSmall)
                 for (change in snapshot.changes) {

@@ -31,29 +31,12 @@ class PackageScriptRuntimeTest {
     private val owner = PluginInstanceId("pkg.script-test", "workspace")
 
     @Test
-    fun projectVerificationRunsLocalModulesAndReportsRealAssertions() {
-        val snapshot = com.cordiact.core.development.JavaScriptVerificationSnapshot(
-            entry = "tests/math.js",
-            revision = "fixture",
-            modules = mapOf(
-                "lib/math.js" to "exports.double = value => value * 2;",
-                "tests/math.js" to """
-                    const math = require("../lib/math");
-                    test("double", () => assert(math.double(6) === 12));
-                    test("bad expectation", () => assert(math.double(6) === 11, "wrong answer"));
-                    test("outside project", () => require("../../hidden"));
-                """.trimIndent(),
-            ),
-        )
-        val verifier = PluginInstanceId(com.cordiact.app.file.PROJECT_JAVASCRIPT_PLUGIN_ID, "workspace")
-        AndroidPackageScriptRuntime(context, allowLegacyProjectWorker = true).open(verifier).use { session ->
-            val output = session.evaluate(com.cordiact.app.file.javascriptProgram(snapshot), ByteArray(0))
-            val cases = com.google.gson.JsonParser.parseString(output.decodeToString()).asJsonObject.getAsJsonArray("cases")
-            assertEquals(3, cases.size())
-            assertTrue(cases[0].asJsonObject.get("passed").asBoolean)
-            assertFalse(cases[1].asJsonObject.get("passed").asBoolean)
-            assertTrue(cases[1].asJsonObject.get("error").asString.contains("wrong answer"))
-            assertFalse(cases[2].asJsonObject.get("passed").asBoolean)
+    fun scriptWorkerEvaluatesARealPackageFunction() {
+        AndroidPackageScriptRuntime(context).open(owner).use { session ->
+            val source = """
+                (text) => text === "fixture" ? "passed" : "failed"
+            """.trimIndent().encodeToByteArray()
+            assertEquals("passed", session.evaluate(source, "fixture".encodeToByteArray()).decodeToString())
         }
     }
 

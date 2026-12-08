@@ -6,6 +6,7 @@ import com.cordiact.core.remote.RemoteEndpoint
 import com.cordiact.core.remote.RemoteItemKind
 import com.cordiact.core.remote.RemoteSession
 import com.cordiact.core.remote.SessionBackend
+import com.cordiact.core.composer.WorkbenchCommand
 import com.cordiact.core.tool.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -162,6 +163,79 @@ internal class RemoteDirectory(
                 "backend" to ToolValue.StringValue(row.target.address.kind.title),
             ) + mapOf("untrusted" to ToolValue.BooleanValue(true)))
         }
+        add("cordi_remote_capabilities", "Read the control commands currently supported by a selected remote CLI session.", listOf(session)) { context, arguments ->
+            val row = find(context, arguments)
+            val controls = use(row.target.address) { client ->
+                val opened = client.open(row.target.id)
+                check(opened.id == row.target.id && opened.directory == row.target.directory) { "会话目标已变化" }
+                client.commands(row.target.id).map { it.verb }.sorted()
+            }
+            ToolResult(mapOf(
+                "session" to ToolValue.StringValue(row.target.key),
+                "backend" to ToolValue.StringValue(row.target.address.kind.title),
+                "controls" to ToolValue.ArrayValue(controls.map(ToolValue::StringValue)),
+                "untrusted" to ToolValue.BooleanValue(true),
+            ))
+        }
+        add("cordi_remote_command", "Run one supported control command in a selected remote CLI session. Use only the command names returned by the session capabilities.", listOf(
+            session,
+            ToolParameter(
+                "control", ToolValueType.STRING, required = true,
+                description = "Remote control to run.",
+                enumValues = listOf("plan", "compact", "review", "model", "fork"),
+            ),
+            ToolParameter(
+                "argument", ToolValueType.STRING,
+                description = "Command argument. Required for model and must be on or off for plan.",
+                maxLength = 200,
+            ),
+        )) { context, arguments ->
+            val row = find(context, arguments)
+            check(row.session.writable) { "该远端会话当前为只读历史" }
+            val commandName = arguments.string("control").lowercase()
+            val remoteCommand = WorkbenchCommand.fromVerb(commandName)
+                ?.takeIf { it in REMOTE_CONTROL_COMMANDS }
+                ?: error("不支持远端控制指令 /$commandName")
+            val argument = (arguments.values["argument"] as? ToolValue.StringValue)?.value.orEmpty().trim()
+            require(argument.isEmpty() || remoteCommand == WorkbenchCommand.MODEL || remoteCommand == WorkbenchCommand.PLAN) {
+                "指令 /${remoteCommand.verb} 不接受参数"
+            }
+            require(remoteCommand != WorkbenchCommand.MODEL || argument.isNotBlank()) {
+                "指令 /model 需要模型 ID 参数"
+            }
+            require(remoteCommand != WorkbenchCommand.PLAN || argument.isEmpty() || argument in setOf("on", "off")) {
+                "指令 /plan 的参数必须是 on 或 off"
+            }
+            val result = use(row.target.address) { client ->
+                // Capabilities and the transport generation are both checked immediately before
+                // the consequential call. A stale directory listing must never authorize a
+                // command on a different or newly changed session.
+                val opened = client.open(row.target.id)
+                check(opened.id == row.target.id && opened.directory == row.target.directory) { "会话目标已变化" }
+                val capabilities = client.commands(row.target.id)
+                check(remoteCommand in capabilities) { "该远端会话不支持 /${remoteCommand.verb}" }
+                if (remoteCommand == WorkbenchCommand.FORK) {
+                    val child = client.fork(row.target.id)
+                    mapOf(
+                        "status" to ToolValue.StringValue("FORK_CREATED"),
+                        "session" to ToolValue.StringValue(row.target.key),
+                        "childSession" to ToolValue.StringValue(row.target.address.sessionKey(child.id)),
+                        "title" to ToolValue.StringValue(child.title),
+                    )
+                } else {
+                    client.execute(row.target.id, remoteCommand, argument)
+                    mapOf(
+                        "status" to ToolValue.StringValue("COMMAND_SENT"),
+                        "session" to ToolValue.StringValue(row.target.key),
+                        "command" to ToolValue.StringValue(remoteCommand.verb),
+                    )
+                }
+            }
+            ToolResult(result + mapOf(
+                "backend" to ToolValue.StringValue(row.target.address.kind.title),
+                "untrusted" to ToolValue.BooleanValue(true),
+            ))
+        }
         add("cordi_remote_draft", "Prepare an editable message for a specific remote session. The user sends it from the target session after checking the host and text.", listOf(
             session, ToolParameter("text", ToolValueType.STRING, required = true, maxLength = 32000, sensitive = true),
         )) { context, arguments ->
@@ -183,6 +257,13 @@ internal class RemoteDirectory(
     }
 
     private companion object {
+        val REMOTE_CONTROL_COMMANDS = setOf(
+            WorkbenchCommand.PLAN,
+            WorkbenchCommand.COMPACT,
+            WorkbenchCommand.REVIEW,
+            WorkbenchCommand.MODEL,
+            WorkbenchCommand.FORK,
+        )
         const val MAX_REMOTE_DIFF_CHARS = 24_000
         const val MAX_REMOTE_DIFF_HEAD_CHARS = 16_000
         const val MAX_REMOTE_DIFF_TAIL_CHARS = 8_000

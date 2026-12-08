@@ -40,7 +40,7 @@ class BuiltinCapabilityInventory(
             else -> probe(capability)
         }
         val titles = mapOf("ssh" to "SSH", "termux" to "Termux", "screen" to "屏幕自动化", "browser" to "离屏浏览器", "privilege" to "特权命令",
-            "project-javascript" to "JavaScript 项目验证")
+            "linux" to "Linux 用户态工作区")
         return entry.copy(capabilityId = capability, workspaceId = workspaceId,
             workspaceEnabled = enabled(workspaceId, capability),
             readiness = readiness.copy(title = titles[capability] ?: readiness.title))

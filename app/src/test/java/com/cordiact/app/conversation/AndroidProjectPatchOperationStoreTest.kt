@@ -54,7 +54,7 @@ class AndroidProjectPatchOperationStoreTest {
         storage.writableDatabase.version = 13
         reopen()
 
-        assertEquals(16, storage.writableDatabase.version)
+        assertEquals(DATABASE_VERSION, storage.writableDatabase.version)
         assertEquals(message, storage.messages("owner").single())
         assertTrue(operations.interrupted().isEmpty())
         val operation = operation("pending")

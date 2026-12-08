@@ -126,7 +126,7 @@ class AndroidConversationSessionStoreTest {
         store.close()
         store = AndroidConversationSessionStore(context, TEST_DATABASE)
 
-        assertEquals(16, store.writableDatabase.version)
+        assertEquals(DATABASE_VERSION, store.writableDatabase.version)
         assertEquals(listOf(first, firstReply, second, secondReply), store.messages(session.id))
         assertFalse(store.readableDatabase.rawQuery("PRAGMA foreign_key_check", null).use { it.moveToFirst() })
         assertTrue(store.listActive(session.id).isEmpty())

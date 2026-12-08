@@ -66,20 +66,19 @@ internal fun registerProjectChangeSetTools(
     val taskIdParameter = ToolParameter("taskId", STRING, required = true, maxLength = 36)
     registry.publishGlobalBatch(listOf(
         definition("authorize_project_task", "Authorize project task",
-            "Ask the user to authorize this plan, exact paths, bounded patch applications and an optional JavaScript test entry. " +
-                "Use the task ID for apply_change_set and verify_javascript.",
+            "Ask the user to authorize this plan, exact paths and bounded patch applications. " +
+                "Run project verification through the Linux workspace after applying the changes.",
             listOf(
                 ToolParameter("paths", ARRAY, required = true, itemType = STRING, minItems = 1, maxItems = 16),
                 ToolParameter("applications", INTEGER, required = true, minimum = 1.0, maximum = 8.0),
                 ToolParameter("plan", STRING, maxLength = 800, required = true),
-                ToolParameter("verificationEntry", STRING, description = "Project-relative JavaScript test entry, if the plan includes verification."),
             ), writes = true,
         ) { selection, context, args ->
             val paths = (args.values["paths"] as ToolValue.ArrayValue).values.map { (it as ToolValue.StringValue).value }.toSet()
             val budget = (args.values["applications"] as ToolValue.NumberValue).value.toInt()
             val taskId = changes.authorizeTask(selection, paths, budget, { writeAllowed(context) }, {
                 context.foregroundCurrent?.invoke() == true
-            }, args.values.required("plan"), (args.values["verificationEntry"] as? ToolValue.StringValue)?.value)
+            }, args.values.required("plan"))
             ToolResult(taskId?.let { mapOf("taskId" to ToolValue.StringValue(it)) }
                 ?: mapOf("status" to ToolValue.StringValue("NOT_AUTHORIZED")))
         },
@@ -184,13 +183,4 @@ private fun ProjectTaskReceipt.toolValues(): Map<String, ToolValue> = buildMap {
     put("plan", ToolValue.StringValue(plan))
     put("files", ToolValue.ArrayValue(paths.sorted().map { ToolValue.StringValue(it) }))
     put("applicationsRemaining", ToolValue.NumberValue(applicationsRemaining.toDouble()))
-    put("verificationsRemaining", ToolValue.NumberValue((verificationBudget - verificationsUsed).coerceAtLeast(0).toDouble()))
-    verificationEntry?.let { put("entry", ToolValue.StringValue(it)) }
-    latestVerification?.let {
-        put("verification", ToolValue.ObjectValue(mapOf(
-            "entry" to ToolValue.StringValue(it.entry),
-            "revision" to ToolValue.StringValue(it.revision),
-            "status" to ToolValue.StringValue(it.status),
-        )))
-    }
 }

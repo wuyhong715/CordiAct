@@ -30,7 +30,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Isolated Android evaluation with a named worker per modern call and a serialized legacy lease. */
 internal class AndroidPackageScriptRuntime(
     context: Context,
-    private val allowLegacyProjectWorker: Boolean = false,
 ) : PackageScriptRuntime {
     private val app = context.applicationContext
     private val calls = ThreadPoolExecutor(0, 2, 10, TimeUnit.SECONDS, SynchronousQueue()) { work ->
@@ -39,7 +38,7 @@ internal class AndroidPackageScriptRuntime(
 
     override fun open(owner: PluginInstanceId): PackageScriptSession {
         val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-        check(!legacy || (allowLegacyProjectWorker && owner.pluginId == com.cordiact.app.file.PROJECT_JAVASCRIPT_PLUGIN_ID)) {
+        check(!legacy) {
             "Package script tools require Android 10 or later"
         }
         require(owner.workspaceId != null && owner.sessionId == null)

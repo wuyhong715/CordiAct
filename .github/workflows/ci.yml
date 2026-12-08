@@ -25,6 +25,8 @@ jobs:
         run: python3 tools/check-architecture-governance.py
       - name: Test automated PR review
         run: python3 -B .github/scripts/test_agent_pr_review.py
+      - name: Verify the Linux offline process policy
+        run: python3 -B .github/scripts/test-linux-offline.py
 
   plugin-sdk:
     runs-on: ubuntu-latest
@@ -34,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.node-version'
           cache: npm
           cache-dependency-path: plugin-sdk/package-lock.json
       - name: Test SDK types and packer
@@ -63,7 +65,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.node-version'
       - name: Test read-only Host grants, signing and pipe carrier
         run: |
           node --test deepseek-harness/host-follow/test/follow-service.test.mjs \
@@ -95,7 +97,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.node-version'
           cache: npm
           cache-dependency-path: deepseek-harness/host-follow/test/pinned-dsh/package-lock.json
       - name: Check out the fixed DSH source
@@ -116,6 +118,6 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.node-version'
       - name: Verify task worktree, approved changes, verification and recovery
         run: node --test --test-concurrency=1 host-development/test/*.test.mjs

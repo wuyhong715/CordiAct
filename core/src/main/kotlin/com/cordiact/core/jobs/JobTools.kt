@@ -6,6 +6,7 @@ import com.cordiact.core.tool.ToolDefinition
 import com.cordiact.core.tool.ToolDescriptor
 import com.cordiact.core.tool.ToolExecutor
 import com.cordiact.core.tool.ToolInputSchema
+import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolParameter
 import com.cordiact.core.tool.ToolResult
 import com.cordiact.core.tool.ToolValue
@@ -146,6 +147,10 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
                             ),
                             "progress" to (job.progressLine?.let { ToolValue.StringValue(it) } ?: ToolValue.NullValue),
                             "exit_code" to (job.exitCode?.let { ToolValue.NumberValue(it.toDouble()) } ?: ToolValue.NullValue),
+                            "operation" to (job.linuxOrigin?.operation?.name?.let { ToolValue.StringValue(it.lowercase()) } ?: ToolValue.NullValue),
+                            "background" to ToolValue.BooleanValue(job.linuxOrigin?.background == true),
+                            "project_revision" to (job.linuxOrigin?.projectId?.let { ToolValue.StringValue(it) } ?: ToolValue.NullValue),
+                            "project_cwd" to (job.linuxOrigin?.projectCwd?.let { ToolValue.StringValue(it) } ?: ToolValue.NullValue),
                         ),
                     )
                 }
@@ -175,7 +180,7 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
     registry.register(
         ToolDefinition(
             jobOutputDescriptor(),
-            ToolExecutor { _, arguments ->
+            ToolExecutor { context, arguments ->
                 val jobId = (arguments.values["job_id"] as? ToolValue.StringValue)?.value
                     ?: return@ToolExecutor ToolResult(
                         values = mapOf(
@@ -192,7 +197,7 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
                 val startTime = System.currentTimeMillis()
                 val safeTimeout = timeoutMs.coerceIn(100L, 60_000L)
 
-                var readResult = jobRegistry.read(jobId, offset, limit)
+                var readResult = (if (jobRegistry.visibleTo(jobId, context)) jobRegistry.read(jobId, offset, limit) else null)
                     ?: return@ToolExecutor ToolResult(
                         values = mapOf(
                             "ok" to ToolValue.BooleanValue(false),
@@ -230,6 +235,7 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
                         "content" to ToolValue.StringValue(formatted),
                         "state" to ToolValue.StringValue(snapshot.state.name.lowercase()),
                         "text" to ToolValue.StringValue(readResult.text),
+                        "truncated" to ToolValue.BooleanValue(snapshot.outputTruncated),
                         "next_offset" to ToolValue.NumberValue(readResult.nextOffset.toDouble()),
                         "eof" to ToolValue.BooleanValue(readResult.eof),
                         "untrusted" to ToolValue.BooleanValue(true),
@@ -242,7 +248,7 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
     registry.register(
         ToolDefinition(
             jobKillDescriptor(),
-            ToolExecutor { _, arguments ->
+            ToolExecutor { context, arguments ->
                 val jobId = (arguments.values["job_id"] as? ToolValue.StringValue)?.value
                     ?: return@ToolExecutor ToolResult(
                         values = mapOf(
@@ -251,7 +257,7 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
                         ),
                     )
                 val reason = (arguments.values["reason"] as? ToolValue.StringValue)?.value ?: "cancelled by model"
-                val snapshot = jobRegistry.kill(jobId, reason)
+                val snapshot = (if (jobRegistry.visibleTo(jobId, context)) jobRegistry.kill(jobId, reason) else null)
                     ?: return@ToolExecutor ToolResult(
                         values = mapOf(
                             "ok" to ToolValue.BooleanValue(false),
@@ -272,7 +278,7 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
     registry.register(
         ToolDefinition(
             jobProbeDescriptor(),
-            ToolExecutor { _, arguments ->
+            ToolExecutor { context, arguments ->
                 val jobId = (arguments.values["job_id"] as? ToolValue.StringValue)?.value
                     ?: return@ToolExecutor ToolResult(
                         values = mapOf(
@@ -280,7 +286,7 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
                             "error" to ToolValue.StringValue("Missing required parameter 'job_id'"),
                         ),
                     )
-                val snapshot = jobRegistry.probe(jobId)
+                val snapshot = (if (jobRegistry.visibleTo(jobId, context)) jobRegistry.probe(jobId) else null)
                     ?: return@ToolExecutor ToolResult(
                         values = mapOf(
                             "ok" to ToolValue.BooleanValue(false),
@@ -298,4 +304,10 @@ fun registerJobTools(registry: InMemoryToolDefinitionRegistry, jobRegistry: JobR
             },
         ),
     )
+}
+
+private fun JobRegistry.visibleTo(jobId: String, context: ToolInvocationContext): Boolean {
+    val snapshot = get(jobId) ?: return false
+    if (snapshot.kind != JobKind.LINUX) return true
+    return snapshot.ownerSessionId == context.sessionId && snapshot.linuxOrigin?.workspaceId == context.workspaceId
 }

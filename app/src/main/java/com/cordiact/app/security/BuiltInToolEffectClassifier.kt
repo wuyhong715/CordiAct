@@ -39,6 +39,10 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
         ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
             toolId == "cordi_remote_interrupt" -> ToolEffectClass.COMMAND
         ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
+            toolId == "cordi_remote_capabilities" -> ToolEffectClass.BOUNDED_WORKSPACE_READ
+        ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
+            toolId == "cordi_remote_command" -> ToolEffectClass.COMMAND
+        ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID &&
             toolId == "cordi_remote_draft" -> ToolEffectClass.PURE
         toolId in setOf("search.web", "search.fetch") -> ToolEffectClass.NETWORK
         toolId.startsWith("ssh_") -> ToolEffectClass.COMMAND
@@ -57,6 +61,9 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
         toolId in setOf("priv_exec", "priv_shell") -> ToolEffectClass.COMMAND
         toolId == "termux_status" -> ToolEffectClass.DEVICE_READ
         toolId.startsWith("termux_") -> ToolEffectClass.COMMAND
+        toolId == "linux_status" -> ToolEffectClass.BOUNDED_WORKSPACE_READ
+        toolId == "linux_workspace_create" -> ToolEffectClass.WORKSPACE_WRITE
+        toolId in setOf("linux_exec", "linux_project_task") -> ToolEffectClass.COMMAND
         // Keep the manager destructive and classify remote calls only for their host-owned lanes.
         toolId == "plugin_manager" -> ToolEffectClass.DESTRUCTIVE
         ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID && toolId.startsWith("core.mcp.wsmcp_") -> ToolEffectClass.NETWORK

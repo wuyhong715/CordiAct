@@ -86,6 +86,8 @@ internal fun PackageWorkflowJobs(app: CordiActApplication, workspaceId: String, 
                     JobState.STOPPING -> "取消中"
                     JobState.SUCCEEDED -> "已完成"
                     JobState.FAILED -> "运行失败"
+                    JobState.TIMED_OUT -> "已超时"
+                    JobState.CANCELLED -> "已取消"
                     JobState.KILLED -> "已取消"
                     else -> "已中断"
                 }

@@ -1,6 +1,7 @@
 package com.cordiact.core.jobs
 
 import com.cordiact.core.context.SpillStore
+import com.cordiact.core.linux.LinuxSignal
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -11,7 +12,7 @@ class DefaultJobRegistry(
     private val jobStore: JobStore? = null,
     private val maxRunningPerSession: Int = 4,
     private val maxRunningGlobal: Int = 8,
-    private val idGenerator: () -> String = { "job-${UUID.randomUUID().toString().take(8)}" },
+    private val idGenerator: () -> String = { "job-${UUID.randomUUID()}" },
     private val clockMillis: () -> Long = System::currentTimeMillis,
 ) : JobRegistry {
 
@@ -66,6 +67,7 @@ class DefaultJobRegistry(
                 remotePid = spec.remotePid,
                 remoteHostRef = spec.remoteHostRef,
                 lastHeartbeatAtMillis = now,
+                linuxOrigin = spec.linuxOrigin?.let { it.copy(argv = it.argv.toList()) },
             )
 
             jobStore?.insert(initialSnapshot)
@@ -156,7 +158,7 @@ class DefaultJobRegistry(
         }
         val stored = jobStore?.find(jobId) ?: return null
         if (!stored.isTerminal) {
-            val killed = stored.copy(
+            val killed = if (stored.kind == JobKind.LINUX) stored.afterWorkerLost(clockMillis()) else stored.copy(
                 state = JobState.KILLED,
                 finishedAtMillis = clockMillis(),
                 diagnostic = "Killed while inactive in memory: $reason",
@@ -221,6 +223,7 @@ class DefaultJobRegistry(
             snapshot = snapshot.copy(
                 outputPath = output?.uri ?: snapshot.outputPath,
                 outputBytes = output?.bytesWritten ?: snapshot.outputBytes,
+                outputTruncated = snapshot.outputTruncated || outputCapped,
                 lastHeartbeatAtMillis = now,
             )
             jobStore?.update(snapshot)
@@ -276,7 +279,7 @@ class DefaultJobRegistry(
             try {
                 // A concurrent worker settlement wins; cancellation has no observed exit code.
                 spec.cancel(reason)
-                settle(JobState.KILLED, exitCode = null, diagnostic = reason)
+                if (spec.kind != JobKind.LINUX) settle(JobState.KILLED, exitCode = null, diagnostic = reason)
             } catch (failure: Exception) {
                 synchronized(this) {
                     if (!settled.get()) {
@@ -289,19 +292,26 @@ class DefaultJobRegistry(
         }
 
         @Synchronized
-        override fun settle(state: JobState, exitCode: Int?, diagnostic: String?) {
-            if (!settled.compareAndSet(false, true)) return
+        override fun settle(state: JobState, exitCode: Int?, diagnostic: String?, signal: LinuxSignal?, outputTruncated: Boolean) {
+            if (settled.get()) return
             val now = clockMillis()
-            snapshot = snapshot.copy(
-                state = state,
+            val cancelledDuringExecution = spec.kind == JobKind.LINUX && snapshot.state == JobState.STOPPING &&
+                state != JobState.CANCELLED && state != JobState.UNKNOWN
+            val completed = snapshot.copy(
+                state = if (cancelledDuringExecution) JobState.UNKNOWN else state,
                 exitCode = exitCode,
-                diagnostic = diagnostic ?: snapshot.diagnostic,
+                signal = signal,
+                outputTruncated = snapshot.outputTruncated || outputTruncated,
+                diagnostic = if (cancelledDuringExecution) "Linux cancellation could not be confirmed"
+                    else diagnostic ?: snapshot.diagnostic,
                 progressLine = null,
                 finishedAtMillis = now,
                 lastHeartbeatAtMillis = now,
             )
-            jobStore?.update(snapshot)
-            onSettled(snapshot)
+            jobStore?.update(completed)
+            snapshot = completed
+            settled.set(true)
+            onSettled(completed)
         }
     }
 }

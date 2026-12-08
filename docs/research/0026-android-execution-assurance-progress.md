@@ -45,7 +45,7 @@
 
 ## 第五批：后台资格及真实服务回执（PR79合并后）
 - 分支feat/android-runtime-conditions，基线main 02b7c76，本批尚未提交推送。
-- 当前SHELL/SSH/TERMUX/SUBAGENT JobKind均不能证明dataSync资格，不再无差别启动dataSync服务；改为普通状态通知。此保守策略收紧旧保活行为，尚无合规可授权前台服务的专用传输工作类型。
+- 当前SHELL/SSH/TERMUX/SUBAGENT JobKind以及前台 Linux 命令均不能证明dataSync资格，不再无差别启动dataSync服务；显式后台 Linux BUILD/TEST/DEBUG 任务通过独立的 snapshot 资格函数进入现有用户可见窗口。该资格不改变 Job 的状态语义，也不允许未知结果自动重放。
 - ForegroundReceiptGate区分REQUESTED/ACTIVE/REJECTED/TIMED_OUT/STOPPED；只有startForeground返回后才确认ACTIVE，过期requestId回执不能复活已停止请求；启动拒绝不随状态更新反复重试，实际用户回到前台才允许重新请求。
 - ExecutionPresenceHost.conditions暴露StateFlow，包括前台回执、通知是否允许、资格与预算阻塞；通知允许不等于已展示。不含网络/锁屏状态，UI未消费该flow，OEM联动仍未实现。
 - 未收到服务回执的REQUESTED超时检测尚待补充；现有工作类型不获资格，正常运行走普通通知路径。
