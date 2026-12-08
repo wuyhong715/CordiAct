@@ -15,6 +15,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
 import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
 import java.util.zip.GZIPInputStream
@@ -191,7 +192,11 @@ class SignedLinuxRootfsInstaller(
                         entry.isLink -> {
                             val source = resolveEntry(root, entry.linkName.removePrefix("./"))
                             require(Files.isRegularFile(source, NOFOLLOW_LINKS)) { "Rootfs hard link target must be an earlier regular file" }
-                            Files.createLink(target, source)
+                            val size = Files.size(source)
+                            require(size <= MAX_UNPACKED_BYTES - unpacked) { "Rootfs exceeds unpacked size limit" }
+                            // Android app processes cannot create hard links in private storage.
+                            Files.copy(source, target, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
+                            unpacked += size
                         }
                         entry.isFile -> {
                             require(entry.size in 0..(MAX_UNPACKED_BYTES - unpacked)) { "Rootfs exceeds unpacked size limit" }
