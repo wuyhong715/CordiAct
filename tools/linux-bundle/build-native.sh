@@ -37,6 +37,7 @@ talloc_build="$talloc/bin/default"
 proot="$source_dir/proot-5.1.107.104/src"
 (
     cd "$proot"
+    patch -p1 < "$recipe_dir/proot-android-rename.patch"
     # This Android-only source uses strcmp and memset without their declaration.
     sed -i '/^#include <stdlib.h>$/a#include <string.h>' extension/ashmem_memfd/ashmem_memfd.c
     export CFLAGS="-I$talloc -DARG_MAX=131072 -DVERSION=\\\"5.1.107.104\\\" -ffile-prefix-map=$source_dir=."

@@ -1,0 +1,25 @@
+--- a/syscall/enter.c
++++ b/syscall/enter.c
+@@ -3957,0 +3958,12 @@
++#if defined(__ANDROID__) && defined(ARCH_X86_64)
++	/* Android x86_64 apps use renameat(2). Both paths have already
++	 * been translated and checked by the normal rename handlers. */
++	if (status >= 0 && get_sysnum(tracee, CURRENT) == PR_rename) {
++		poke_reg(tracee, SYSARG_4, peek_reg(tracee, CURRENT, SYSARG_2));
++		poke_reg(tracee, SYSARG_3, AT_FDCWD);
++		poke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_1));
++		poke_reg(tracee, SYSARG_1, AT_FDCWD);
++		set_sysnum(tracee, PR_renameat);
++	}
++#endif
++
+--- a/syscall/exit.c
++++ b/syscall/exit.c
+@@ -385 +385 @@
+-		if (syscall_number == PR_rename) {
++		if (syscall_number == PR_rename && get_sysnum(tracee, MODIFIED) != PR_renameat) {
+--- a/extension/fake_id0/fake_id0.c
++++ b/extension/fake_id0/fake_id0.c
+@@ -1254,0 +1255,2 @@
++		if (get_sysnum(tracee, MODIFIED) == PR_renameat)
++			return handle_rename_exit_end(tracee, SYSARG_2, SYSARG_4, IGNORE_SYSARG, config);
