@@ -71,8 +71,27 @@ class PluginManagerSettingsTest {
         assertTrue(text.contains("pkg.alpha"))
         assertTrue(text.contains("runtime=trust_withdrawn"))
         assertFalse(text.contains("pkg.bravo"))
+        val refusal = registry.all().single().executor.invoke(
+            ToolInvocationContext(workspaceId = "alpha", requestId = "remove"),
+            ToolArguments(mapOf("action" to ToolValue.StringValue("remove"), "plugin_id" to ToolValue.StringValue("pkg.alpha"))),
+        )
+        assertTrue((refusal.values["error"] as ToolValue.StringValue).value.contains("workspace's plugin page"))
         assertTrue(service.inventory().isEmpty())
         assertTrue(lifecycle.all().isEmpty())
+    }
+    @Test fun unreadableWorkspaceInventoryKeepsGlobalRowsAndReportsIncompleteResults() {
+        val lifecycle = lifecycle(Records())
+        val global = spec()
+        lifecycle.register(object : ManagedPlugin { override val spec = global })
+        val service = AndroidPluginManagerService(lifecycle, workspacePackages = { null })
+        val registry = InMemoryToolDefinitionRegistry()
+        registerPluginManagerTools(registry, service)
+        val result = registry.all().single().executor.invoke(
+            ToolInvocationContext(workspaceId = "alpha", requestId = "inventory"),
+            ToolArguments(mapOf("action" to ToolValue.StringValue("list"))),
+        )
+        assertTrue((result.values["plugins"] as ToolValue.StringValue).value.contains(global.id))
+        assertTrue(result.values.containsKey("workspacePackages"))
     }
     @Test fun modelProposalRejectsCredentialArgumentsWithoutWritingOrConnecting() {
         val lifecycle = lifecycle(Records()); var writes = 0; var connects = 0

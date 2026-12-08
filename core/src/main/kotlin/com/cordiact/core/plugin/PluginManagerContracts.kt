@@ -16,6 +16,9 @@ interface PluginManagerService {
     /** Same inventory projected for one workspace, without mutating global lifecycle state. */
     fun inventory(workspaceId: String): List<PluginInventoryEntry> = inventory()
 
+    fun observeInventory(workspaceId: String): PluginInventoryObservation =
+        PluginInventoryObservation(inventory(workspaceId))
+
     /** Enable or disable one plugin. Bundled plugins report [PluginChangeResult.Application.OVERRIDDEN]. */
     fun setEnabled(pluginId: String, enabled: Boolean): PluginChangeResult
 
@@ -31,6 +34,11 @@ interface PluginManagerService {
     /** Remove a user plugin and erase its owned data. Bundled plugins are protected. */
     fun remove(pluginId: String): PluginChangeResult
 }
+
+data class PluginInventoryObservation(
+    val entries: List<PluginInventoryEntry>,
+    val workspacePackagesAvailable: Boolean = true,
+)
 
 /**
  * One row of the inventory.

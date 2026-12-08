@@ -112,9 +112,15 @@ private fun execute(
     val action = arguments.text("action") ?: return failure("action is required")
     return try {
         when (action) {
-            "list" -> ToolResult(
-                mapOf("plugins" to ToolValue.StringValue(PluginManagerPresenter.presentInventory(service.inventory(context.workspaceId)))),
-            )
+            "list" -> {
+                val observed = service.observeInventory(context.workspaceId)
+                ToolResult(buildMap {
+                    put("plugins", ToolValue.StringValue(PluginManagerPresenter.presentInventory(observed.entries)))
+                    if (!observed.workspacePackagesAvailable) {
+                        put("workspacePackages", ToolValue.StringValue("Storage unavailable. Workspace inventory is incomplete."))
+                    }
+                })
+            }
             "enable", "disable" -> {
                 val pluginId = arguments.text("plugin_id") ?: return failure("plugin_id is required for $action")
                 ok(service.setEnabled(pluginId, enabled = action == "enable"))
