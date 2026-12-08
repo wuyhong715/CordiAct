@@ -261,7 +261,7 @@ def prepare(args):
         assets.mkdir(parents=True)
         for source in (PROOT, TALLOC):
             download(sources, source)
-        for filename in ("build-native.sh", "offline.c", "talloc-android-cross-answers.txt"):
+        for filename in ("build-native.sh", "offline.c", "proot-android-rename.patch", "talloc-android-cross-answers.txt"):
             shutil.copyfile(RECIPE / filename, sources / filename)
 
         for abi, (_, target, _, _) in TARGETS.items():

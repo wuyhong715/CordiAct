@@ -1,9 +1,12 @@
 package com.cordiact.core.mission
 
+import com.cordiact.core.plugin.PluginKernel
+import com.cordiact.core.plugin.PluginToolContributions
 import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolValue
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -13,9 +16,13 @@ class MissionToolsTest {
     private val coordinator = InMemoryCordiCoordinator { 1_000L }
     private val context = ToolInvocationContext("workspace-a", sessionId = "session-a")
 
+    @BeforeTest
+    fun enableMissionPlugin() {
+        CordiCoordinatorPlugin(coordinator, PluginKernel(), PluginToolContributions(registry)).onEnable()
+    }
+
     @Test
     fun toolsCreatePlanAndReadStructuredState() {
-        registerMissionTools(registry, coordinator)
         val create = registry.get(MISSION_CREATE_TOOL_ID)!!.executor.invoke(
             context,
             ToolArguments(mapOf(
@@ -67,7 +74,6 @@ class MissionToolsTest {
 
     @Test
     fun toolsEnforceWorkspaceScopeAndReturnErrorsWithoutThrowing() {
-        registerMissionTools(registry, coordinator)
         val create = registry.get(MISSION_CREATE_TOOL_ID)!!.executor.invoke(
             context,
             ToolArguments(mapOf("objective" to ToolValue.StringValue("Private"), "mode" to ToolValue.StringValue("direct"))),

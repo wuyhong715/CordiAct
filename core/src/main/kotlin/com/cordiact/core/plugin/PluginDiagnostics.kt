@@ -10,6 +10,7 @@ data class PluginDiagnosticSnapshot(
     val signedCatalog: SignedCatalogDiagnosticState? = null,
     val observedRootRevision: Long? = null,
     val globalMcp: McpPluginDiagnostics = McpPluginDiagnostics.Unavailable,
+    val instances: List<PluginInstanceSnapshot> = emptyList(),
 )
 
 sealed interface WorkspacePackageDiagnostics {
@@ -49,21 +50,25 @@ data class McpPluginDiagnostic(
     val id: String,
     val state: PluginState,
     val runtime: PluginInstanceState?,
+    val version: String? = null,
+    val activationId: String? = null,
 )
 
 /** Host supplies passive reads only; notably no lifecycle manager, credential or effect port. */
 class PluginDiagnostics(
     private val isCurrentWorkspace: (String) -> Boolean,
     private val readExistingPackages: (String) -> List<ExtensionPackageRecord>?,
-    private val packageRuntime: (ExtensionPackageRecord) -> WorkspacePackageRuntime.Status?,
+    private val packageRuntime: (ExtensionPackageRecord) -> WorkspacePackageRuntime.Status? = { null },
     private val bundled: List<ManagedPlugin>,
     private val globalMcpObservation: () -> McpPluginDiagnostics = { McpPluginDiagnostics.Unavailable },
     private val signedObservation: () -> SignedCatalogObservation? = { null },
+    private val observePackageRuntime: ((ExtensionPackageRecord) -> WorkspacePackageRuntime.Observation)? = null,
 ) {
     fun snapshot(workspaceId: String): PluginDiagnosticSnapshot {
         check(workspaceId.isNotBlank() && isCurrentWorkspace(workspaceId)) { "PLUGIN_DIAGNOSTICS_WORKSPACE_UNAVAILABLE" }
         val trust = readObservation(signedObservation)
         check(isCurrentWorkspace(workspaceId)) { "PLUGIN_DIAGNOSTICS_WORKSPACE_UNAVAILABLE" }
+        val instances = mutableListOf<PluginInstanceSnapshot>()
         val packages = try {
             val records = readExistingPackages(workspaceId)
             check(isCurrentWorkspace(workspaceId)) { "PLUGIN_DIAGNOSTICS_WORKSPACE_UNAVAILABLE" }
@@ -71,12 +76,23 @@ class PluginDiagnostics(
             else {
                 check(records.all { it.workspaceId == workspaceId })
                 check(records.size <= ExtensionPackageStore.MAX_PER_WORKSPACE && records.distinctBy { it.manifest.id }.size == records.size)
-                WorkspacePackageDiagnostics.Entries(records.sortedBy { it.manifest.id }.map {
-                    WorkspacePackageDiagnostic(it.manifest.id, it.manifest.version, it.artifact.format, it.enableIntent,
-                        readObservation { packageRuntime(it) },
-                        it.grantedCapabilities.sortedBy(ExtensionPackageCapability::wireName), it.previous != null,
-                        it.sourceReceipt, readObservation { trust?.release(it) })
-                })
+                val observed = records.sortedBy { it.manifest.id }.map { record ->
+                    val runtime = readObservation {
+                        val observe = observePackageRuntime
+                        if (observe != null) observe(record) else packageRuntime(record)?.let {
+                            WorkspacePackageRuntime.Observation(it)
+                        }
+                    }
+                    val manifest = record.toUnifiedPluginManifest()
+                    val instance = PluginInstanceSnapshot(PluginInstanceId(manifest.id, workspaceId), manifest.version,
+                        manifest.provenance.source, manifest.executionTarget, record.enableIntent, runtime?.status.phase(),
+                        runtime?.activationId)
+                    WorkspacePackageDiagnostic(record.manifest.id, record.manifest.version, record.artifact.format, record.enableIntent,
+                        runtime?.status, record.grantedCapabilities.sortedBy(ExtensionPackageCapability::wireName),
+                        record.previous != null, record.sourceReceipt, readObservation { trust?.release(record) }) to instance
+                }
+                instances += observed.map { it.second }
+                WorkspacePackageDiagnostics.Entries(observed.map { it.first })
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -89,14 +105,24 @@ class PluginDiagnostics(
             val runtime = readObservation {
                 (plugin as? RuntimeAwarePlugin)?.runtimeStatus()?.takeIf {
                     it.id == PluginInstanceId(spec.id)
-                }?.state
+                }
             }
-            BundledPluginDiagnostic(spec.id, spec.version, runtime)
+            val manifest = spec.toUnifiedPluginManifest()
+            instances += PluginInstanceSnapshot(PluginInstanceId(spec.id), spec.version,
+                manifest.provenance.source, manifest.executionTarget, null, runtime?.state.phase(), runtime?.activationId)
+            BundledPluginDiagnostic(spec.id, spec.version, runtime?.state)
         }.sortedBy { it.id }
         check(isCurrentWorkspace(workspaceId)) { "PLUGIN_DIAGNOSTICS_WORKSPACE_UNAVAILABLE" }
         val mcp = readObservation(globalMcpObservation) ?: McpPluginDiagnostics.Unavailable
         check(isCurrentWorkspace(workspaceId)) { "PLUGIN_DIAGNOSTICS_WORKSPACE_UNAVAILABLE" }
-        return PluginDiagnosticSnapshot(workspaceId, packages, builtins, trust?.state, trust?.rootRevision, mcp)
+        if (mcp is McpPluginDiagnostics.Entries) {
+            instances += mcp.items.map { row ->
+                PluginInstanceSnapshot(PluginInstanceId(row.id), row.version, PluginSource.MCP,
+                    PluginExecutionTarget.REMOTE_MCP, row.state == PluginState.ENABLED, row.runtime.phase(), row.activationId)
+            }
+        }
+        return PluginDiagnosticSnapshot(workspaceId, packages, builtins, trust?.state, trust?.rootRevision,
+            mcp, instances.sortedBy { it.instanceId.pluginId })
     }
 
     private fun <T> readObservation(read: () -> T?): T? = try { read() }

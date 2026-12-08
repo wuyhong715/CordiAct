@@ -15,6 +15,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
 import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
 import java.util.zip.GZIPInputStream
@@ -61,7 +62,7 @@ class SignedLinuxRootfsInstaller(
                     val bytes = openArtifact(artifact).use { it.readBounded(512) }
                     val manifest = decodeManifest(bytes)
                     val reference = manifest.slotName()
-                    if (artifact != "$reference.manifest" || "${manifest.sha256}.tar.gz" !in artifacts) return@runCatching null
+                    if (artifact != "$reference.manifest" || archiveName(manifest, artifacts) !in artifacts) return@runCatching null
                     val signature = openArtifact("$reference.sig").use { it.readBounded(MAX_SIGNATURE_BYTES) }
                     manifest.takeIf { it.hasValidSignature(publisher, signature) &&
                         it.slotName() !in revoked && !isRevoked(it) }
@@ -93,7 +94,8 @@ class SignedLinuxRootfsInstaller(
         val temporary = Files.createTempDirectory(parent, ".installing-")
         try {
             val archive = temporary.resolve("archive.tar.gz")
-            openArtifact("${manifest.sha256}.tar.gz").use { input -> checkArchive(input, archive, manifest) }
+            val artifact = archiveName(manifest, listArtifacts().toSet())
+            openArtifact(artifact).use { input -> checkArchive(input, archive, manifest) }
             val root = Files.createDirectory(temporary.resolve(ROOT))
             extractArchive(archive, root)
             Files.delete(archive)
@@ -132,6 +134,11 @@ class SignedLinuxRootfsInstaller(
         require(manifest.abi in availableAbis && manifest.sizeBytes <= MAX_ARCHIVE_BYTES &&
             bytes.contentEquals(manifest.signingBytes())) { "Unsupported rootfs manifest" }
         return manifest
+    }
+
+    private fun archiveName(manifest: LinuxRootfsManifest, artifacts: Set<String>): String {
+        val name = "${manifest.sha256}.tgz"
+        return if (name in artifacts) name else "${manifest.sha256}.tar.gz"
     }
 
     private fun checkArchive(input: InputStream, archive: Path, manifest: LinuxRootfsManifest) {
@@ -185,7 +192,11 @@ class SignedLinuxRootfsInstaller(
                         entry.isLink -> {
                             val source = resolveEntry(root, entry.linkName.removePrefix("./"))
                             require(Files.isRegularFile(source, NOFOLLOW_LINKS)) { "Rootfs hard link target must be an earlier regular file" }
-                            Files.createLink(target, source)
+                            val size = Files.size(source)
+                            require(size <= MAX_UNPACKED_BYTES - unpacked) { "Rootfs exceeds unpacked size limit" }
+                            // Android app processes cannot create hard links in private storage.
+                            Files.copy(source, target, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
+                            unpacked += size
                         }
                         entry.isFile -> {
                             require(entry.size in 0..(MAX_UNPACKED_BYTES - unpacked)) { "Rootfs exceeds unpacked size limit" }

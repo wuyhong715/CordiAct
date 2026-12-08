@@ -12,7 +12,12 @@ restore_device_idle() {
   fi
 }
 trap restore_device_idle EXIT
-./gradlew connectedDebugAndroidTest --no-daemon --stacktrace --info
+runner_args=()
+if [ "$1" = "29" ]; then
+  # The stock API 29 image ships WebView 74. Exercise the WebView bridge on API 35.
+  runner_args+=("-Pandroid.testInstrumentationRunnerArguments.notAnnotation=com.cordiact.app.RequiresWebViewBridge")
+fi
+./gradlew connectedDebugAndroidTest --no-daemon --stacktrace --info "${runner_args[@]}"
 test_exit=$?
 mkdir -p app/build/sandbox-validation
 adb logcat -d -s CordiActS23:I > "app/build/sandbox-validation/api-$1.log" 2>&1 || true

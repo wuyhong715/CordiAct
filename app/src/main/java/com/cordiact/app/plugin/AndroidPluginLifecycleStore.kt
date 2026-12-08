@@ -118,10 +118,11 @@ class AndroidPluginLifecycleStore(
         SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             { _ -> }).use { db ->
             if (db.version != DATABASE_VERSION) throw IllegalStateException("PLUGIN_STORAGE_UNAVAILABLE")
-            // Project only the two diagnostic fields; never read configuration or raw errors.
+            // Project only diagnostic metadata; never read configuration or raw errors.
             val idColumn = "CASE WHEN length(CAST($COL_ID AS BLOB)) BETWEEN 1 AND 41 THEN $COL_ID ELSE NULL END"
             val stateColumn = "CASE WHEN length(CAST($COL_STATE AS BLOB)) BETWEEN 1 AND 16 THEN $COL_STATE ELSE NULL END"
-            return db.query(TABLE_RECORDS, arrayOf(idColumn, stateColumn),
+            val versionColumn = "CASE WHEN length(CAST($COL_VERSION AS BLOB)) BETWEEN 1 AND 64 THEN $COL_VERSION ELSE NULL END"
+            return db.query(TABLE_RECORDS, arrayOf(idColumn, stateColumn, versionColumn),
                 "$COL_ORIGIN = ? AND $COL_TARGET = ? AND $COL_ID GLOB ?",
                 arrayOf(PluginOrigin.USER_INSTALLED.name, PluginTarget.ANDROID_NATIVE.name, "$MCP_PLUGIN_ID.*"),
                 null, null, "$COL_ID ASC", (McpPluginDiagnostics.MAX_ENTRIES + 1).toString(),
@@ -130,7 +131,8 @@ class AndroidPluginLifecycleStore(
                 buildList {
                     while (cursor.moveToNext()) {
                         add(McpPluginDiagnostic(checkNotNull(cursor.getString(0)),
-                            PluginState.valueOf(checkNotNull(cursor.getString(1))), runtime = null))
+                            PluginState.valueOf(checkNotNull(cursor.getString(1))), runtime = null,
+                            version = cursor.getString(2)))
                     }
                 }
             }

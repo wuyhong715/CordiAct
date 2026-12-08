@@ -40,6 +40,28 @@ class PluginDiagnosticsTest {
     }
 
     @Test
+    fun `instance projection keeps scopes and observed activation separate from durable intent`() {
+        val mcp = McpPluginDiagnostic("core.mcp.docs", PluginState.ENABLED, PluginInstanceState.FAILED,
+            version = "1.0.0", activationId = "retired-connection")
+        val snapshot = PluginDiagnostics(
+            isCurrentWorkspace = { it == "a" },
+            readExistingPackages = { listOf(record) },
+            bundled = emptyList(),
+            globalMcpObservation = { McpPluginDiagnostics.Entries(listOf(mcp)) },
+            observePackageRuntime = { WorkspacePackageRuntime.Observation(WorkspacePackageRuntime.Status.ACTIVE, "live-package") },
+        ).snapshot("a")
+
+        assertEquals(listOf(
+            PluginInstanceSnapshot(PluginInstanceId("core.mcp.docs"), "1.0.0", PluginSource.MCP,
+                PluginExecutionTarget.REMOTE_MCP, true, PluginRuntimePhase.FAILED, "retired-connection"),
+            PluginInstanceSnapshot(PluginInstanceId("pkg.notes", "a"), "1.0.0", PluginSource.LOCAL,
+                PluginExecutionTarget.MOBILE_NATIVE, true, PluginRuntimePhase.ACTIVE, "live-package"),
+        ), snapshot.instances)
+        assertFalse(snapshot.toString().contains(record.installationId))
+        assertFalse(snapshot.toString().contains(record.manifest.sha256))
+    }
+
+    @Test
     fun `missing unreadable and genuinely empty remain distinguishable`() {
         fun read(reader: (String) -> List<ExtensionPackageRecord>?) = PluginDiagnostics({ true }, reader,
             { error("No records") }, emptyList()).snapshot("a").packages

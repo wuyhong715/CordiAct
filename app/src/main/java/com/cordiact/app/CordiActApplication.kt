@@ -15,11 +15,9 @@ import com.cordiact.app.conversation.WorkbenchTurnSubmitter
 import com.cordiact.app.conversation.observeConversationTurns
 import com.cordiact.app.conversation.scheduleConversationStorageCleanup
 import com.cordiact.app.model.AndroidProviderApiKeyStore
-import com.cordiact.app.mission.AndroidMissionStateStore
+import com.cordiact.app.mission.createAndroidCordiCoordinatorPlugin
 import com.cordiact.app.plugin.AndroidPluginLifecycle
 import com.cordiact.app.plugin.AndroidPluginManagement
-import com.cordiact.app.plugin.AndroidSessionPluginActions
-import com.cordiact.app.plugin.AndroidWorkspacePluginPackages
 import com.cordiact.app.render.registerPreviewTools
 import com.cordiact.app.tool.AndroidToolDispatcher
 import com.cordiact.core.conversation.ModelAdapterPlugin
@@ -32,8 +30,6 @@ import com.cordiact.core.conversation.SessionManagerService
 import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.mission.CordiCoordinatorPlugin
 import com.cordiact.core.mission.CordiCoordinatorService
-import com.cordiact.core.mission.InMemoryCordiCoordinator
-import com.cordiact.core.mission.registerMissionTools
 import com.cordiact.core.plugin.AuthoredPluginForeground
 import com.cordiact.core.plugin.AuthoredPluginRuntime
 import com.cordiact.core.plugin.ContextPlugin
@@ -103,10 +99,10 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         )
     }
 
-    internal val extensionPackages = AndroidWorkspacePluginPackages(this)
-    internal val sessionPluginActions = AndroidSessionPluginActions(this) { authoredPlugins }
+    internal val extensionPackages get() = pluginManagement.packages
+    internal val sessionPluginActions get() = pluginManagement.sessionActions
     private val pluginManagement by lazy {
-        AndroidPluginManagement(this) { workspaceId, capability ->
+        AndroidPluginManagement(this, { authoredPlugins }) { workspaceId, capability ->
             workspaceCapabilitySettings.enabled(workspaceId, capability)
         }
     }
@@ -623,17 +619,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
                     it.kind == com.cordiact.core.conversation.SessionKind.USER && it.archivedAtMillis == null } == true
         }
         val plugins = conversationCatalog.create(
-            stateLookup = object : com.cordiact.core.tool.ToolPluginStateLookup {
-                override fun state(pluginId: String): PluginState? {
-                    val owner = if (com.cordiact.core.plugin.AuthoredPluginNames.isOwner(pluginId))
-                        com.cordiact.core.plugin.AUTHORED_PLUGIN_HOST_ID else pluginId
-                    return pluginLifecycle.manager.get(owner)?.state
-                }
-
-                override fun scopedState(pluginId: String, workspaceId: String, sessionId: String?): PluginState? =
-                    if (pluginId.startsWith("pkg.")) extensionPackages.workspacePackages.scopedOwnerState(pluginId, workspaceId, sessionId)
-                    else state(pluginId)
-            },
+            stateLookup = pluginManagement.toolOwners,
             capabilityGate = object : com.cordiact.core.tool.ToolCapabilityGate {
                 override fun grantsAll(workspaceId: String, capabilityIds: Set<String>): Boolean = capabilityIds.isEmpty()
                 override fun grantsTool(workspaceId: String, descriptor: com.cordiact.core.tool.ToolDescriptor): Boolean {
@@ -734,12 +720,7 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         )
         val kernel = conversationCatalog.pluginKernel
         observeConversationTurns(this, kernel)
-        // The coordinator remains platform-neutral while Android supplies the durable snapshot
-        // adapter. The snapshot is bounded and replaced atomically on every control-plane write.
-        cordiCoordinatorPlugin = CordiCoordinatorPlugin(
-            InMemoryCordiCoordinator(stateStore = AndroidMissionStateStore(this)),
-        )
-        registerMissionTools(conversationCatalog.toolRegistry, cordiCoordinatorPlugin)
+        cordiCoordinatorPlugin = createAndroidCordiCoordinatorPlugin(this, kernel, conversationCatalog.toolContributions)
         val automaticReviewSettings = com.cordiact.app.conversation.WorkspaceAutomaticCodeReviewSettings(conversationStore)
         val automaticReviews = com.cordiact.app.conversation.AutomaticProjectReviewRunner(
             conversationStore.projectPatchOperationStore, automaticReviewSettings, conversationCatalog.sessionProjects, turnService,

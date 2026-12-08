@@ -5,6 +5,7 @@ import com.cordiact.core.linux.signingBytes
 import com.cordiact.core.linux.rootfsRevocationBytes
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.apache.commons.compress.archivers.tar.TarConstants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,6 +16,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
@@ -43,6 +45,28 @@ class SignedLinuxRootfsInstallerTest {
         File(slot, "manifest.sig").writeText("invalid signature")
         assertNull(installer.installedManifest(slot))
         assertThrows(IllegalStateException::class.java) { installer.install(manifest, slot) }
+    }
+
+    @Test
+    fun keepsSupportingLegacyArchiveNames() {
+        val manifest = manifest(payload)
+        val slot = File(files.root, manifest.slotName())
+        val installer = installer(manifest, archiveSuffix = "tar.gz")
+        assertEquals(listOf(manifest), installer.availableManifests())
+        assertTrue(installer.install(manifest, slot))
+        assertEquals(manifest, installer.installedManifest(slot))
+    }
+
+    @Test
+    fun hardLinkEntriesRetainContentsAndExecutablePermission() {
+        val archive = tarball("usr/bin/fixture", hardLink = "usr/bin/alias")
+        val manifest = manifest(archive)
+        val slot = File(files.root, manifest.slotName())
+        assertTrue(installer(manifest, archive = archive).install(manifest, slot))
+        val alias = File(slot, "root/usr/bin/alias")
+        assertEquals("fixture", alias.readText())
+        assertTrue(alias.canExecute())
+        assertFalse(Files.isSameFile(alias.toPath(), File(slot, "root/usr/bin/fixture").toPath()))
     }
 
     @Test
@@ -102,6 +126,7 @@ class SignedLinuxRootfsInstallerTest {
         trusted: Boolean = true,
         revoked: (LinuxRootfsManifest) -> Boolean = { false },
         catalogRevoked: Boolean = false,
+        archiveSuffix: String = "tgz",
     ): SignedLinuxRootfsInstaller {
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(publisher.private)
@@ -111,7 +136,7 @@ class SignedLinuxRootfsInstallerTest {
         val artifacts = mutableMapOf(
             "${manifest.slotName()}.manifest" to manifest.signingBytes(),
             "${manifest.slotName()}.sig" to signature,
-            "${manifest.sha256}.tar.gz" to archive,
+            "${manifest.sha256}.$archiveSuffix" to archive,
         )
         if (catalogRevoked) {
             val catalog = rootfsRevocationBytes(setOf(manifest.slotName()))
@@ -130,13 +155,17 @@ class SignedLinuxRootfsInstallerTest {
         )
     }
 
-    private fun tarball(path: String): ByteArray {
+    private fun tarball(path: String, hardLink: String? = null): ByteArray {
         val compressed = ByteArrayOutputStream()
         TarArchiveOutputStream(GZIPOutputStream(compressed)).use { tar ->
             val data = "fixture".toByteArray()
             tar.putArchiveEntry(TarArchiveEntry(path).apply { size = data.size.toLong(); mode = 0b111_101_101 })
             tar.write(data)
             tar.closeArchiveEntry()
+            if (hardLink != null) {
+                tar.putArchiveEntry(TarArchiveEntry(hardLink, TarConstants.LF_LINK).apply { linkName = path })
+                tar.closeArchiveEntry()
+            }
         }
         return compressed.toByteArray()
     }

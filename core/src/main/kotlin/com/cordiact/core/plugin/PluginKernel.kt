@@ -1,5 +1,7 @@
 package com.cordiact.core.plugin
 
+import java.util.UUID
+
 /** Scope-local by default. An application-wide key can only be published by a global instance. */
 data class ServiceKey<T : Any>(val name: String, val type: Class<T>, val applicationWide: Boolean = false) {
     init { require(name.isNotBlank()) }
@@ -30,6 +32,7 @@ data class PluginInstanceStatus(
     val state: PluginInstanceState,
     val missingServices: Set<String>,
     val lastError: String?,
+    val activationId: String? = null,
 )
 
 /** Host-provided capabilities only. This API grants neither storage access nor approval bypass. */
@@ -82,6 +85,7 @@ class PluginKernel(
         val dependencies = linkedMapOf<ServiceKey<*>, Binding>()
     }
     private class ContributionPublication {
+        val activationId: String = UUID.randomUUID().toString()
         @Volatile var active = false
     }
     private class Binding(val owner: Entry, val value: Any)
@@ -137,6 +141,9 @@ class PluginKernel(
 
     @Synchronized fun statuses(): List<PluginInstanceStatus> = entries.keys.map(::status)
 
+    @Synchronized internal fun isActive(id: PluginInstanceId): Boolean =
+        entries[id]?.publication?.active == true
+
     /**
      * Dispatch in registration order in the exact namespace. Withdrawal prevents later dispatches;
      * a handler already admitted may finish. Listener failures are returned independently.
@@ -160,7 +167,8 @@ class PluginKernel(
     @Synchronized fun status(id: PluginInstanceId): PluginInstanceStatus {
         val entry = requireEntry(id)
         return PluginInstanceStatus(id, entry.state,
-            entry.requirements.filter { binding(entry, it) == null }.map { it.name }.toSet(), entry.error)
+            entry.requirements.filter { binding(entry, it) == null }.map { it.name }.toSet(), entry.error,
+            entry.publication?.takeIf { it.active }?.activationId)
     }
 
     private fun requireEntry(id: PluginInstanceId) = checkNotNull(entries[id]) { "Unknown instance: $id" }

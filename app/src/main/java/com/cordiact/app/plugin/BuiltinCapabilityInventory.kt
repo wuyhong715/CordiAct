@@ -32,10 +32,11 @@ class BuiltinCapabilityInventory(
 
     fun project(workspaceId: String, entry: PluginInventoryEntry): PluginInventoryEntry {
         val capability = entry.capabilityId ?: WorkspaceCapabilityPolicy.capabilityFor(entry.spec.id) ?: return entry
+        val connected = entry.state == PluginState.ENABLED && entry.runtimeStatus?.state == PluginInstanceState.ACTIVE
         val readiness = when {
             capability.startsWith("mcp.") -> Readiness(capability, "MCP: ${capability.removePrefix("mcp.")}",
-                if (entry.state == PluginState.ENABLED) ReadinessState.READY else ReadinessState.NEEDS_ACTION,
-                if (entry.state == PluginState.ENABLED) "服务器已连接" else "请到 MCP 页启用或重新连接", "MCP_STATE")
+                if (connected) ReadinessState.READY else ReadinessState.NEEDS_ACTION,
+                if (connected) "服务器已连接" else "请到 MCP 页启用或重新连接", "MCP_STATE")
             capability == "search" -> Readiness("search", "联网搜索", ReadinessState.READY, "模式和服务请到搜索设置配置", "CONFIGURED")
             else -> probe(capability)
         }

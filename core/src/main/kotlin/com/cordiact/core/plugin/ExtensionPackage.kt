@@ -193,10 +193,13 @@ data class ExtensionPackageManifest(
 fun extensionPackageSpec(manifest: ExtensionPackageManifest): PluginSpec = PluginSpec(
     id = "pkg.${manifest.id}",
     version = manifest.version,
-    target = if (manifest.tools.any { it.script != null } || manifest.searchProviders.isNotEmpty() ||
-        !manifest.agent?.beforeTool.isNullOrEmpty() || manifest.agent?.beforeTurn != null || manifest.workflows.isNotEmpty() ||
-        manifest.client?.verificationView != null || manifest.client?.components.orEmpty().any { it.script != null })
-        PluginTarget.ANDROID_ISOLATED_JS else PluginTarget.ANDROID_NATIVE,
+    target = manifest.hostTarget(),
     requestedCapabilities = manifest.capabilities.mapTo(linkedSetOf()) { it.wireName },
     config = manifest.sha256,
 )
+
+internal fun ExtensionPackageManifest.hostTarget(): PluginTarget =
+    if (tools.any { it.script != null } || searchProviders.isNotEmpty() ||
+        !agent?.beforeTool.isNullOrEmpty() || agent?.beforeTurn != null || workflows.isNotEmpty() ||
+        client?.verificationView != null || client?.components.orEmpty().any { it.script != null }
+    ) PluginTarget.ANDROID_ISOLATED_JS else PluginTarget.ANDROID_NATIVE

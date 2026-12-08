@@ -100,6 +100,9 @@ class AuthoredPluginRuntime(
         active[Caller(workspaceId, sessionId)]?.values?.toList().orEmpty()
     }
 
+    fun isActive(instance: PluginInstanceId): Boolean =
+        instance.sessionId != null && AuthoredPluginNames.isOwner(instance.pluginId) && kernel.isActive(instance)
+
     /** Trusted host only, after an explicit user withdrawal; never requests model/tool approval. */
     fun revokeForSession(workspaceId: String, sessionId: String, pluginId: String, expectedSha256: String): AuthoredPluginReceipt =
         revokeForSession(Caller(workspaceId, sessionId), pluginId, expectedSha256, expectedReceipt = null)

@@ -145,6 +145,18 @@ v9 要求 `workflow.publish` 和 `workflows` 中的一到四个工作流。每�
 
 在 `agent.presets` 声明一到四个预设并请求 `agent.session-preset.publish`。每项包含 `name`、`title`、`instructions` 和最多 16 个精确工具 ID。空列表运行纯文本会话。选择由用户在当前会话显式保存，绑定版本、摘要与有效发布。工具按当时宿主授权过滤。撤回时结束依赖旧发布的回合，用户可重选或恢复默认，原会话仍可读取。后台和委托回合使用各自的配置。
 
+### 清单 v18 验证视图
+
+`client.verificationView` 声明 `title` 和隔离脚本 `source`，并请求 `ui.verification-view.publish`。贡献接口接收宿主提供的有界验证报告、当前状态和用户点击的操作 ID。脚本返回宿主渲染的文本、按钮和新状态。报告的源文件由宿主确定，插件只可请求打开报告对应的源文件。
+
+### 清单 v19 有状态文本工具
+
+`text_script` 可声明 `useState: true`。宿主按会话传入文本和最多 256 个字符的当前状态，脚本返回 `{text, state}`。每个工具最多保留 64 个近期会话的状态，随运行实例关闭而清除。此模式沿用 `tool.publish` 和 `tool.script.execute`，与同一工具的 `useSettings` 互斥。
+
+### 清单 v20 可编程组件
+
+`client.components` 中的组件可使用隔离脚本 `source` 生成文本和按钮。这类组件同时请求 `ui.components.publish` 和 `ui.component-script.execute`，仍由宿主渲染。脚本接收界面方向、组件状态和用户点击的操作 ID。使用 TypeScript 打包时填写 `entry`。组合示例见 [test-report.json](../../plugin-sdk/examples/test-report.json)。
+
 ## 安装、升级、回滚、迁移
 
 [ExtensionPackageInstaller](../../core/src/main/kotlin/com/cordiact/core/plugin/ExtensionPackageInstaller.kt) 只记录已验证的清单，不激活贡献：

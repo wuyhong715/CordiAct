@@ -36,6 +36,7 @@ fun pluginManagerToolDescriptor(): ToolDescriptor = ToolDescriptor(
     description = """
         List, add, enable, disable or remove plugins for this app.
         Use action=list first to see exact plugin ids and states.
+        Workspace-managed packages are changed on the workspace's plugin page.
         MCP servers are added with action=add_mcp and removed with action=remove.
         A result whose application is not "applied" carries nextStep: follow it and tell the
         user what it says rather than reporting success.
@@ -111,9 +112,15 @@ private fun execute(
     val action = arguments.text("action") ?: return failure("action is required")
     return try {
         when (action) {
-            "list" -> ToolResult(
-                mapOf("plugins" to ToolValue.StringValue(PluginManagerPresenter.presentInventory(service.inventory(context.workspaceId)))),
-            )
+            "list" -> {
+                val observed = service.observeInventory(context.workspaceId)
+                ToolResult(buildMap {
+                    put("plugins", ToolValue.StringValue(PluginManagerPresenter.presentInventory(observed.entries)))
+                    if (!observed.workspacePackagesAvailable) {
+                        put("workspacePackages", ToolValue.StringValue("Storage unavailable. Workspace inventory is incomplete."))
+                    }
+                })
+            }
             "enable", "disable" -> {
                 val pluginId = arguments.text("plugin_id") ?: return failure("plugin_id is required for $action")
                 ok(service.setEnabled(pluginId, enabled = action == "enable"))

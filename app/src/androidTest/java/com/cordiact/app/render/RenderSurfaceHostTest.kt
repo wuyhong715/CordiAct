@@ -2,6 +2,7 @@ package com.cordiact.app.render
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.cordiact.app.RequiresWebViewBridge
 import com.cordiact.core.render.SnapshotIssueKind
 import com.cordiact.core.render.UiSnapshot
 import org.junit.After
@@ -29,6 +30,7 @@ import kotlin.math.abs
  * of these assertions depend on pixels, which is the whole reason the snapshot design exists.
  */
 @RunWith(AndroidJUnit4::class)
+@RequiresWebViewBridge
 class RenderSurfaceHostTest {
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()

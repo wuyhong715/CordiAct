@@ -35,7 +35,7 @@ Control Plane
   Mailbox · Scheduler · Job Registry · Event Log · Audit · Recovery
           │
 Execution Plane
-  mobile-native · mobile-cordis · harness-hosted
+  mobile-native · mobile-isolated-script · remote-mcp · mobile-cordis · harness-hosted
           │
 Artifact Plane
   reports · patches · tests · screenshots · logs · evidence · Git/worktree
@@ -78,11 +78,17 @@ close
 `UnifiedPluginManifest` 把工具、命令、模型 Provider、搜索 Provider、MCP、Agent Profile、Workflow、UI Lens、Artifact Renderer 和设备能力放进同一贡献模型。Manifest 声明：
 
 - `id`、版本、API 版本和依赖
-- `mobile-native`、`mobile-cordis` 或 `harness-hosted` 执行目标
+- `mobile-native`、`mobile-isolated-script`、`remote-mcp`、`mobile-cordis` 或 `harness-hosted` 执行目标
 - 请求能力、Workspace 作用域、数据类别和风险等级
 - 贡献类型、配置 Schema、签名和保护级别
 
 Manifest 是声明，不是授权。未知能力、未知目标、未经验证的 Cordis 签名、受保护命名空间和能力不足的贡献都 fail-closed。`mobile-cordis` 只能映射到隔离运行目标，不能回退到宿主进程内执行。
+
+Android 按工具注册的实际作用域查询准入。全局内置插件和 MCP 使用持久生命周期与当前运行状态，声明包查询精确工作区的实时准入，会话试用查询精确会话。各路径负责自己的安装事务、批准和恢复。`plugin_manager list` 和插件诊断区分启用意图与实际运行。诊断使用被动观测。
+
+工作区声明包、可信内核与 MCP 每次新启动都分配进程运行代次。审批和调用继续绑定宿主实际发布的注册，目录或诊断中的代次仅用于观察。同一制品重新启用后，旧调用仍持有旧的注册。Mission 协调器在其内核实例成功启动时发布工具组，撤回先关闭旧组的准入，再注销注册。
+
+有界包脚本沿用 Android 隔离服务，通过 `mobile-isolated-script` 描述。HTTP MCP 以 `remote-mcp` 描述，现有连接配置保留在生命周期存储。Harness 与通用 Cordis 的接入条件见后续阶段。
 
 ## 安全与恢复不变量
 

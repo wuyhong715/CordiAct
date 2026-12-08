@@ -13,6 +13,7 @@ import com.cordiact.core.plugin.PluginScope
 import com.cordiact.core.plugin.PluginSpec
 import com.cordiact.core.plugin.RuntimeAwarePlugin
 import com.cordiact.core.tool.ToolDefinitionRegistry
+import java.util.UUID
 
 /**
  * One MCP server as a CordiAct plugin.
@@ -45,6 +46,7 @@ class McpPlugin(
 
     private data class Runtime(
         val state: PluginInstanceState,
+        val activationId: String? = null,
         val connection: McpConnection? = null,
         val serverInfo: McpServerInfo? = null,
         val reason: String? = null,
@@ -52,7 +54,9 @@ class McpPlugin(
 
     @Volatile private var runtime = Runtime(PluginInstanceState.DISABLED)
 
-    val serverInfo: McpServerInfo? get() = runtime.let { if (it.connection?.isRetired == false) it.serverInfo else null }
+    val serverInfo: McpServerInfo? get() = runtime.let { current ->
+        current.serverInfo.takeIf { current.connection?.isRetired == false && runtime === current }
+    }
     val lastError: String? get() = runtimeStatus().lastError
 
     /** Called under the lifecycle manager's lock: never locks the plugin or accesses the network. */
@@ -61,7 +65,8 @@ class McpPlugin(
         val retired = current.connection?.isRetired == true
         return PluginInstanceStatus(PluginInstanceId(spec.id),
             if (retired) PluginInstanceState.FAILED else current.state, emptySet(),
-            if (retired) "MCP_CONNECTION_RETIRED" else current.reason)
+            if (retired) "MCP_CONNECTION_RETIRED" else current.reason,
+            activationId = current.activationId)
     }
 
     /** Tool ids currently published by this plugin. */
@@ -76,7 +81,8 @@ class McpPlugin(
         if (runtime.connection != null && resources?.isOpen == true) return
         // Never reconnect over a connection/tool generation whose cleanup failed.
         resources?.let { it.close(); resources = null }
-        runtime = Runtime(PluginInstanceState.STARTING)
+        val activationId = UUID.randomUUID().toString()
+        runtime = Runtime(PluginInstanceState.STARTING, activationId)
         val scope = PluginScope()
         resources = scope
         try {
@@ -86,23 +92,34 @@ class McpPlugin(
             // sync so a partial publication is also withdrawn if initialization fails.
             scope.effect { bridge.dispose() }
             val info = live.initialize()
-            bridge.sync(live)
-            runtime = Runtime(PluginInstanceState.ACTIVE, live, info)
+            bridge.sync(live) {
+                val current = runtime
+                current.state == PluginInstanceState.ACTIVE && current.activationId == activationId
+            }
+            runtime = Runtime(PluginInstanceState.ACTIVE, activationId, live, info)
         } catch (failure: Exception) {
-            try { scope.close(); resources = null } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
-            runtime = Runtime(PluginInstanceState.FAILED, reason = "MCP_START_FAILED")
+            val reason = try {
+                scope.close()
+                resources = null
+                "MCP_START_FAILED"
+            } catch (cleanup: Exception) {
+                if (cleanup !== failure) failure.addSuppressed(cleanup)
+                "MCP_CLEANUP_PENDING"
+            }
+            runtime = Runtime(PluginInstanceState.FAILED, activationId, reason = reason)
             throw failure
         }
     }
 
     @Synchronized
     override fun onDisable() {
+        val activationId = runtime.activationId
         runtime = Runtime(PluginInstanceState.DISABLED)
         try {
             resources?.close()
             resources = null
         } catch (failure: Exception) {
-            runtime = Runtime(PluginInstanceState.FAILED, reason = "MCP_CLEANUP_PENDING")
+            runtime = Runtime(PluginInstanceState.FAILED, activationId, reason = "MCP_CLEANUP_PENDING")
             throw failure
         }
     }

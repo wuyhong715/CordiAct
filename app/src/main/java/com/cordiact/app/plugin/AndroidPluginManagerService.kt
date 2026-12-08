@@ -6,6 +6,7 @@ import com.cordiact.core.mcp.McpServerConfigCodec
 import com.cordiact.core.mcp.mcpPluginSpec
 import com.cordiact.core.plugin.PluginChangeResult
 import com.cordiact.core.plugin.PluginInventoryEntry
+import com.cordiact.core.plugin.PluginInventoryObservation
 import com.cordiact.core.plugin.PluginLifecycleException
 import com.cordiact.core.plugin.PluginLifecycleManager
 import com.cordiact.core.plugin.PluginManagementException
@@ -30,13 +31,23 @@ class AndroidPluginManagerService(
     private val probeMcp: (McpServerConfig) -> Unit = { error("MCP_PROBE_UNAVAILABLE") },
     private val bundledInventory: () -> List<PluginInventoryEntry> = { emptyList() },
     private val workspaceProjection: (String, PluginInventoryEntry) -> PluginInventoryEntry = { _, entry -> entry },
+    private val workspacePackages: (String) -> List<PluginInventoryEntry>? = { emptyList() },
 ) : PluginManagerService {
 
     override fun inventory(): List<PluginInventoryEntry> =
         (manager.all().map(::entryFor) + bundledInventory()).distinctBy { it.spec.id }.sortedBy { it.spec.id }
 
     override fun inventory(workspaceId: String): List<PluginInventoryEntry> =
-        inventory().map { workspaceProjection(workspaceId, it) }
+        observeInventory(workspaceId).entries
+
+    override fun observeInventory(workspaceId: String): PluginInventoryObservation {
+        val global = inventory().map { workspaceProjection(workspaceId, it) }
+        val packages = workspacePackages(workspaceId)
+        return PluginInventoryObservation(
+            entries = (global + packages.orEmpty()).sortedBy { it.spec.id },
+            workspacePackagesAvailable = packages != null,
+        )
+    }
 
     private fun protectedBuiltin(pluginId: String): PluginChangeResult? =
         bundledInventory().find { it.spec.id == pluginId }?.let { entry ->
@@ -176,12 +187,16 @@ class AndroidPluginManagerService(
         entry = manager.get(pluginId)?.let(::entryFor),
     )
 
-    private fun requireRecord(pluginId: String): PluginRecord =
-        manager.get(pluginId)
-            ?: throw PluginManagementException(
-                PluginManagementException.Code.UNKNOWN_PLUGIN,
-                "Plugin '$pluginId' is not installed",
+    private fun requireRecord(pluginId: String): PluginRecord {
+        manager.get(pluginId)?.let { return it }
+        if (pluginId.startsWith("pkg.")) {
+            throw PluginManagementException(
+                PluginManagementException.Code.NOT_REMOVABLE,
+                "Manage installed workspace packages on the workspace's plugin page.",
             )
+        }
+        throw PluginManagementException(PluginManagementException.Code.UNKNOWN_PLUGIN, "Plugin '$pluginId' is not installed")
+    }
 
     private fun entryFor(record: PluginRecord) = PluginInventoryEntry(
         spec = record.spec,

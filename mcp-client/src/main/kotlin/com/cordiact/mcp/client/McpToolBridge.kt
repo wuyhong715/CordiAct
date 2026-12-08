@@ -31,14 +31,18 @@ class McpToolBridge(
     private val toolTimeoutMs: Long,
     private val approval: ((String, McpToolDescriptor) -> Boolean)? = null,
 ) {
-    private class Generation(val connection: McpConnection, val tools: Map<String, String>)
+    private class Generation(
+        val connection: McpConnection,
+        val tools: Map<String, String>,
+        val ownerAdmitted: () -> Boolean,
+    )
 
     @Volatile private var active: Generation? = null
     // Retained on cleanup failure; the handle cannot withdraw a replacement by ID.
     private var publication: AutoCloseable? = null
 
     /** Active tool IDs mapped to their raw MCP names; pending cleanup is not publication. */
-    fun publishedTools(): Map<String, String> = active?.takeUnless { it.connection.isRetired }?.tools?.toMap().orEmpty()
+    fun publishedTools(): Map<String, String> = active?.takeIf(::admitted)?.tools?.toMap().orEmpty()
 
     /**
      * Replace the previous generation with whatever [live] reports.
@@ -50,11 +54,23 @@ class McpToolBridge(
     @Synchronized
     fun sync(live: McpConnection): Map<String, String> = sync(live, live.listTools(toolTimeoutMs))
 
+    /** Publish under the owner's exact activation. [ownerAdmitted] must be a lock-free read. */
     @Synchronized
-    fun sync(live: McpConnection, descriptors: List<McpToolDescriptor>): Map<String, String> {
+    internal fun sync(live: McpConnection, ownerAdmitted: () -> Boolean): Map<String, String> =
+        sync(live, live.listTools(toolTimeoutMs), ownerAdmitted)
+
+    @Synchronized
+    fun sync(live: McpConnection, descriptors: List<McpToolDescriptor>): Map<String, String> =
+        sync(live, descriptors) { true }
+
+    private fun sync(
+        live: McpConnection,
+        descriptors: List<McpToolDescriptor>,
+        ownerAdmitted: () -> Boolean,
+    ): Map<String, String> {
         if (live.isRetired) throw McpProtocolException("MCP connection is retired; open a new connection explicitly")
         val byId = indexDescriptors(descriptors)
-        val next = Generation(live, byId.mapValues { (_, raw) -> raw.name })
+        val next = Generation(live, byId.mapValues { (_, raw) -> raw.name }, ownerAdmitted)
         val definitions = byId.map { (id, raw) ->
             GlobalToolPublication(buildDefinition(id, raw, next)) { ctx ->
                 admitted(next) && approval?.invoke(ctx.workspaceId, raw) != false && admitted(next)
@@ -133,7 +149,7 @@ class McpToolBridge(
         }
     }
 
-    private fun admitted(owner: Generation) = active === owner && !owner.connection.isRetired
+    private fun admitted(owner: Generation) = active === owner && owner.ownerAdmitted() && !owner.connection.isRetired
 
     private fun retiredResult() = errorResult("MCP tool registration is no longer active")
 

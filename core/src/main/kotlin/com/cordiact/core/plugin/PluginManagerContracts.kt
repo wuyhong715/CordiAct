@@ -16,6 +16,9 @@ interface PluginManagerService {
     /** Same inventory projected for one workspace, without mutating global lifecycle state. */
     fun inventory(workspaceId: String): List<PluginInventoryEntry> = inventory()
 
+    fun observeInventory(workspaceId: String): PluginInventoryObservation =
+        PluginInventoryObservation(inventory(workspaceId))
+
     /** Enable or disable one plugin. Bundled plugins report [PluginChangeResult.Application.OVERRIDDEN]. */
     fun setEnabled(pluginId: String, enabled: Boolean): PluginChangeResult
 
@@ -31,6 +34,11 @@ interface PluginManagerService {
     /** Remove a user plugin and erase its owned data. Bundled plugins are protected. */
     fun remove(pluginId: String): PluginChangeResult
 }
+
+data class PluginInventoryObservation(
+    val entries: List<PluginInventoryEntry>,
+    val workspacePackagesAvailable: Boolean = true,
+)
 
 /**
  * One row of the inventory.
@@ -53,11 +61,14 @@ data class PluginInventoryEntry(
     val readiness: com.cordiact.core.settings.Readiness? = null,
     /** Actual instance status, distinct from the persisted enable intent in state. */
     val runtimeStatus: PluginInstanceStatus? = null,
+    val runtimePhase: PluginRuntimePhase? = runtimeStatus?.state?.phase(),
 ) {
     /** Why a management action is refused. */
     enum class ReadOnlyReason {
         /** Bundled system plugin: owned by the APK, not by the user or the agent. */
         MANAGEMENT_REQUIRED,
+        /** Managed from the package's workspace page with foreground confirmation. */
+        WORKSPACE_MANAGED,
     }
 }
 
@@ -121,6 +132,7 @@ object PluginManagerPresenter {
                 append(" tools=").append(entry.publishedToolIds.joinToString(","))
             }
             entry.lastError?.let { append(" lastError=\"").append(it).append('"') }
+            entry.runtimePhase?.let { append(" runtime=").append(it.name.lowercase()) }
         }
     }
 
@@ -139,6 +151,7 @@ object PluginManagerPresenter {
                         append(" tools=").append(entry.publishedToolIds.size)
                     }
                     entry.lastError?.let { append(" lastError=\"").append(it).append('"') }
+                    entry.runtimePhase?.let { append(" runtime=").append(it.name.lowercase()) }
                 }
             }
         }
