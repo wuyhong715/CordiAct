@@ -72,6 +72,9 @@ private val DEFAULT_LINUX_ENVIRONMENT = mapOf(
     "LANG" to "C.UTF-8",
     "LC_ALL" to "C.UTF-8",
     "TERM" to "dumb",
+    // glibc 2.39+ uses clone3 for posix_spawn. Android's PRoot tracee cannot
+    // safely supervise that path on API 29, so use the fork/exec fallback.
+    "_PYTHON_SUBPROCESS_USE_POSIX_SPAWN" to "0",
 )
 
 /** PRoot adapter for trusted workloads, with kernel network restrictions for offline profiles. */
