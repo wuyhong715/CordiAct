@@ -55,7 +55,7 @@ Control Plane 是本地最终参考监视器。插件不能自授予能力，远
 - `CordiCoordinatorPlugin`，通过受保护插件生命周期暴露协调服务
 - Mission 工具桥接 `create_mission`、`propose_plan`、`mission_status`、`mission_tasks`、`mission_artifacts` 和 `mission_events`。这些工具只记录计划或读取状态，实际执行仍由后续 Team/Job 适配器负责
 
-`InMemoryCordiCoordinator` 只用于 JVM 合同测试和早期 UI 适配。Android 持久化适配器接入前，不把它作为跨重启的产品状态源。
+`InMemoryCordiCoordinator` 负责控制平面规则，Android 通过 `AndroidMissionStateStore` 提供有界、原子替换的恢复快照。高容量 Mission 历史仍适合后续迁移到独立 SQLite 表。
 
 ## Agent Team 原语
 

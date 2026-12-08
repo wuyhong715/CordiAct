@@ -15,6 +15,7 @@ import com.cordiact.app.conversation.WorkbenchTurnSubmitter
 import com.cordiact.app.conversation.observeConversationTurns
 import com.cordiact.app.conversation.scheduleConversationStorageCleanup
 import com.cordiact.app.model.AndroidProviderApiKeyStore
+import com.cordiact.app.mission.AndroidMissionStateStore
 import com.cordiact.app.plugin.AndroidPluginLifecycle
 import com.cordiact.app.plugin.AndroidPluginManagement
 import com.cordiact.app.plugin.AndroidSessionPluginActions
@@ -733,10 +734,11 @@ open class CordiActApplication : Application(), androidx.work.Configuration.Prov
         )
         val kernel = conversationCatalog.pluginKernel
         observeConversationTurns(this, kernel)
-        // Mission persistence is deliberately kept behind the core service seam for this first
-        // slice. The Android adapter will replace the in-memory store before Mission state is
-        // advertised as recoverable across process restarts.
-        cordiCoordinatorPlugin = CordiCoordinatorPlugin(InMemoryCordiCoordinator())
+        // The coordinator remains platform-neutral while Android supplies the durable snapshot
+        // adapter. The snapshot is bounded and replaced atomically on every control-plane write.
+        cordiCoordinatorPlugin = CordiCoordinatorPlugin(
+            InMemoryCordiCoordinator(stateStore = AndroidMissionStateStore(this)),
+        )
         registerMissionTools(conversationCatalog.toolRegistry, cordiCoordinatorPlugin)
         val automaticReviewSettings = com.cordiact.app.conversation.WorkspaceAutomaticCodeReviewSettings(conversationStore)
         val automaticReviews = com.cordiact.app.conversation.AutomaticProjectReviewRunner(

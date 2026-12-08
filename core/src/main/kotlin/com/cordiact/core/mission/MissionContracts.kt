@@ -187,6 +187,21 @@ data class EventEnvelope(
     val occurredAtMillis: Long,
 )
 
+/** Complete control-plane snapshot used by Android and remote adapters for restart recovery. */
+data class MissionStateSnapshot(
+    val missions: List<Mission> = emptyList(),
+    val tasks: List<Task> = emptyList(),
+    val artifacts: List<ArtifactRef> = emptyList(),
+    val events: List<EventEnvelope> = emptyList(),
+    val nextEventSequence: Long = 1L,
+)
+
+/** Durable state boundary. Implementations must replace the snapshot atomically. */
+interface MissionStateStore {
+    fun load(): MissionStateSnapshot?
+    fun save(snapshot: MissionStateSnapshot)
+}
+
 data class MissionCreateRequest(
     val workspaceId: String,
     val objective: String,

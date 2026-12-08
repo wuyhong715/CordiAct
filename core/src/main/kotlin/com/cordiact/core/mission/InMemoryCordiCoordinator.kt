@@ -9,15 +9,26 @@ import java.util.UUID
  * for JVM contract tests and for early UI work because it enforces the same revision, dependency,
  * lease and state-machine rules without pretending to be durable storage.
  */
-class InMemoryCordiCoordinator(
+class InMemoryCordiCoordinator private constructor(
     private val now: () -> Long = System::currentTimeMillis,
+    private val stateStore: MissionStateStore?,
 ) : CordiCoordinatorService {
+    constructor(now: () -> Long = System::currentTimeMillis) : this(now, null)
+
+    constructor(
+        stateStore: MissionStateStore,
+        now: () -> Long = System::currentTimeMillis,
+    ) : this(now, stateStore)
     private val lock = Any()
     private val missions = linkedMapOf<String, Mission>()
     private val tasks = linkedMapOf<String, Task>()
     private val artifacts = linkedMapOf<String, ArtifactRef>()
     private val eventLog = mutableListOf<EventEnvelope>()
     private var nextSequence = 1L
+
+    init {
+        restore(stateStore?.load())
+    }
 
     override fun createMission(request: MissionCreateRequest): Mission = synchronized(lock) {
         val time = now()
@@ -35,6 +46,7 @@ class InMemoryCordiCoordinator(
         )
         missions[mission.id] = mission
         record(mission, MissionEventType.MISSION_CREATED, request.ownerSessionId)
+        persist()
         mission
     }
 
@@ -59,6 +71,7 @@ class InMemoryCordiCoordinator(
         val updated = mission.copy(status = MissionStatus.PLANNED, revision = mission.revision + 1, updatedAtMillis = time)
         missions[missionId] = updated
         record(updated, MissionEventType.PLAN_PROPOSED, mission.ownerSessionId)
+        persist()
         updated
     }
 
@@ -77,6 +90,7 @@ class InMemoryCordiCoordinator(
         val updated = mission.copy(status = MissionStatus.RUNNING, revision = mission.revision + 1, updatedAtMillis = time)
         missions[missionId] = updated
         record(updated, MissionEventType.MISSION_STARTED, mission.ownerSessionId)
+        persist()
         updated
     }
 
@@ -90,6 +104,7 @@ class InMemoryCordiCoordinator(
         val updated = current.copy(status = status, revision = current.revision + 1, updatedAtMillis = time)
         missions[missionId] = updated
         record(updated, eventTypeFor(status), current.ownerSessionId)
+        persist()
         updated
     }
 
@@ -137,6 +152,7 @@ class InMemoryCordiCoordinator(
         )
         tasks[taskId] = updated
         record(mission, MissionEventType.TASK_CLAIMED, agentSessionId, taskId)
+        persist()
         claim
     }
 
@@ -148,6 +164,7 @@ class InMemoryCordiCoordinator(
         check(task.leaseExpiresAtMillis!! > time) { "Task lease has expired" }
         val updated = task.copy(leaseExpiresAtMillis = time + leaseMillis, revision = task.revision + 1, updatedAtMillis = time)
         tasks[taskId] = updated
+        persist()
         updated
     }
 
@@ -168,6 +185,7 @@ class InMemoryCordiCoordinator(
         tasks[taskId] = updated
         record(mission, eventTypeFor(status), claim.agentSessionId, taskId)
         if (status == TaskStatus.SUCCEEDED) refreshReadyTasks(mission.id, time)
+        persist()
         updated
     }
 
@@ -177,6 +195,7 @@ class InMemoryCordiCoordinator(
         check(artifacts[artifactId]?.missionId == task.missionId) { "Artifact does not belong to this mission" }
         val updated = task.copy(artifactRefs = (task.artifactRefs + artifactId).distinct(), revision = task.revision + 1, updatedAtMillis = now())
         tasks[taskId] = updated
+        persist()
         updated
     }
 
@@ -187,6 +206,7 @@ class InMemoryCordiCoordinator(
         check(artifact.id !in artifacts) { "Artifact already exists" }
         artifacts[artifact.id] = artifact
         record(mission, MissionEventType.ARTIFACT_PUBLISHED, artifact.producerSessionId, artifact.id)
+        persist()
         artifact
     }
 
@@ -200,6 +220,7 @@ class InMemoryCordiCoordinator(
         check(mission.workspaceId == event.workspaceId) { "Event workspace does not match mission" }
         val assigned = event.copy(sequence = nextSequence++)
         eventLog += assigned
+        persist()
         assigned
     }
 
@@ -254,6 +275,44 @@ class InMemoryCordiCoordinator(
 
     private fun record(mission: Mission, type: MissionEventType, actor: String, payloadRef: String? = null) {
         eventLog += EventEnvelope(UUID.randomUUID().toString(), nextSequence++, mission.workspaceId, mission.id, type, actor, payloadRef = payloadRef, revision = mission.revision, occurredAtMillis = now())
+    }
+
+    private fun persist() {
+        stateStore?.save(
+            MissionStateSnapshot(
+                missions = missions.values.toList(),
+                tasks = tasks.values.toList(),
+                artifacts = artifacts.values.toList(),
+                events = eventLog.toList(),
+                nextEventSequence = nextSequence,
+            ),
+        )
+    }
+
+    private fun restore(snapshot: MissionStateSnapshot?) {
+        if (snapshot == null) return
+        require(snapshot.nextEventSequence > 0) { "Mission snapshot sequence must be positive" }
+        missions.clear()
+        tasks.clear()
+        artifacts.clear()
+        eventLog.clear()
+        snapshot.missions.forEach { mission ->
+            check(missions.put(mission.id, mission) == null) { "Duplicate mission in snapshot" }
+        }
+        snapshot.tasks.forEach { task ->
+            check(missions.containsKey(task.missionId)) { "Task references an unknown mission" }
+            check(tasks.put(task.id, task) == null) { "Duplicate task in snapshot" }
+        }
+        snapshot.artifacts.forEach { artifact ->
+            check(missions.containsKey(artifact.missionId)) { "Artifact references an unknown mission" }
+            check(artifacts.put(artifact.id, artifact) == null) { "Duplicate artifact in snapshot" }
+        }
+        snapshot.events.forEach { event ->
+            check(missions[event.missionId]?.workspaceId == event.workspaceId) { "Event references an invalid mission" }
+            eventLog += event
+        }
+        val highestSequence = eventLog.maxOfOrNull { it.sequence } ?: 0L
+        nextSequence = maxOf(snapshot.nextEventSequence, highestSequence + 1)
     }
 
     private fun TaskDraft.toTask(missionId: String, time: Long) = Task(id, missionId, title.trim(), description, role, dependencies, requiredCapabilities, assignedProfileId, createdAtMillis = time, updatedAtMillis = time)

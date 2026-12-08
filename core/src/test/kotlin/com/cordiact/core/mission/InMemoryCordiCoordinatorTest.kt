@@ -73,4 +73,24 @@ class InMemoryCordiCoordinatorTest {
         assertFailsWith<IllegalStateException> { coordinator.claimTask("b", "agent-b", 100) }
         assertEquals(MissionStatus.RUNNING, running.status)
     }
+
+    @Test
+    fun stateStoreRestoresMissionsTasksArtifactsAndEventSequence() {
+        var snapshot = MissionStateSnapshot()
+        val store = object : MissionStateStore {
+            override fun load() = snapshot
+            override fun save(value: MissionStateSnapshot) { snapshot = value }
+        }
+        val first = InMemoryCordiCoordinator(store, { 2_000L })
+        val mission = first.createMission(MissionCreateRequest("w", "persist", MissionMode.DIRECT, "s"))
+        first.proposePlan(mission.id, mission.revision, listOf(TaskDraft(id = "task", title = "Task", description = "")))
+        val second = InMemoryCordiCoordinator(store, { 2_000L })
+        assertEquals(mission.id, second.listMissions("w").single().id)
+        assertEquals("task", second.listTasks(mission.id).single().id)
+        val previousSequence = second.events(mission.id).maxOf { it.sequence }
+        val event = second.appendEvent(
+            EventEnvelope("external", 0, "w", mission.id, MissionEventType.POLICY_CHECKED, "s", revision = 2, occurredAtMillis = 2_000L),
+        )
+        assertTrue(event.sequence > previousSequence)
+    }
 }
