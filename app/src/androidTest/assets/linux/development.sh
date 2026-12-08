@@ -55,7 +55,9 @@ command -v gdb >/dev/null
 command -v gdbserver >/dev/null
 command -v strace >/dev/null
 
-python3 -m venv .venv
+# Run pip bootstrapping separately so failures expose its stderr in device reports.
+python3 -m venv --without-pip .venv
+(cd .venv && bin/python -m ensurepip --upgrade --default-pip)
 .venv/bin/python -c 'from pathlib import Path; assert "return 2" in Path("value.c").read_text()'
 
 cat > package.json <<'EOF'
