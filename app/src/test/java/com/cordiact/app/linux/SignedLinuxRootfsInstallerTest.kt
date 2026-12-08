@@ -46,6 +46,16 @@ class SignedLinuxRootfsInstallerTest {
     }
 
     @Test
+    fun keepsSupportingLegacyArchiveNames() {
+        val manifest = manifest(payload)
+        val slot = File(files.root, manifest.slotName())
+        val installer = installer(manifest, archiveSuffix = "tar.gz")
+        assertEquals(listOf(manifest), installer.availableManifests())
+        assertTrue(installer.install(manifest, slot))
+        assertEquals(manifest, installer.installedManifest(slot))
+    }
+
+    @Test
     fun rejectsChangedManifestBytesArchiveAndDeviceAbiBeforePublication() {
         val manifest = manifest(payload)
         val slot = File(files.root, manifest.slotName())
@@ -102,6 +112,7 @@ class SignedLinuxRootfsInstallerTest {
         trusted: Boolean = true,
         revoked: (LinuxRootfsManifest) -> Boolean = { false },
         catalogRevoked: Boolean = false,
+        archiveSuffix: String = "tgz",
     ): SignedLinuxRootfsInstaller {
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(publisher.private)
@@ -111,7 +122,7 @@ class SignedLinuxRootfsInstallerTest {
         val artifacts = mutableMapOf(
             "${manifest.slotName()}.manifest" to manifest.signingBytes(),
             "${manifest.slotName()}.sig" to signature,
-            "${manifest.sha256}.tar.gz" to archive,
+            "${manifest.sha256}.$archiveSuffix" to archive,
         )
         if (catalogRevoked) {
             val catalog = rootfsRevocationBytes(setOf(manifest.slotName()))

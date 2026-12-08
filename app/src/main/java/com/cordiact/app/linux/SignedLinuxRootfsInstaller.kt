@@ -61,7 +61,7 @@ class SignedLinuxRootfsInstaller(
                     val bytes = openArtifact(artifact).use { it.readBounded(512) }
                     val manifest = decodeManifest(bytes)
                     val reference = manifest.slotName()
-                    if (artifact != "$reference.manifest" || "${manifest.sha256}.tar.gz" !in artifacts) return@runCatching null
+                    if (artifact != "$reference.manifest" || archiveName(manifest, artifacts) !in artifacts) return@runCatching null
                     val signature = openArtifact("$reference.sig").use { it.readBounded(MAX_SIGNATURE_BYTES) }
                     manifest.takeIf { it.hasValidSignature(publisher, signature) &&
                         it.slotName() !in revoked && !isRevoked(it) }
@@ -93,7 +93,8 @@ class SignedLinuxRootfsInstaller(
         val temporary = Files.createTempDirectory(parent, ".installing-")
         try {
             val archive = temporary.resolve("archive.tar.gz")
-            openArtifact("${manifest.sha256}.tar.gz").use { input -> checkArchive(input, archive, manifest) }
+            val artifact = archiveName(manifest, listArtifacts().toSet())
+            openArtifact(artifact).use { input -> checkArchive(input, archive, manifest) }
             val root = Files.createDirectory(temporary.resolve(ROOT))
             extractArchive(archive, root)
             Files.delete(archive)
@@ -132,6 +133,11 @@ class SignedLinuxRootfsInstaller(
         require(manifest.abi in availableAbis && manifest.sizeBytes <= MAX_ARCHIVE_BYTES &&
             bytes.contentEquals(manifest.signingBytes())) { "Unsupported rootfs manifest" }
         return manifest
+    }
+
+    private fun archiveName(manifest: LinuxRootfsManifest, artifacts: Set<String>): String {
+        val name = "${manifest.sha256}.tgz"
+        return if (name in artifacts) name else "${manifest.sha256}.tar.gz"
     }
 
     private fun checkArchive(input: InputStream, archive: Path, manifest: LinuxRootfsManifest) {

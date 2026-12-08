@@ -43,7 +43,8 @@ def publish(args):
         if size == 0:
             raise ValueError("Rootfs archive is empty")
         digest = checksum.hexdigest()
-        copy.rename(assets / f"{digest}.tar.gz")
+        # Android's asset merger expands files ending in .gz. Keep the signed bytes intact.
+        copy.rename(assets / f"{digest}.tgz")
         manifest = f"CordiAct Linux rootfs tar.gz\n1\n{args.id}\n{args.version}\n{args.abi}\n{size}\n{digest}\n"
         signed_bytes = manifest.encode()
         signature = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", args.key], input=signed_bytes)

@@ -36,7 +36,7 @@ android { namespace = "com.cordiact.app"; compileSdk = 36
         // The PRoot launch chain contains executables started by path.
         packaging.jniLibs.useLegacyPackaging = true
         packaging.jniLibs.keepDebugSymbols.add("**/libcordiact_proot*.so")
-        androidResources.noCompress.add("tar.gz")
+        androidResources.noCompress.add("tgz")
     }
     buildFeatures {
         compose = true
