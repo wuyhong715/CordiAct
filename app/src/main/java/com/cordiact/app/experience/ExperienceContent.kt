@@ -58,6 +58,7 @@ internal fun ExperienceContent(
     var promptToInsert by remember { mutableStateOf("") }
     var settingsLink by remember { mutableStateOf<String?>(null) }
     var manageModels by remember { mutableStateOf(false) }
+    var showMissionHome by rememberSaveable(saveableKey) { mutableStateOf(false) }
     var editingLayoutFor by rememberSaveable { mutableStateOf<String?>(null) }
     var sessionPluginsOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
     var sessionProjectOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
@@ -68,6 +69,9 @@ internal fun ExperienceContent(
     val settingsApp = LocalContext.current.applicationContext as com.cordiact.app.CordiActApplication
     var memoryOwner by remember { mutableStateOf<InteractionContext?>(null) }
     val requestedMemorySession by settingsApp.memorySettingsRequest.collectAsStateWithLifecycle()
+    if (showMissionHome && state.workspace != null) {
+        MissionHomeDialog(settingsApp, state.workspace.id) { showMissionHome = false }
+    }
     LaunchedEffect(requestedMemorySession, state.sessionId, state.workspace?.id) {
         val owner = state.workspace?.id
         if (owner != null && requestedMemorySession != null && requestedMemorySession == state.sessionId) {
@@ -404,6 +408,10 @@ internal fun ExperienceContent(
                         }
                     },
                 ) { AppGlyph(GlyphName.Terminal, "Linux 工作区") }
+                IconButton(
+                    onClick = { showMissionHome = true },
+                    enabled = !overview,
+                ) { AppGlyph(GlyphName.Branch, "Cordi 团队") }
                 SessionPackagePresetPicker(settingsApp, tabWorkspace, tabSession, !state.running && !state.loading && !overview)
             }
             if (!landscape && (!ownerPending && !state.archived || activity.agents.isNotEmpty() || activity.jobs.isNotEmpty())) {
