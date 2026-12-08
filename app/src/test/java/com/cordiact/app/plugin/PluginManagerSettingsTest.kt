@@ -51,6 +51,29 @@ class PluginManagerSettingsTest {
         val service = AndroidPluginManagerService(lifecycle(Records()), onSpecInstalled = { error("MUST_NOT_REGISTER") }, probeMcp = { error("MUST_NOT_CONNECT") })
         assertEquals(PluginChangeResult.Application.FAILED, service.install(mcpPluginSpec(McpServerConfig("demo", "https://example.test/mcp", headers = mapOf("Authorization" to "secret")))).application)
     }
+    @Test fun modelInventoryOnlyListsPackagesFromTheCallingWorkspace() {
+        val lifecycle = lifecycle(Records())
+        val service = AndroidPluginManagerService(lifecycle, workspacePackages = { workspace ->
+            listOf(PluginInventoryEntry(
+                PluginSpec("pkg.$workspace", "1.0.0", PluginTarget.ANDROID_NATIVE),
+                PluginOrigin.USER_INSTALLED, PluginState.ENABLED, workspaceId = workspace,
+                readOnlyReason = PluginInventoryEntry.ReadOnlyReason.WORKSPACE_MANAGED,
+                runtimePhase = PluginRuntimePhase.TRUST_WITHDRAWN,
+            ))
+        })
+        val registry = InMemoryToolDefinitionRegistry()
+        registerPluginManagerTools(registry, service)
+        val result = registry.all().single().executor.invoke(
+            ToolInvocationContext(workspaceId = "alpha", requestId = "inventory"),
+            ToolArguments(mapOf("action" to ToolValue.StringValue("list"))),
+        )
+        val text = (result.values.getValue("plugins") as ToolValue.StringValue).value
+        assertTrue(text.contains("pkg.alpha"))
+        assertTrue(text.contains("runtime=trust_withdrawn"))
+        assertFalse(text.contains("pkg.bravo"))
+        assertTrue(service.inventory().isEmpty())
+        assertTrue(lifecycle.all().isEmpty())
+    }
     @Test fun modelProposalRejectsCredentialArgumentsWithoutWritingOrConnecting() {
         val lifecycle = lifecycle(Records()); var writes = 0; var connects = 0
         val service = AndroidPluginManagerService(lifecycle, probeMcp = { connects++ })

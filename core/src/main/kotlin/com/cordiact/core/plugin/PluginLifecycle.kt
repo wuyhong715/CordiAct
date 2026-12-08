@@ -397,8 +397,8 @@ class PluginLifecycleManager(
             rows.map { it.id }.distinct().size == rows.size) { "INVALID_MCP_DIAGNOSTICS" }
         McpPluginDiagnostics.Entries(rows.sortedBy { it.id }.map { row ->
             val runtime = (bindings[row.id] as? RuntimeAwarePlugin)?.runtimeStatus()
-                ?.takeIf { it.id == PluginInstanceId(row.id) }?.state
-            row.copy(runtime = runtime)
+                ?.takeIf { it.id == PluginInstanceId(row.id) }
+            row.copy(runtime = runtime?.state, activationId = runtime?.activationId)
         })
     }
 

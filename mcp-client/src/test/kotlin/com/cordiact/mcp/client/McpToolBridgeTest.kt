@@ -108,6 +108,35 @@ class McpToolBridgeTest {
     }
 
     @Test
+    fun stagedToolsFollowTheOwningActivation() {
+        val registry = InMemoryToolDefinitionRegistry()
+        val bridge = McpToolBridge("demo", registry, "$MCP_PLUGIN_ID.demo", 5_000)
+        val connection = FakeConnection(tools = listOf(McpToolDescriptor("echo", "Echo")))
+        var admitted = false
+        bridge.sync(connection) { admitted }
+        val id = "core.mcp.demo.echo"
+        val visibility = assertNotNull(registry.visibility(id))
+        val tool = assertNotNull(registry.get(id))
+        val activation = ToolActivationContext("ws")
+        val call = ToolInvocationContext(workspaceId = "ws")
+
+        assertFalse(visibility.visible(activation))
+        assertTrue(bridge.publishedTools().isEmpty())
+        assertTrue("error" in tool.executor.invoke(call, ToolArguments()).values)
+        assertNull(connection.lastArgumentsJson)
+
+        admitted = true
+        assertTrue(visibility.visible(activation))
+        assertEquals(setOf(id), bridge.publishedTools().keys)
+
+        admitted = false
+        assertFalse(visibility.visible(activation))
+        assertTrue(bridge.publishedTools().isEmpty())
+        assertTrue("error" in tool.executor.invoke(call, ToolArguments()).values)
+        assertNull(connection.lastArgumentsJson)
+    }
+
+    @Test
     fun retainedExecutorsAndVisibilityCannotFollowSameIdOrSameConnection() {
         val registry = InMemoryToolDefinitionRegistry()
         val bridge = McpToolBridge("demo", registry, "$MCP_PLUGIN_ID.demo", 5_000)

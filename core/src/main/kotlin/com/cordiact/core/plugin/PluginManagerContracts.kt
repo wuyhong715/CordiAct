@@ -53,11 +53,14 @@ data class PluginInventoryEntry(
     val readiness: com.cordiact.core.settings.Readiness? = null,
     /** Actual instance status, distinct from the persisted enable intent in state. */
     val runtimeStatus: PluginInstanceStatus? = null,
+    val runtimePhase: PluginRuntimePhase? = runtimeStatus?.state?.phase(),
 ) {
     /** Why a management action is refused. */
     enum class ReadOnlyReason {
         /** Bundled system plugin: owned by the APK, not by the user or the agent. */
         MANAGEMENT_REQUIRED,
+        /** Managed from the package's workspace page with foreground confirmation. */
+        WORKSPACE_MANAGED,
     }
 }
 
@@ -121,6 +124,7 @@ object PluginManagerPresenter {
                 append(" tools=").append(entry.publishedToolIds.joinToString(","))
             }
             entry.lastError?.let { append(" lastError=\"").append(it).append('"') }
+            entry.runtimePhase?.let { append(" runtime=").append(it.name.lowercase()) }
         }
     }
 
@@ -139,6 +143,7 @@ object PluginManagerPresenter {
                         append(" tools=").append(entry.publishedToolIds.size)
                     }
                     entry.lastError?.let { append(" lastError=\"").append(it).append('"') }
+                    entry.runtimePhase?.let { append(" runtime=").append(it.name.lowercase()) }
                 }
             }
         }

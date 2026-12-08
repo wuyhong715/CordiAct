@@ -4,6 +4,9 @@ import com.cordiact.core.mcp.*
 import com.cordiact.core.plugin.PluginInstanceId
 import com.cordiact.core.plugin.PluginInstanceState
 import com.cordiact.core.tool.InMemoryToolDefinitionRegistry
+import com.cordiact.core.tool.ToolActivationContext
+import com.cordiact.core.tool.ToolArguments
+import com.cordiact.core.tool.ToolInvocationContext
 import kotlin.test.*
 
 class McpPluginCredentialTest {
@@ -35,22 +38,33 @@ class McpPluginCredentialTest {
         val spec = mcpPluginSpec(McpServerConfig("demo", "https://example.test/mcp"))
         val plugin = McpPlugin(spec, registry, McpClientFactory { _, _ -> Connection().also { connections += it } })
         assertEquals(PluginInstanceState.DISABLED, plugin.runtimeStatus().state)
+        assertNull(plugin.runtimeStatus().activationId)
         plugin.onEnable()
+        val originalActivation = assertNotNull(plugin.runtimeStatus().activationId)
         assertEquals(PluginInstanceId(spec.id), plugin.runtimeStatus().id)
         assertEquals(PluginInstanceState.ACTIVE, plugin.runtimeStatus().state)
         assertEquals(1, plugin.publishedTools().size)
+        val toolId = plugin.publishedTools().keys.single()
+        val originalTool = assertNotNull(registry.get(toolId))
+        val originalVisibility = assertNotNull(registry.visibility(toolId))
         connections.single().close()
         assertEquals(PluginInstanceState.FAILED, plugin.runtimeStatus().state)
         assertEquals("MCP_CONNECTION_RETIRED", plugin.runtimeStatus().lastError)
+        assertEquals(originalActivation, plugin.runtimeStatus().activationId)
         assertNull(plugin.serverInfo)
         assertTrue(plugin.publishedTools().isEmpty())
         plugin.onEnable() // Repeated lifecycle hook does not implicitly reconnect a retired transport.
         assertEquals(1, connections.size)
         plugin.onDisable()
         assertEquals(PluginInstanceState.DISABLED, plugin.runtimeStatus().state)
+        assertNull(plugin.runtimeStatus().activationId)
         plugin.onEnable()
         assertEquals(2, connections.size)
         assertEquals(PluginInstanceState.ACTIVE, plugin.runtimeStatus().state)
+        assertNotEquals(originalActivation, assertNotNull(plugin.runtimeStatus().activationId))
+        assertFalse(originalVisibility.visible(ToolActivationContext("ws")))
+        assertTrue("error" in originalTool.executor.invoke(ToolInvocationContext(workspaceId = "ws"), ToolArguments()).values)
+        assertTrue(assertNotNull(registry.visibility(toolId)).visible(ToolActivationContext("ws")))
         plugin.onDisable()
     }
 
@@ -70,7 +84,10 @@ class McpPluginCredentialTest {
                 }
             })
         plugin.onEnable()
+        val activation = plugin.runtimeStatus().activationId
         assertFailsWith<IllegalStateException> { plugin.onDisable() }
+        assertEquals("MCP_CLEANUP_PENDING", plugin.runtimeStatus().lastError)
+        assertEquals(activation, plugin.runtimeStatus().activationId)
         assertNull(registry.get("core.mcp.demo.ping"))
         assertFailsWith<IllegalStateException> { plugin.onEnable() }
         assertEquals(1, connects)

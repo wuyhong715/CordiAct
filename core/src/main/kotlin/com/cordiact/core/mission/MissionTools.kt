@@ -1,5 +1,7 @@
 package com.cordiact.core.mission
 
+import com.cordiact.core.plugin.PluginContext
+import com.cordiact.core.plugin.PluginToolContributions
 import com.cordiact.core.tool.ToolArguments
 import com.cordiact.core.tool.ToolDefinition
 import com.cordiact.core.tool.ToolDescriptor
@@ -8,7 +10,7 @@ import com.cordiact.core.tool.ToolInputSchema
 import com.cordiact.core.tool.ToolInvocationContext
 import com.cordiact.core.tool.ToolParameter
 import com.cordiact.core.tool.ToolResult
-import com.cordiact.core.tool.ToolDefinitionRegistry
+import com.cordiact.core.tool.ToolManagerException
 import com.cordiact.core.tool.ToolValue
 import com.cordiact.core.tool.ToolValueType
 import java.util.Locale
@@ -26,9 +28,24 @@ const val MISSION_TRANSITION_TASK_TOOL_ID = "transition_mission_task"
 
 private val missionModeNames = MissionMode.entries.map { it.name.lowercase(Locale.ROOT) }
 
-/** Publishes read and planning tools. They never execute a shell, network, device or plugin job. */
-fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoordinatorService) {
-    registry.register(ToolDefinition(createMissionDescriptor(), ToolExecutor { context, arguments ->
+/** Publishes read and planning tools with the owning coordinator activation. */
+internal fun publishMissionTools(
+    tools: PluginToolContributions,
+    publisher: PluginContext,
+    coordinator: CordiCoordinatorService,
+) {
+    for (definition in missionToolDefinitions(coordinator)) {
+        tools.register(publisher, ToolDefinition(definition.descriptor) { context, arguments ->
+            if (!publisher.isContributionActive()) throw ToolManagerException(
+                ToolManagerException.Code.OWNER_PLUGIN_UNAVAILABLE, "Cordi coordinator plugin is not enabled",
+            )
+            definition.executor.invoke(context, arguments)
+        })
+    }
+}
+
+private fun missionToolDefinitions(coordinator: CordiCoordinatorService): List<ToolDefinition> = buildList {
+    add(ToolDefinition(createMissionDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val sessionId = context.sessionId ?: fail("SESSION_REQUIRED")
             val request = MissionCreateRequest(
@@ -42,7 +59,7 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
         }
     }))
 
-    registry.register(ToolDefinition(proposePlanDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(proposePlanDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val mission = requireMission(coordinator, context, arguments.requireString("mission_id"))
             val expectedRevision = arguments.requireLong("expected_revision")
@@ -51,14 +68,14 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
         }
     }))
 
-    registry.register(ToolDefinition(startMissionDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(startMissionDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val mission = requireMission(coordinator, context, arguments.requireString("mission_id"))
             missionResult(coordinator.startMission(mission.id, arguments.requireLong("expected_revision")))
         }
     }))
 
-    registry.register(ToolDefinition(claimTaskDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(claimTaskDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val agentSessionId = context.sessionId ?: fail("SESSION_REQUIRED")
             val taskId = arguments.requireString("task_id")
@@ -74,7 +91,7 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
         }
     }))
 
-    registry.register(ToolDefinition(heartbeatTaskDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(heartbeatTaskDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             requireTask(coordinator, context, arguments.requireString("task_id"))
             val claim = arguments.requireClaim(context)
@@ -83,7 +100,7 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
         }
     }))
 
-    registry.register(ToolDefinition(transitionTaskDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(transitionTaskDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             requireTask(coordinator, context, arguments.requireString("task_id"))
             val claim = arguments.requireClaim(context)
@@ -92,14 +109,14 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
         }
     }))
 
-    registry.register(ToolDefinition(missionStatusDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(missionStatusDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val mission = requireMission(coordinator, context, arguments.requireString("mission_id"))
             missionResult(mission)
         }
     }))
 
-    registry.register(ToolDefinition(missionTasksDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(missionTasksDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val mission = requireMission(coordinator, context, arguments.requireString("mission_id"))
             success(
@@ -109,7 +126,7 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
         }
     }))
 
-    registry.register(ToolDefinition(missionArtifactsDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(missionArtifactsDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val mission = requireMission(coordinator, context, arguments.requireString("mission_id"))
             success(
@@ -119,7 +136,7 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
         }
     }))
 
-    registry.register(ToolDefinition(missionEventsDescriptor(), ToolExecutor { context, arguments ->
+    add(ToolDefinition(missionEventsDescriptor(), ToolExecutor { context, arguments ->
         runMissionTool {
             val mission = requireMission(coordinator, context, arguments.requireString("mission_id"))
             val afterSequence = arguments.long("after_sequence") ?: 0L

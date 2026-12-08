@@ -3,7 +3,9 @@ package com.cordiact.app.plugin
 import android.util.Log
 import com.cordiact.app.CordiActApplication
 import com.cordiact.core.mcp.MCP_PLUGIN_ID
+import com.cordiact.core.plugin.AuthoredPluginRuntime
 import com.cordiact.core.plugin.ManagedPlugin
+import com.cordiact.core.plugin.PluginControlPlane
 import com.cordiact.core.plugin.PluginLifecycleException
 import com.cordiact.core.plugin.PluginManagerService
 import com.cordiact.core.plugin.PluginSpec
@@ -14,8 +16,21 @@ import com.cordiact.mcp.client.probeTools
 
 internal class AndroidPluginManagement(
     private val app: CordiActApplication,
+    private val authoredRuntime: () -> AuthoredPluginRuntime,
     private val remoteCapabilityEnabled: (String, String) -> Boolean,
 ) {
+    val packages = AndroidWorkspacePluginPackages(app)
+    val sessionActions = AndroidSessionPluginActions(app, authoredRuntime)
+    val toolOwners by lazy {
+        PluginControlPlane(
+            globalRecord = app.pluginLifecycle.manager::get,
+            workspacePackageState = { owner ->
+                packages.workspacePackages.scopedOwnerState(owner.pluginId, checkNotNull(owner.workspaceId), owner.sessionId)
+            },
+            sessionTrialState = { owner -> PluginState.ENABLED.takeIf { authoredRuntime().isActive(owner) } },
+        )
+    }
+
     /**
      * Live user-installed plugins, keyed by plugin id.
      *
@@ -54,23 +69,28 @@ internal class AndroidPluginManagement(
         }.forEach { app.pluginLifecycle.store.setWorkspaceConsent(workspaceId, it.spec.id, enabled) }
     }
 
-    fun pluginManagerService(): PluginManagerService = AndroidPluginManagerService(
-        bundledInventory = builtinCapabilityInventory::entries,
-        workspaceProjection = builtinCapabilityInventory::project,
-        manager = app.pluginLifecycle.manager,
-        publishedTools = { pluginId -> userPlugins[pluginId]?.publishedTools()?.values?.toList().orEmpty() },
-        onSpecInstalled = ::installUserPlugin,
-        probeMcp = { config ->
-            val credential = com.cordiact.app.settings.McpCredentialStore(app).readForExecution(config.serverName)
-            HttpMcpClientFactory.probeTools(config, credential)
-        },
-        afterRemoved = { id ->
-            if (id.startsWith("$MCP_PLUGIN_ID.")) {
-                userPlugins.remove(id)
-                com.cordiact.app.settings.McpCredentialStore(app).set(id.removePrefix("$MCP_PLUGIN_ID."), null)
-            }
-        },
-    )
+    private val managerService by lazy {
+        AndroidPluginManagerService(
+            bundledInventory = builtinCapabilityInventory::entries,
+            workspaceProjection = builtinCapabilityInventory::project,
+            manager = app.pluginLifecycle.manager,
+            publishedTools = { pluginId -> userPlugins[pluginId]?.publishedTools()?.keys?.sorted().orEmpty() },
+            workspacePackages = packages::inventory,
+            onSpecInstalled = ::installUserPlugin,
+            probeMcp = { config ->
+                val credential = com.cordiact.app.settings.McpCredentialStore(app).readForExecution(config.serverName)
+                HttpMcpClientFactory.probeTools(config, credential)
+            },
+            afterRemoved = { id ->
+                if (id.startsWith("$MCP_PLUGIN_ID.")) {
+                    userPlugins.remove(id)
+                    com.cordiact.app.settings.McpCredentialStore(app).set(id.removePrefix("$MCP_PLUGIN_ID."), null)
+                }
+            },
+        )
+    }
+
+    fun pluginManagerService(): PluginManagerService = managerService
 
     /**
      * Install one user plugin: construct it, register it, enable it, and remember the live object.

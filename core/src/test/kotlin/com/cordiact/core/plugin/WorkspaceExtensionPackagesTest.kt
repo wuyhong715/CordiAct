@@ -10,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -154,6 +155,56 @@ class WorkspaceExtensionPackagesTest {
     }
 
     @Test
+    fun `activation observations distinguish starts of the same installation and exclude a replaced version`() {
+        val admissions = mutableListOf<() -> Boolean>()
+        val runtime = WorkspacePackageRuntime { record, admitted ->
+            admissions += admitted
+            object : RuntimeAwarePlugin {
+                override val spec = extensionPackageSpec(record.manifest)
+                override fun runtimeStatus() = PluginInstanceStatus(
+                    PluginInstanceId(spec.id, record.workspaceId), PluginInstanceState.ACTIVE, emptySet(), null,
+                )
+            }
+        }
+        val fixture = Fixture(runtime = runtime)
+        val installed = fixture.install()
+        val inactive = WorkspacePackageRuntime.Observation(WorkspacePackageRuntime.Status.INACTIVE)
+        assertEquals(inactive, runtime.observation(installed))
+
+        fun select(record: ExtensionPackageRecord, enabled: Boolean) =
+            assertIs<ExtensionPackageChange.Applied>(fixture.page.approveEnable(record, enabled).commit()).record
+
+        val selected = select(installed, true)
+        val first = runtime.observation(selected)
+        assertEquals(WorkspacePackageRuntime.Status.ACTIVE, first.status)
+        assertNotNull(first.activationId)
+        assertNotEquals(selected.installationId, first.activationId)
+        assertIs<ExtensionPackageChange.Unchanged>(fixture.page.approveEnable(selected, true).commit())
+        assertEquals(first, runtime.observation(selected))
+
+        val disabled = select(selected, false)
+        assertEquals(inactive, runtime.observation(selected))
+        val reenabled = select(disabled, true)
+        val second = runtime.observation(reenabled)
+        assertEquals(selected.manifest.sha256, reenabled.manifest.sha256)
+        assertNotEquals(selected.installationId, reenabled.installationId)
+        assertEquals(WorkspacePackageRuntime.Status.ACTIVE, second.status)
+        assertNotNull(second.activationId)
+        assertNotEquals(first.activationId, second.activationId)
+        assertFalse(admissions[0]())
+        assertTrue(admissions[1]())
+
+        select(reenabled, false)
+        val replacement = source().decodeToString().replace("\"version\":\"1.0.0\"", "\"version\":\"1.0.1\"")
+        val updated = assertIs<ExtensionPackageChange.Applied>(
+            fixture.page.approveInstall(fixture.page.preview(replacement.byteInputStream())).commit(),
+        ).record
+        val activeReplacement = select(updated, true)
+        assertEquals(WorkspacePackageRuntime.Status.ACTIVE, runtime.observation(activeReplacement).status)
+        assertEquals(inactive, runtime.observation(reenabled))
+    }
+
+    @Test
     fun `failed cleanup retires admission before retry and blocks package removal`() {
         var removals = 0
         val runtime = WorkspacePackageRuntime { record, admitted ->
@@ -170,13 +221,19 @@ class WorkspaceExtensionPackagesTest {
         }
         val fixture = Fixture(runtime = runtime)
         val selected = assertIs<ExtensionPackageChange.Applied>(fixture.page.approveEnable(fixture.install(), true).commit()).record
+        val activation = assertNotNull(runtime.observation(selected).activationId)
         val disabled = assertIs<ExtensionPackageChange.Applied>(fixture.page.approveEnable(selected, false).commit()).record
         assertEquals(false, disabled.enableIntent)
         assertEquals(WorkspacePackageRuntime.Status.CLEANUP_PENDING, fixture.page.status(disabled))
+        assertEquals(WorkspacePackageRuntime.Observation(WorkspacePackageRuntime.Status.CLEANUP_PENDING, activation),
+            runtime.observation(selected))
+        assertEquals(WorkspacePackageRuntime.Observation(WorkspacePackageRuntime.Status.CLEANUP_PENDING),
+            runtime.observation(disabled))
         assertEquals(null, fixture.service.scopedOwnerState("pkg.notes", "ws", null))
         assertFailsWith<IllegalStateException> { fixture.page.approveRemoval(disabled).commit() }
         assertIs<ExtensionPackageChange.Unchanged>(fixture.page.approveEnable(disabled, false).commit())
         assertEquals(WorkspacePackageRuntime.Status.INACTIVE, fixture.page.status(disabled))
+        assertNull(runtime.observation(disabled).activationId)
         assertEquals(ExtensionPackageChange.Removed, fixture.page.approveRemoval(disabled).commit())
         assertEquals(2, removals)
     }

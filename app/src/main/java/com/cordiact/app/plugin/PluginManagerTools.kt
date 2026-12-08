@@ -36,6 +36,7 @@ fun pluginManagerToolDescriptor(): ToolDescriptor = ToolDescriptor(
     description = """
         List, add, enable, disable or remove plugins for this app.
         Use action=list first to see exact plugin ids and states.
+        Workspace-managed packages are changed on the workspace's plugin page.
         MCP servers are added with action=add_mcp and removed with action=remove.
         A result whose application is not "applied" carries nextStep: follow it and tell the
         user what it says rather than reporting success.

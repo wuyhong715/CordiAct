@@ -17,6 +17,8 @@ import com.cordiact.core.plugin.ExtensionPackageArtifact
 import com.cordiact.core.plugin.McpPluginDiagnostics
 import com.cordiact.core.plugin.PluginDiagnosticSnapshot
 import com.cordiact.core.plugin.PluginInstanceState
+import com.cordiact.core.plugin.PluginInstanceId
+import com.cordiact.core.plugin.PluginRuntimePhase
 import com.cordiact.core.plugin.SignedCatalogDiagnosticState
 import com.cordiact.core.plugin.SignedReleaseDiagnostic
 import com.cordiact.core.plugin.WorkspacePackageDiagnostics
@@ -58,6 +60,7 @@ internal fun PluginDiagnosticsPage(facade: SettingsFacade, workspace: SecurityWo
 
 @Composable
 private fun DiagnosticsContent(snapshot: PluginDiagnosticSnapshot) {
+    val instances = snapshot.instances.associateBy { it.instanceId }
     Text("签名目录观测：${snapshot.signedCatalog.label()}", style = MaterialTheme.typography.titleMedium)
     snapshot.observedRootRevision?.let { Text("已观测根代数：$it", style = MaterialTheme.typography.bodySmall) }
     Text("签名目录仅显示进程快照，不检查检查点、网络或当前授权。", style = MaterialTheme.typography.bodySmall)
@@ -72,7 +75,8 @@ private fun DiagnosticsContent(snapshot: PluginDiagnosticSnapshot) {
                 DiagnosticCard(item.id, "v${item.version} · ${when (item.format) {
                     ExtensionPackageArtifact.Format.DECLARATIVE -> "声明包"
                     ExtensionPackageArtifact.Format.LEGACY_AUTHORED -> "已保存试用转包"
-                }}", "启用意图：${if (item.enableIntent) "启用" else "未启用"}", "进程最近状态：${item.runtime.label()}",
+                }}", "启用意图：${if (item.enableIntent) "启用" else "未启用"}",
+                    "进程最近状态：${instances[PluginInstanceId("pkg.${item.id}", snapshot.workspaceId)]?.runtime?.label() ?: item.runtime.label()}",
                     "安装时批准的贡献：${item.approvedContributions.joinToString { it.wireName }.ifEmpty { "无" }}",
                     "回滚版本：${if (item.hasRollback) "有" else "无"}",
                     receipt?.let { "安装来源（历史）：${it.sourceId} · ${it.publisherId}" } ?: "安装来源：无签名收据",
@@ -84,7 +88,8 @@ private fun DiagnosticsContent(snapshot: PluginDiagnosticSnapshot) {
     Text("APK 内置插件 · 客户端级", style = MaterialTheme.typography.titleMedium)
     if (snapshot.bundled.isEmpty()) Text("未取得 APK 内置清单。")
     snapshot.bundled.forEach { item ->
-        DiagnosticCard(item.id, "v${item.version} · APK 随包", "进程运行：${item.runtime.label()}")
+        DiagnosticCard(item.id, "v${item.version} · APK 随包",
+            "进程运行：${instances[PluginInstanceId(item.id)]?.runtime?.label() ?: item.runtime.label()}")
     }
     Text("内置部分仅展示 APK 清单和进程观测。内置状态不代表工作区授权或连通性。",
         style = MaterialTheme.typography.bodySmall)
@@ -99,12 +104,23 @@ private fun DiagnosticsContent(snapshot: PluginDiagnosticSnapshot) {
                 val runtime = when (item.runtime) {
                     PluginInstanceState.ACTIVE -> "目录已发布"
                     PluginInstanceState.FAILED -> "连接失效或启动失败"
-                    else -> item.runtime.label()
+                    else -> instances[PluginInstanceId(item.id)]?.runtime?.label() ?: item.runtime.label()
                 }
                 DiagnosticCard(item.id, "安装状态：${item.state.name}", "进程运行：$runtime")
             }
         }
     }
+}
+
+private fun PluginRuntimePhase.label(): String = when (this) {
+    PluginRuntimePhase.INACTIVE -> "未运行"
+    PluginRuntimePhase.WAITING -> "等待依赖"
+    PluginRuntimePhase.STARTING -> "启动中"
+    PluginRuntimePhase.ACTIVE -> "运行中"
+    PluginRuntimePhase.FAILED -> "启动失败"
+    PluginRuntimePhase.CLEANUP_PENDING -> "已撤回，待清理"
+    PluginRuntimePhase.TRUST_WITHDRAWN -> "签名依据已失效，已撤回"
+    PluginRuntimePhase.UNKNOWN -> "未观测"
 }
 
 @Composable

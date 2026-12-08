@@ -1,8 +1,16 @@
 package com.cordiact.app.plugin
 
 import com.cordiact.app.CordiActApplication
+import com.cordiact.core.plugin.ExtensionPackageRecord
 import com.cordiact.core.plugin.ManagedPlugin
+import com.cordiact.core.plugin.PluginInventoryEntry
+import com.cordiact.core.plugin.PluginOrigin
+import com.cordiact.core.plugin.PluginState
 import com.cordiact.core.plugin.SignedCatalogObservation
+import com.cordiact.core.plugin.WorkspacePackageRuntime
+import com.cordiact.core.plugin.phase
+import com.cordiact.core.plugin.toUnifiedPluginManifest
+import java.util.concurrent.CancellationException
 
 internal class AndroidWorkspacePluginPackages(private val app: CordiActApplication) {
     private val extensionPackageStore = lazy { com.cordiact.app.plugin.AndroidExtensionPackageStore(app) }
@@ -19,14 +27,34 @@ internal class AndroidWorkspacePluginPackages(private val app: CordiActApplicati
     }
     @Volatile var bundledDiagnosticPlugins: List<ManagedPlugin> = emptyList()
 
+    /** Passive management inventory scoped to the caller's validated workspace. */
+    internal fun inventory(workspaceId: String): List<PluginInventoryEntry> {
+        if (app.workspaceManager.findSessionWorkspace(workspaceId) == null) return emptyList()
+        val records = try {
+            extensionPackageStore.value.readExistingForDiagnostics(workspaceId).orEmpty()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        if (app.workspaceManager.findSessionWorkspace(workspaceId) == null) return emptyList()
+        return records.filter { it.workspaceId == workspaceId }.map { record ->
+            val manifest = record.toUnifiedPluginManifest()
+            val runtime = observeRuntime(record)
+            PluginInventoryEntry(
+                spec = manifest.toPluginSpec(), origin = PluginOrigin.USER_INSTALLED,
+                state = if (record.enableIntent) PluginState.ENABLED else PluginState.DISABLED,
+                readOnlyReason = PluginInventoryEntry.ReadOnlyReason.WORKSPACE_MANAGED,
+                workspaceId = workspaceId, workspaceEnabled = record.enableIntent, runtimePhase = runtime.status.phase(),
+            )
+        }
+    }
+
     internal fun readPluginDiagnostics(workspaceId: String, isSelected: () -> Boolean): com.cordiact.core.plugin.PluginDiagnosticSnapshot =
         com.cordiact.core.plugin.PluginDiagnostics(
             isCurrentWorkspace = { id -> isSelected() && app.workspaceManager.findSessionWorkspace(id) != null },
             readExistingPackages = { id -> extensionPackageStore.value.readExistingForDiagnostics(id) },
-            packageRuntime = { record ->
-                if (workspacePackageRuntime.isInitialized()) workspacePackageRuntime.value.diagnosticStatus(record)
-                else com.cordiact.core.plugin.WorkspacePackageRuntime.Status.INACTIVE
-            },
+            observePackageRuntime = ::observeRuntime,
             bundled = bundledDiagnosticPlugins,
             signedObservation = {
                 val stored = userCatalogStorage.takeIf { it.isInitialized() }?.value
@@ -43,6 +71,10 @@ internal class AndroidWorkspacePluginPackages(private val app: CordiActApplicati
                 app.pluginLifecycle.manager.observeMcpDiagnostics(app.pluginLifecycle.store::readExistingMcpDiagnostics)
             },
         ).snapshot(workspaceId)
+
+    private fun observeRuntime(record: ExtensionPackageRecord): WorkspacePackageRuntime.Observation =
+        if (workspacePackageRuntime.isInitialized()) workspacePackageRuntime.value.observation(record)
+        else WorkspacePackageRuntime.Observation(WorkspacePackageRuntime.Status.INACTIVE)
 
     val workspacePackages by lazy {
         com.cordiact.core.plugin.WorkspaceExtensionPackages(

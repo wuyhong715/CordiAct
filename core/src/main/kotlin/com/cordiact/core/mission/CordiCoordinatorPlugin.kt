@@ -1,7 +1,12 @@
 package com.cordiact.core.mission
 
-import com.cordiact.core.plugin.ManagedPlugin
+import com.cordiact.core.plugin.ContextManagedPlugin
+import com.cordiact.core.plugin.ContextPlugin
+import com.cordiact.core.plugin.PluginContext
+import com.cordiact.core.plugin.PluginKernel
 import com.cordiact.core.plugin.PluginSpec
+import com.cordiact.core.plugin.PluginToolContributions
+import com.cordiact.core.plugin.RuntimeAwarePlugin
 
 /**
  * Host-facing system plugin for the Mission control plane.
@@ -12,24 +17,34 @@ import com.cordiact.core.plugin.PluginSpec
  */
 class CordiCoordinatorPlugin(
     private val coordinator: CordiCoordinatorService,
-) : ManagedPlugin, CordiCoordinatorService {
+    kernel: PluginKernel,
+    tools: PluginToolContributions,
+) : RuntimeAwarePlugin, CordiCoordinatorService {
     override val spec: PluginSpec = cordiCoordinatorPluginSpec()
 
     @Volatile
-    private var enabled = false
+    private var activeContext: PluginContext? = null
 
+    private val runtime = ContextManagedPlugin(spec, kernel, object : ContextPlugin {
+        override fun start(context: PluginContext) {
+            publishMissionTools(tools, context, coordinator)
+            context.effect { activeContext = null }
+            activeContext = context
+        }
+    })
+
+    override fun onRegister() = runtime.onRegister()
     override fun onEnable() {
-        enabled = true
+        // A durable record can be restored before this process has registered its instance.
+        runtime.onRegister()
+        runtime.onEnable()
     }
-
-    override fun onDisable() {
-        enabled = false
-    }
-
-    override fun onUninstall() = onDisable()
+    override fun onDisable() = runtime.onDisable()
+    override fun onUninstall() = runtime.onUninstall()
+    override fun runtimeStatus() = runtime.runtimeStatus()
 
     private fun service(): CordiCoordinatorService {
-        check(enabled) { "Cordi coordinator plugin is not enabled" }
+        check(activeContext?.isContributionActive() == true) { "Cordi coordinator plugin is not enabled" }
         return coordinator
     }
 

@@ -1,5 +1,6 @@
 package com.cordiact.core.plugin
 
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /** In-process instances of explicitly selected workspace packages. Never restores on construction. */
@@ -13,11 +14,19 @@ class WorkspacePackageRuntime(
         @Volatile var open = false
         fun isOpen(): Boolean = open && lease?.isCurrent() != false && open
     }
-    private class Instance(val generation: String, val plugin: RuntimeAwarePlugin, val admission: Admission) {
-        @Volatile var phase = Status.STARTING
+    private class Instance(val installationId: String, val plugin: RuntimeAwarePlugin, val admission: Admission) {
+        @Volatile var observation = Observation(Status.STARTING, UUID.randomUUID().toString())
+            private set
+
+        fun publishStatus(status: Status) {
+            observation = observation.copy(status = status)
+        }
     }
 
     enum class Status { INACTIVE, STARTING, ACTIVE, FAILED, CLEANUP_PENDING, TRUST_WITHDRAWN }
+
+    /** Display data for one observed runtime. An activation ID cannot authorize a call or a change. */
+    data class Observation(val status: Status, val activationId: String? = null)
 
     private val instances = ConcurrentHashMap<Key, Instance>()
     private val failures = ConcurrentHashMap<Key, String>()
@@ -32,34 +41,40 @@ class WorkspacePackageRuntime(
         val invalid = instances.entries.filter { (_, value) -> value.admission.open && !value.admission.isOpen() }
         // Withdraw the full batch before any plugin-specific cleanup can block.
         invalid.forEach { (key, value) ->
-            trustWithdrawals[key] = value.generation
+            trustWithdrawals[key] = value.installationId
             withdraw(value)
         }
         if (invalid.isNotEmpty()) notifyAdmissionChanged()
         invalid.forEach { (key, _) -> stop(key) }
     }
 
-    fun status(record: ExtensionPackageRecord): Status = status(record, checkAdmission = true)
+    fun status(record: ExtensionPackageRecord): Status = observe(record, checkAdmission = true).status
 
     /** Last published process status, not a check of the live admission or signed trust. */
-    fun diagnosticStatus(record: ExtensionPackageRecord): Status = status(record, checkAdmission = false)
+    fun diagnosticStatus(record: ExtensionPackageRecord): Status = observation(record).status
 
-    private fun status(record: ExtensionPackageRecord, checkAdmission: Boolean): Status {
+    /** Read the phase and activation together without evaluating the lease, reading storage or starting work. */
+    fun observation(record: ExtensionPackageRecord): Observation = observe(record, checkAdmission = false)
+
+    private fun observe(record: ExtensionPackageRecord, checkAdmission: Boolean): Observation {
         val key = key(record)
         val instance = instances[key]
         if (instance != null) {
-            val phase = instance.phase
-            if (phase == Status.CLEANUP_PENDING) return phase
-            if (instance.generation == record.installationId) {
-                return if (checkAdmission && phase == Status.ACTIVE && !instance.admission.isOpen()) Status.CLEANUP_PENDING
-                else phase
+            val published = instance.observation
+            if (instance.installationId == record.installationId) {
+                return if (checkAdmission && published.status == Status.ACTIVE && !instance.admission.isOpen()) {
+                    published.copy(status = Status.CLEANUP_PENDING)
+                } else published
             }
+            // Pending disposal blocks another installation at this key. Its activation belongs to the old one.
+            if (published.status == Status.CLEANUP_PENDING) return Observation(Status.CLEANUP_PENDING)
         }
-        return when {
+        val status = when {
             trustWithdrawals[key] == record.installationId -> Status.TRUST_WITHDRAWN
             failures[key] == record.installationId -> Status.FAILED
             else -> Status.INACTIVE
         }
+        return Observation(status)
     }
 
     /** Serialized by the workspace service. Only a matching selected installation is ever started. */
@@ -91,7 +106,7 @@ class WorkspacePackageRuntime(
             publishAdmission {
                 check(lease?.isCurrent() != false) { "CATALOG_UNTRUSTED" }
                 instance.admission.open = true
-                instance.phase = Status.ACTIVE
+                instance.publishStatus(Status.ACTIVE)
             }
             check(instance.admission.isOpen()) { "Host did not open package admission" }
             failures.remove(key)
@@ -139,7 +154,7 @@ class WorkspacePackageRuntime(
     private fun withdraw(instance: Instance): Boolean {
         val wasAdmitted = instance.admission.open
         instance.admission.open = false
-        instance.phase = Status.CLEANUP_PENDING
+        instance.publishStatus(Status.CLEANUP_PENDING)
         return wasAdmitted
     }
 

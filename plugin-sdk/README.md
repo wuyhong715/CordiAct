@@ -1,6 +1,6 @@
 # CordiAct 插件 SDK
 
-本 SDK 提供 `ExtensionManifest` 类型、扩展包打包和离线签发命令。打包器根据实际贡献选择 v1–v17 中适用的最低清单版本。脚本贡献在 Android 10 或更高版本的隔离进程中运行。
+本 SDK 提供 `ExtensionManifest` 类型、扩展包打包和离线签发命令。打包器根据实际贡献选择 v1–v20 中适用的最低清单版本。脚本贡献在 Android 10 或更高版本的隔离进程中运行。
 
 1. 在此目录执行 `npm ci`，用 `npm test` 运行打包回归和示例类型检查。
 2. 将 `examples/line-counter.ts` 和配套清单作为起点。每个入口应默认导出一个接收字符串并同步返回字符串的函数。入口内部可以定义辅助函数并使用类型导入。
@@ -88,12 +88,12 @@
 
 用户也可以在同一页面的「自管签名目录」导入公共策略，核对根指纹后确认。这样独立作者可分享由客户端导入的策略和制品站点，使用同一个 APK 安装和更新。
 
-### Programmable test results
+### 验证视图与有状态工具
 
-`examples/test-report.json` combines a verification view with a stateful Agent tool. Pack and install it in a workspace, run a JavaScript project test, then open the test results from the session toolbar. Use the view chooser to switch to **Failing tests**. The choice is stored with the current workbench profile, including the exact package release and digest.
+`examples/test-report.json` 组合了验证视图、有状态文本工具和可编程组件。样例中的组件添加「Test review help」，启用时可在输入区的组件菜单中打开。
 
-A verification view receives bounded test evidence from the built-in JavaScript verifier. Its function takes the last state and a user-selected action, and returns text rows, buttons, and new state. A button can ask the host to open the test's own source file. The script does not receive a filesystem handle or select a path.
+验证视图由宿主调用，接收有界测试报告、当前状态和用户点击的操作 ID。它返回文本、按钮和新状态。打开源文件的请求使用宿主报告中的文件路径。当前工作台的 Linux 任务尚未接入这个视图入口。
 
-A `text_script` with `useState: true` receives the preceding state string for the current session and returns `{text, state}`. State is limited to 256 characters and up to 64 recent sessions per tool. It is reset when that plugin instance is stopped or upgraded. Calls still use the ordinary tool permission path.
+`text_script` 声明 `useState: true` 后接收当前会话的上次状态，并返回 `{text, state}`。每个工具可保留 64 个近期会话、每个状态最多 256 个字符。状态随运行实例停止而清除，工具调用沿用现有授权流程。
 
-An existing client slot can also declare an `entry` instead of `nodes`. The isolated component receives display orientation, previous state, and the clicked action ID. It renders text and buttons through the host, with state local to the opened component.
+客户端组件可用 `entry` 指定脚本入口。组件脚本在隔离进程中接收界面方向、当前状态和用户点击的操作 ID。宿主渲染返回的文本和按钮，状态属于本次打开的组件。

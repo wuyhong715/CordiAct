@@ -30,13 +30,15 @@ class AndroidPluginManagerService(
     private val probeMcp: (McpServerConfig) -> Unit = { error("MCP_PROBE_UNAVAILABLE") },
     private val bundledInventory: () -> List<PluginInventoryEntry> = { emptyList() },
     private val workspaceProjection: (String, PluginInventoryEntry) -> PluginInventoryEntry = { _, entry -> entry },
+    private val workspacePackages: (String) -> List<PluginInventoryEntry> = { emptyList() },
 ) : PluginManagerService {
 
     override fun inventory(): List<PluginInventoryEntry> =
         (manager.all().map(::entryFor) + bundledInventory()).distinctBy { it.spec.id }.sortedBy { it.spec.id }
 
     override fun inventory(workspaceId: String): List<PluginInventoryEntry> =
-        inventory().map { workspaceProjection(workspaceId, it) }
+        (inventory().map { workspaceProjection(workspaceId, it) } + workspacePackages(workspaceId))
+            .sortedBy { it.spec.id }
 
     private fun protectedBuiltin(pluginId: String): PluginChangeResult? =
         bundledInventory().find { it.spec.id == pluginId }?.let { entry ->

@@ -508,12 +508,15 @@ class SignedPackageCatalogTest {
         assertEquals(WorkspacePackageRuntime.Status.INACTIVE, runtime.diagnosticStatus(record))
         runtime.start(record, lease)
         assertEquals(WorkspacePackageRuntime.Status.ACTIVE, runtime.status(record))
+        val published = runtime.observation(record)
+        assertNotNull(published.activationId)
         val checkpoint = Files.readAllBytes(path)
 
         now = Instant.ofEpochSecond(1_100)
         assertEquals(WorkspacePackageRuntime.Status.ACTIVE, runtime.diagnosticStatus(record))
-        assertEquals(WorkspacePackageRuntime.Status.INACTIVE,
-            runtime.diagnosticStatus(record.copy(installationId = "another-generation")))
+        assertEquals(published, runtime.observation(record))
+        assertEquals(WorkspacePackageRuntime.Observation(WorkspacePackageRuntime.Status.INACTIVE),
+            runtime.observation(record.copy(installationId = "another-generation")))
         assertEquals(0, cleanups)
         assertContentEquals(checkpoint, Files.readAllBytes(path))
         now = Instant.ofEpochSecond(1_000)
@@ -525,6 +528,7 @@ class SignedPackageCatalogTest {
         runtime.retireUntrusted()
         assertEquals(1, cleanups)
         assertEquals(WorkspacePackageRuntime.Status.TRUST_WITHDRAWN, runtime.diagnosticStatus(record))
+        assertNull(runtime.observation(record).activationId)
         assertContentEquals(checkpoint, Files.readAllBytes(path))
     }
 
