@@ -19,6 +19,10 @@ const val MISSION_STATUS_TOOL_ID = "mission_status"
 const val MISSION_TASKS_TOOL_ID = "mission_tasks"
 const val MISSION_ARTIFACTS_TOOL_ID = "mission_artifacts"
 const val MISSION_EVENTS_TOOL_ID = "mission_events"
+const val MISSION_START_TOOL_ID = "start_mission"
+const val MISSION_CLAIM_TASK_TOOL_ID = "claim_mission_task"
+const val MISSION_HEARTBEAT_TASK_TOOL_ID = "heartbeat_mission_task"
+const val MISSION_TRANSITION_TASK_TOOL_ID = "transition_mission_task"
 
 private val missionModeNames = MissionMode.entries.map { it.name.lowercase(Locale.ROOT) }
 
@@ -44,6 +48,47 @@ fun registerMissionTools(registry: ToolDefinitionRegistry, coordinator: CordiCoo
             val expectedRevision = arguments.requireLong("expected_revision")
             val drafts = arguments.requireTasks()
             missionResult(coordinator.proposePlan(mission.id, expectedRevision, drafts))
+        }
+    }))
+
+    registry.register(ToolDefinition(startMissionDescriptor(), ToolExecutor { context, arguments ->
+        runMissionTool {
+            val mission = requireMission(coordinator, context, arguments.requireString("mission_id"))
+            missionResult(coordinator.startMission(mission.id, arguments.requireLong("expected_revision")))
+        }
+    }))
+
+    registry.register(ToolDefinition(claimTaskDescriptor(), ToolExecutor { context, arguments ->
+        runMissionTool {
+            val agentSessionId = context.sessionId ?: fail("SESSION_REQUIRED")
+            val taskId = arguments.requireString("task_id")
+            val task = requireTask(coordinator, context, taskId)
+            val claim = coordinator.claimTask(task.id, agentSessionId, arguments.long("lease_millis") ?: 60_000L)
+            success(
+                "task_id" to ToolValue.StringValue(claim.taskId),
+                "agent_session_id" to ToolValue.StringValue(claim.agentSessionId),
+                "lease_id" to ToolValue.StringValue(claim.leaseId),
+                "expires_at_ms" to ToolValue.NumberValue(claim.expiresAtMillis.toDouble()),
+                "task_revision" to ToolValue.NumberValue(claim.taskRevision.toDouble()),
+            )
+        }
+    }))
+
+    registry.register(ToolDefinition(heartbeatTaskDescriptor(), ToolExecutor { context, arguments ->
+        runMissionTool {
+            requireTask(coordinator, context, arguments.requireString("task_id"))
+            val claim = arguments.requireClaim(context)
+            val task = coordinator.heartbeatTask(claim.taskId, claim, arguments.long("lease_millis") ?: 60_000L)
+            taskResult(task)
+        }
+    }))
+
+    registry.register(ToolDefinition(transitionTaskDescriptor(), ToolExecutor { context, arguments ->
+        runMissionTool {
+            requireTask(coordinator, context, arguments.requireString("task_id"))
+            val claim = arguments.requireClaim(context)
+            val status = arguments.requireTaskStatus("status")
+            taskResult(coordinator.transitionTask(claim.taskId, claim, status))
         }
     }))
 
@@ -153,6 +198,60 @@ fun missionEventsDescriptor(): ToolDescriptor = ToolDescriptor(
     concurrencySafe = true,
 )
 
+fun startMissionDescriptor(): ToolDescriptor = ToolDescriptor(
+    id = MISSION_START_TOOL_ID,
+    name = MISSION_START_TOOL_ID,
+    description = "Start an approved Mission plan and make dependency-free tasks ready.",
+    inputSchema = ToolInputSchema(listOf(
+        ToolParameter("mission_id", ToolValueType.STRING, required = true, maxLength = 128),
+        ToolParameter("expected_revision", ToolValueType.INTEGER, required = true, minimum = 1.0),
+    )),
+    ownerPluginId = CORDI_COORDINATOR_PLUGIN_ID,
+    defaultEnabled = true,
+    timeoutMs = 5_000L,
+)
+
+fun claimTaskDescriptor(): ToolDescriptor = ToolDescriptor(
+    id = MISSION_CLAIM_TASK_TOOL_ID,
+    name = MISSION_CLAIM_TASK_TOOL_ID,
+    description = "Claim one ready Mission task for the current Agent session with a bounded lease.",
+    inputSchema = ToolInputSchema(listOf(
+        ToolParameter("task_id", ToolValueType.STRING, required = true, maxLength = 128),
+        ToolParameter("lease_millis", ToolValueType.INTEGER, required = false, minimum = 1.0, maximum = 600_000.0),
+    )),
+    ownerPluginId = CORDI_COORDINATOR_PLUGIN_ID,
+    defaultEnabled = true,
+    timeoutMs = 5_000L,
+)
+
+fun heartbeatTaskDescriptor(): ToolDescriptor = taskLeaseDescriptor(
+    MISSION_HEARTBEAT_TASK_TOOL_ID,
+    "Renew one current Agent task lease without changing its status.",
+)
+
+fun transitionTaskDescriptor(): ToolDescriptor = taskLeaseDescriptor(
+    MISSION_TRANSITION_TASK_TOOL_ID,
+    "Advance one current Agent task after validating its lease and revision.",
+    includeStatus = true,
+)
+
+private fun taskLeaseDescriptor(id: String, description: String, includeStatus: Boolean = false): ToolDescriptor = ToolDescriptor(
+    id = id,
+    name = id,
+    description = description,
+    inputSchema = ToolInputSchema(listOf(
+        ToolParameter("task_id", ToolValueType.STRING, required = true, maxLength = 128),
+        ToolParameter("lease_id", ToolValueType.STRING, required = true, maxLength = 128),
+        ToolParameter("expires_at_ms", ToolValueType.INTEGER, required = true, minimum = 1.0),
+        ToolParameter("task_revision", ToolValueType.INTEGER, required = true, minimum = 1.0),
+        ToolParameter("lease_millis", ToolValueType.INTEGER, required = false, minimum = 1.0, maximum = 600_000.0),
+        ToolParameter("status", ToolValueType.STRING, required = includeStatus, enumValues = TaskStatus.entries.map { it.name.lowercase(Locale.ROOT) }),
+    )),
+    ownerPluginId = CORDI_COORDINATOR_PLUGIN_ID,
+    defaultEnabled = true,
+    timeoutMs = 5_000L,
+)
+
 private fun readMissionDescriptor(id: String, description: String): ToolDescriptor = ToolDescriptor(
     id = id,
     name = id,
@@ -175,10 +274,27 @@ private fun requireMission(
     check(it.ownerSessionId == context.sessionId) { "MISSION_SESSION_DENIED" }
 } ?: fail("MISSION_NOT_FOUND")
 
+private fun requireTask(
+    coordinator: CordiCoordinatorService,
+    context: ToolInvocationContext,
+    taskId: String,
+): Task {
+    val task = coordinator.getTask(taskId) ?: fail("TASK_NOT_FOUND")
+    val mission = coordinator.getMission(task.missionId) ?: fail("MISSION_NOT_FOUND")
+    check(mission.workspaceId == context.workspaceId) { "MISSION_SCOPE_DENIED" }
+    return task
+}
+
 private fun missionResult(mission: Mission): ToolResult = success(
     "mission" to missionValue(mission),
     "mission_id" to ToolValue.StringValue(mission.id),
     "status" to ToolValue.StringValue(mission.status.name.lowercase(Locale.ROOT)),
+)
+
+private fun taskResult(task: Task): ToolResult = success(
+    "task" to taskValue(task),
+    "task_id" to ToolValue.StringValue(task.id),
+    "status" to ToolValue.StringValue(task.status.name.lowercase(Locale.ROOT)),
 )
 
 private fun missionValue(mission: Mission): ToolValue.ObjectValue = ToolValue.ObjectValue(
@@ -267,6 +383,25 @@ private fun ToolArguments.long(name: String): Long? = (values[name] as? ToolValu
 }
 
 private fun ToolArguments.requireLong(name: String): Long = long(name) ?: fail("MISSING_OR_INVALID_$name")
+
+private fun ToolArguments.requireTaskStatus(name: String): TaskStatus = try {
+    TaskStatus.valueOf(requireString(name).uppercase(Locale.ROOT))
+} catch (_: IllegalArgumentException) {
+    fail("INVALID_TASK_STATUS")
+}
+
+private fun ToolArguments.requireClaim(context: ToolInvocationContext): TaskClaim {
+    val sessionId = context.sessionId ?: fail("SESSION_REQUIRED")
+    val claimedSession = (values["agent_session_id"] as? ToolValue.StringValue)?.value
+    check(claimedSession == null || claimedSession == sessionId) { "TASK_SESSION_DENIED" }
+    return TaskClaim(
+        taskId = requireString("task_id"),
+        agentSessionId = sessionId,
+        leaseId = requireString("lease_id"),
+        expiresAtMillis = requireLong("expires_at_ms"),
+        taskRevision = requireLong("task_revision"),
+    )
+}
 
 private fun ToolArguments.requireMode(name: String): MissionMode = try {
     MissionMode.valueOf(requireString(name).uppercase(Locale.ROOT))

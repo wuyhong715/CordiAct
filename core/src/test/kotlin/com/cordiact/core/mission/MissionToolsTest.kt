@@ -47,6 +47,22 @@ class MissionToolsTest {
             ToolArguments(mapOf("mission_id" to ToolValue.StringValue(missionId))),
         )
         assertEquals(1, ((tasks.values["tasks"] as ToolValue.ArrayValue).values).size)
+
+        val startedRevision = (plan.values["mission"] as ToolValue.ObjectValue)
+            .values.getValue("revision") as ToolValue.NumberValue
+        val started = registry.get(MISSION_START_TOOL_ID)!!.executor.invoke(
+            context,
+            ToolArguments(mapOf(
+                "mission_id" to ToolValue.StringValue(missionId),
+                "expected_revision" to ToolValue.NumberValue(startedRevision.value),
+            )),
+        )
+        assertTrue((started.values["ok"] as ToolValue.BooleanValue).value)
+        val claim = registry.get(MISSION_CLAIM_TASK_TOOL_ID)!!.executor.invoke(
+            context,
+            ToolArguments(mapOf("task_id" to ToolValue.StringValue("research"))),
+        )
+        assertTrue((claim.values["ok"] as ToolValue.BooleanValue).value)
     }
 
     @Test

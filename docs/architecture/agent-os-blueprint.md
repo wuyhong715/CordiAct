@@ -53,7 +53,7 @@ Control Plane 是本地最终参考监视器。插件不能自授予能力，远
 - `ArtifactRef`，使用 SHA-256、任务归属和 Workspace 作用域
 - `EventEnvelope`，包含序列号、因果引用、策略结果和 payload 引用
 - `CordiCoordinatorPlugin`，通过受保护插件生命周期暴露协调服务
-- Mission 工具桥接 `create_mission`、`propose_plan`、`mission_status`、`mission_tasks`、`mission_artifacts` 和 `mission_events`。这些工具只记录计划或读取状态，实际执行仍由后续 Team/Job 适配器负责
+- Mission 工具桥接 `create_mission`、`propose_plan`、`start_mission`、`claim_mission_task`、`heartbeat_mission_task`、`transition_mission_task`、`mission_status`、`mission_tasks`、`mission_artifacts` 和 `mission_events`。这些工具只改变受 lease/revision 保护的控制平面状态，实际设备、命令和网络执行仍由后续 Team/Job 适配器负责
 
 `InMemoryCordiCoordinator` 负责控制平面规则，Android 通过 `AndroidMissionStateStore` 提供有界、原子替换的恢复快照。高容量 Mission 历史仍适合后续迁移到独立 SQLite 表。
 

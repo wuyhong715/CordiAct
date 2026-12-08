@@ -39,6 +39,7 @@ class CordiCoordinatorPlugin(
     override fun proposePlan(missionId: String, expectedRevision: Long, tasks: List<TaskDraft>): Mission =
         service().proposePlan(missionId, expectedRevision, tasks)
     override fun listTasks(missionId: String): List<Task> = service().listTasks(missionId)
+    override fun getTask(taskId: String): Task? = service().getTask(taskId)
     override fun startMission(missionId: String, expectedRevision: Long): Mission =
         service().startMission(missionId, expectedRevision)
     override fun transitionMission(missionId: String, expectedRevision: Long, status: MissionStatus): Mission =

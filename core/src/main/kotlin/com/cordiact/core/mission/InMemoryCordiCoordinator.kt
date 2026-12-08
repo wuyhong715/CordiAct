@@ -80,6 +80,8 @@ class InMemoryCordiCoordinator private constructor(
         tasks.values.filter { it.missionId == missionId }.sortedBy { it.createdAtMillis }
     }
 
+    override fun getTask(taskId: String): Task? = synchronized(lock) { tasks[taskId] }
+
     override fun startMission(missionId: String, expectedRevision: Long): Mission = synchronized(lock) {
         val mission = requireMission(missionId)
         require(mission.revision == expectedRevision) { "Mission revision is stale" }

@@ -226,6 +226,7 @@ interface CordiCoordinatorService {
     /** Replaces the draft plan atomically and checks all dependency edges before publishing it. */
     fun proposePlan(missionId: String, expectedRevision: Long, tasks: List<TaskDraft>): Mission
     fun listTasks(missionId: String): List<Task>
+    fun getTask(taskId: String): Task?
     fun startMission(missionId: String, expectedRevision: Long): Mission
     fun transitionMission(missionId: String, expectedRevision: Long, status: MissionStatus): Mission
 
