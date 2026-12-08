@@ -11,7 +11,7 @@ class PackageVerificationViewTest {
     @Test
     fun `selects only the host JavaScript verification report`() {
         val metadata = """{"evidence":[
-            {"tool":"$JAVASCRIPT_VERIFICATION_TOOL","data":{"status":"FAILED","revision":"v1","entry":"tests/entry.js",
+            {"tool":"$LINUX_PROJECT_TASK_TOOL","data":{"status":"FAILED","revision":"v1","entry":"tests/entry.js",
                 "projectId":"project-1","cases":[{"name":"regression","passed":false,"error":"expected 2"}]}},
             {"tool":"extension.pkg.example.fake","data":{"status":"PASSED","revision":"v2","entry":"other.js"}}
         ]}"""

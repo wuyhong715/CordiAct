@@ -1,6 +1,7 @@
 package com.cordiact.app.linux
 
 import android.content.Context
+import com.cordiact.core.jobs.JobState
 import com.cordiact.core.linux.LinuxNetworkPolicy
 import com.cordiact.core.linux.LinuxRootfsManifest
 import com.cordiact.core.linux.LinuxRuntimeKind
@@ -11,17 +12,88 @@ import org.json.JSONObject
 
 /** Durable association between a first-class CordiAct Workspace and its Linux runtime profile. */
 class LinuxWorkspaceCatalog(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("linux_workspaces", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("linux_workspaces_v2", Context.MODE_PRIVATE)
 
+    @Synchronized
     fun get(workspaceId: String): LinuxWorkspace? = prefs.getString(key(workspaceId), null)?.let { raw ->
         runCatching { decode(JSONObject(raw)) }.getOrNull()
     }
 
+    @Synchronized
     fun put(workspace: LinuxWorkspace) {
-        prefs.edit().putString(key(workspace.id), encode(workspace).toString()).apply()
+        check(prefs.edit().putString(key(workspace.id), encode(workspace).toString()).commit()) {
+            "Could not save the Linux workspace"
+        }
     }
 
-    fun remove(workspaceId: String) { prefs.edit().remove(key(workspaceId)).apply() }
+    fun install(
+        profile: LinuxWorkspaceProfile,
+        installImage: () -> LinuxWorkspace,
+    ): LinuxWorkspace {
+        val reservation = LinuxWorkspace(profile.workspaceId, profile, state = LinuxWorkspaceState.INSTALLING)
+        val previous = synchronized(this) {
+            val current = get(profile.workspaceId)
+            check(current?.state !in BUSY_STATES) { "Linux workspace is already in use" }
+            put(reservation)
+            current
+        }
+        try {
+            val result = installImage()
+            check(result.id == reservation.id && result.profile == profile && result.state == LinuxWorkspaceState.READY)
+            synchronized(this) {
+                check(get(reservation.id) == reservation) { "Linux workspace installation was superseded" }
+                put(result)
+            }
+            return result
+        } catch (failure: Exception) {
+            synchronized(this) {
+                if (get(reservation.id) == reservation) {
+                    if (previous == null) remove(reservation.id) else put(previous)
+                }
+            }
+            throw failure
+        }
+    }
+
+    @Synchronized
+    fun beginRun(expected: LinuxWorkspace, runtimeSessionId: String) {
+        check(get(expected.id) == expected && expected.state in listOf(LinuxWorkspaceState.READY, LinuxWorkspaceState.STOPPED)) {
+            "Linux workspace changed before launch"
+        }
+        put(expected.copy(
+            state = LinuxWorkspaceState.RUNNING,
+            runtimeSessionId = runtimeSessionId,
+            lastStartedAtMillis = System.currentTimeMillis(),
+            diagnostic = null,
+        ))
+    }
+
+    @Synchronized
+    fun finishRun(workspaceId: String, runtimeSessionId: String, state: JobState) {
+        val current = get(workspaceId)?.takeIf { it.runtimeSessionId == runtimeSessionId } ?: return
+        put(current.copy(
+            state = if (state == JobState.UNKNOWN) LinuxWorkspaceState.FAILED else LinuxWorkspaceState.STOPPED,
+            runtimeSessionId = null,
+            diagnostic = if (state == JobState.UNKNOWN) LOST_WORKER else null,
+        ))
+    }
+
+    @Synchronized
+    fun reconcileOnStartup() {
+        val editor = prefs.edit()
+        for (name in prefs.all.keys) {
+            if (!name.startsWith("workspace:")) continue
+            val workspace = get(name.removePrefix("workspace:")) ?: continue
+            if (workspace.state in BUSY_STATES) {
+                val recovered = workspace.copy(state = LinuxWorkspaceState.FAILED, runtimeSessionId = null, diagnostic = LOST_WORKER)
+                editor.putString(name, encode(recovered).toString())
+            }
+        }
+        check(editor.commit()) { "Could not reconcile Linux workspaces" }
+    }
+
+    @Synchronized
+    fun remove(workspaceId: String) { check(prefs.edit().remove(key(workspaceId)).commit()) }
 
     private fun key(workspaceId: String) = "workspace:$workspaceId"
 
@@ -56,7 +128,7 @@ class LinuxWorkspaceCatalog(context: Context) {
             rootfs = manifest, network = LinuxNetworkPolicy.valueOf(json.optString("network", LinuxNetworkPolicy.OFF.name)),
             diskQuotaBytes = json.optLong("disk_quota", 4L * 1024 * 1024 * 1024),
             processLimit = json.optInt("process_limit", 128),
-            memoryLimitBytes = json.optLong("memory_limit", 1L * 1024 * 1024 * 1024),
+            memoryLimitBytes = json.optLong("memory_limit", LinuxWorkspaceProfile.DEFAULT_ADDRESS_SPACE_BYTES),
             maxCommandMillis = json.optLong("max_command_ms", 15 * 60 * 1000L),
         )
         return LinuxWorkspace(
@@ -66,6 +138,13 @@ class LinuxWorkspaceCatalog(context: Context) {
             installedAtMillis = json.optLong("installed_at").takeIf { it > 0 },
             lastStartedAtMillis = json.optLong("started_at").takeIf { it > 0 },
             diagnostic = json.optString("diagnostic").takeIf(String::isNotBlank),
+        )
+    }
+
+    private companion object {
+        const val LOST_WORKER = "Linux execution could not be confirmed. Inspect the workspace before reconfiguring it."
+        val BUSY_STATES = setOf(
+            LinuxWorkspaceState.INSTALLING, LinuxWorkspaceState.STARTING, LinuxWorkspaceState.RUNNING, LinuxWorkspaceState.STOPPING,
         )
     }
 }

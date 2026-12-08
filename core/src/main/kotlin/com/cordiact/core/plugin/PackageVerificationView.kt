@@ -5,7 +5,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
 /** Only this host-owned verification evidence namespace can feed a package view. */
-const val JAVASCRIPT_VERIFICATION_TOOL = "workspace.development.verify_javascript"
+const val LINUX_PROJECT_TASK_TOOL = "linux_project_task"
 
 data class VerificationViewCase(val name: String, val passed: Boolean, val error: String? = null)
 
@@ -50,7 +50,7 @@ data class VerificationViewReport(
                 } ?: return null
                 evidence.reversed().firstNotNullOfOrNull { item ->
                     item.takeIf { it.isJsonObject }?.asJsonObject?.let { record ->
-                        if (record.text("tool") == JAVASCRIPT_VERIFICATION_TOOL) {
+                        if (record.text("tool") == LINUX_PROJECT_TASK_TOOL) {
                             record.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let(::parse)
                         } else null
                     }

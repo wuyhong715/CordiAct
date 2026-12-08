@@ -13,7 +13,7 @@ class InMemoryJobStore : JobStore {
     private val rows = ConcurrentHashMap<String, JobSnapshot>()
 
     override fun insert(snapshot: JobSnapshot) {
-        rows[snapshot.id] = snapshot
+        check(rows.putIfAbsent(snapshot.id, snapshot) == null) { "Job already exists" }
     }
 
     override fun update(snapshot: JobSnapshot) {
@@ -34,23 +34,6 @@ class InMemoryJobStore : JobStore {
     override fun reconcileOnStartup(): List<JobSnapshot> {
         val stranded = listActive()
         val now = System.currentTimeMillis()
-        return stranded.map { job ->
-            val updated = if (job.survival == JobSurvival.PROCESS_LOCAL) {
-                job.copy(
-                    state = JobState.ABORTED,
-                    finishedAtMillis = now,
-                    diagnostic = "The app was closed while this job was running; it did not survive.",
-                )
-            } else {
-                job.copy(
-                    state = JobState.DETACHED_UNKNOWN,
-                    finishedAtMillis = now,
-                    diagnostic = "The app restarted. The remote process may still be running; " +
-                        "use job_probe to check before assuming an outcome.",
-                )
-            }
-            update(updated)
-            updated
-        }
+        return stranded.map { job -> job.afterWorkerLost(now).also(::update) }
     }
 }

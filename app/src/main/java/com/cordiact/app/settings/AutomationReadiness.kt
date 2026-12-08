@@ -30,8 +30,25 @@ class AutomationReadiness(private val context: Context, private val runtime: Aut
                         ReadinessStep("permission", "运行命令权限", allowed),
                         ReadinessStep("execution", "外部命令与连通测试", tested)))
             }
-            "project-javascript" -> Readiness(id, "JavaScript 项目验证", ReadinessState.READY,
-                "已随应用提供隔离式 QuickJS。绑定项目后可运行 CommonJS 测试。", "READY")
+            "linux" -> {
+                val status = runtime.linuxPlugin.status()
+                val canInstall = runtime.linuxPlugin.runtime.canInstallRootfs()
+                Readiness(
+                    id = id,
+                    title = "Linux 用户态工作区",
+                    state = if (canInstall) ReadinessState.READY else ReadinessState.UNAVAILABLE,
+                    summary = when {
+                        !canInstall -> "此版本没有适用于本设备的签名 Linux 镜像"
+                        !status.launcherAvailable -> "可安装签名镜像。此版本尚未提供 Linux 启动程序"
+                        else -> "可安装签名镜像，并查看当前工作区的运行状态"
+                    },
+                    reasonCode = if (canInstall) "LINUX_IMAGE_INSTALL_AVAILABLE" else "LINUX_IMAGE_UNAVAILABLE",
+                    steps = listOf(
+                        ReadinessStep("launcher", "用户态 launcher", status.launcherAvailable),
+                        ReadinessStep("rootfs", "已验证 rootfs", status.installed),
+                    ),
+                )
+            }
             "browser" -> status(id, Build.VERSION.SDK_INT >= 26 && WebView.getCurrentWebViewPackage() != null,
                 "WebView 已安装", "未找到 WebView 运行时", "WEBVIEW_UNAVAILABLE")
             "ssh" -> status(id, runtime.sshHostStore.list().any { it.pinnedFingerprint?.startsWith("SHA256:") == true },
@@ -49,7 +66,7 @@ class AutomationReadiness(private val context: Context, private val runtime: Aut
     private fun status(id: String, ready: Boolean, yes: String, no: String, reason: String) =
         Readiness(id, id, if (ready) ReadinessState.READY else ReadinessState.NEEDS_ACTION, if (ready) yes else no, if (ready) "READY" else reason)
     companion object {
-        val IDS = listOf("ssh", "termux", "screen", "browser", "privilege", "project-javascript") +
+        val IDS = listOf("ssh", "termux", "screen", "browser", "privilege", "linux") +
             com.cordiact.app.remote.builtinRemoteConnectors.map { it.capability }
     }
 }

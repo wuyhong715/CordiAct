@@ -29,6 +29,8 @@ import com.cordiact.core.subagent.subagentPluginSpec
 import com.cordiact.core.subagent.backgroundSubagentPluginSpec
 import com.cordiact.core.plugin.pluginManagerPluginSpec
 import com.cordiact.core.subagent.orchestrationPluginSpec
+import com.cordiact.core.mission.CORDI_COORDINATOR_CAPABILITY
+import com.cordiact.core.mission.cordiCoordinatorPluginSpec
 import com.cordiact.core.file.FileManagerPlugin
 import com.cordiact.core.file.WorkspaceFileService
 import com.cordiact.core.file.fileManagerPluginSpec
@@ -136,6 +138,7 @@ object BundledConversationPluginCatalog {
         com.cordiact.core.subagent.SUBAGENT_DELEGATE_CAPABILITY,
         com.cordiact.core.subagent.ORCHESTRATION_CAPABILITY,
         com.cordiact.core.subagent.BACKGROUND_CAPABILITY,
+        CORDI_COORDINATOR_CAPABILITY,
         com.cordiact.app.automation.tasks.TASK_CAPABILITY,
         // Automation capabilities are declared here but the tools themselves default to
         // off; the user must enable each tool (and the accessibility service) explicitly.
@@ -172,6 +175,7 @@ object BundledConversationPluginCatalog {
         subagentPluginSpec(),
         orchestrationPluginSpec(),
         backgroundSubagentPluginSpec(),
+        cordiCoordinatorPluginSpec(),
         com.cordiact.app.automation.tasks.automationTasksPluginSpec(),
         pluginManagerPluginSpec(),
         com.cordiact.core.plugin.authoredPluginHostSpec(),
@@ -185,7 +189,6 @@ object BundledConversationPluginCatalog {
         extensionPackageSpec(BundledDeclarativePackages.manifest),
         com.cordiact.app.experience.tabs.workbenchTabsSpec(),
         com.cordiact.app.experience.builtinToolResultCardsSpec(),
-        com.cordiact.app.file.projectJavaScriptPluginSpec(),
     )
 
     val verifier = BundledPluginVerifier { candidate -> candidate in trustedSpecs }
@@ -220,7 +223,6 @@ class BundledConversationPlugins private constructor(
     /** Audit trail for attachment import/read/send decisions. */
     private val attachmentAudit: com.cordiact.core.attachment.AttachmentAuditSink =
         com.cordiact.core.attachment.NoopAttachmentAuditSink,
-    private val projectScripts: com.cordiact.core.plugin.PackageScriptRuntime? = null,
     private val projectChangesDirectory: File? = null,
     private val appContext: Context? = null,
 ) {
@@ -470,15 +472,6 @@ class BundledConversationPlugins private constructor(
                 mayWrite = mayWriteProject,
             )
         }
-        val projectJavaScriptPlugin = projectScripts?.let { scripts ->
-            com.cordiact.app.file.ProjectJavaScriptPlugin(
-                registry,
-                com.cordiact.core.development.ProjectJavaScriptVerification(fileManager, workspaceProjects, sessionProjects),
-                scripts,
-                projectChangeSets,
-                projectVisible,
-            )
-        }
         skillPlugin = SkillPlugin(AndroidSkillFileSource(fileManager), packageSkills = packageAgentContributions::skills)
         registerSkillTools(registry, skillPlugin)
         val classifier = com.cordiact.app.security.BuiltInToolEffectClassifier()
@@ -705,7 +698,7 @@ class BundledConversationPlugins private constructor(
             bundledDeclarativePackage,
             com.cordiact.app.experience.tabs.BuiltinWorkbenchTabs(pluginKernel, workbenchTabs, clientComponentSlots),
             com.cordiact.app.experience.BuiltinToolResultCards(pluginKernel, toolResultCards),
-        ) + listOfNotNull(projectJavaScriptPlugin) + extraPlugins
+        ) + extraPlugins
     }
 
     companion object {
@@ -792,7 +785,6 @@ class BundledConversationPlugins private constructor(
                 attachmentCatalog,
                 attachmentImportService,
                 attachmentAudit,
-                context?.let { com.cordiact.app.sandbox.AndroidPackageScriptRuntime(it, allowLegacyProjectWorker = true) },
                 File(privateRoot, "project-changes"),
                 context,
             )

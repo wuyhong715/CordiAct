@@ -25,6 +25,6 @@ class CapabilitySettingsStore(context: Context) {
     }
     companion object {
         private val REMOTE_IDS = com.cordiact.app.remote.builtinRemoteConnectors.mapTo(hashSetOf()) { it.capability }
-        val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search", "project-javascript") + REMOTE_IDS
+        val IDS = setOf("ssh", "termux", "screen", "browser", "privilege", "search", "linux") + REMOTE_IDS
     }
 }

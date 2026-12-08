@@ -1,0 +1,13 @@
+html, body {
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #1d1d24;
+  color: #ededf2;
+}
+
+#terminal {
+  position: absolute;
+  inset: 8px 10px;
+}

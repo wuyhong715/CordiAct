@@ -46,7 +46,18 @@ internal object ConversationDatabaseSchema {
         if (oldVersion < 15 && newVersion >= 15) migrateV14ToV15(db)
         if (oldVersion < 16 && newVersion >= 16) AndroidProjectPatchOperationStore.addReviewColumns(db)
         if (oldVersion < 17 && newVersion >= 17) migrateV16ToV17(db)
+        if (oldVersion < 18 && newVersion >= 18) {
+            addJobColumn(db, COL_JOB_LINUX_ORIGIN, "TEXT")
+            addJobColumn(db, COL_JOB_SIGNAL, "TEXT")
+            addJobColumn(db, COL_JOB_OUTPUT_TRUNCATED, "INTEGER NOT NULL DEFAULT 0")
+        }
         if (newVersion > DATABASE_VERSION) throw IllegalStateException("Unsupported conversation database version $newVersion")
+    }
+
+    private fun addJobColumn(db: SQLiteDatabase, column: String, definition: String) {
+        if (!db.hasColumn(TABLE_JOBS, column)) {
+            db.execSQL("ALTER TABLE $TABLE_JOBS ADD COLUMN $column $definition")
+        }
     }
 
     private fun migrateV16ToV17(db: SQLiteDatabase) {
@@ -66,7 +77,9 @@ internal object ConversationDatabaseSchema {
                     db.execSQL("ALTER TABLE $TABLE_AGENT_RUNS ADD COLUMN $column $type")
                 }
             }
-            db.execSQL("CREATE INDEX IF NOT EXISTS conversation_agent_run_notices ON $TABLE_AGENT_RUNS($COL_RUN_NOTICE_PARENT,$COL_RUN_NOTICE_ACKNOWLEDGED,$COL_RUN_STARTED_AT)")
+            // SQLite uses the same namespace for tables and indexes.
+            db.execSQL("DROP INDEX IF EXISTS $TABLE_AGENT_RUN_NOTICES")
+            createLegacyNoticeIndex(db)
             AndroidAgentRunNoticeStore.create(db)
             db.execSQL("""INSERT OR IGNORE INTO $TABLE_AGENT_RUN_NOTICES
                 (notice_id,parent_session_id,child_session_id,label,state,summary,body,acknowledged,created_at)
@@ -371,10 +384,13 @@ internal object ConversationDatabaseSchema {
             "CREATE INDEX IF NOT EXISTS conversation_agent_runs_parent " +
                 "ON $TABLE_AGENT_RUNS($COL_RUN_PARENT_SESSION_ID,$COL_RUN_STARTED_AT)",
         )
-        db.execSQL(
-            "CREATE INDEX IF NOT EXISTS conversation_agent_run_notices ON $TABLE_AGENT_RUNS($COL_RUN_NOTICE_PARENT,$COL_RUN_NOTICE_ACKNOWLEDGED,$COL_RUN_STARTED_AT)",
-        )
+        createLegacyNoticeIndex(db)
     }
+
+    private fun createLegacyNoticeIndex(db: SQLiteDatabase) = db.execSQL(
+        "CREATE INDEX IF NOT EXISTS conversation_agent_runs_notice_owner " +
+            "ON $TABLE_AGENT_RUNS($COL_RUN_NOTICE_PARENT,$COL_RUN_NOTICE_ACKNOWLEDGED,$COL_RUN_STARTED_AT)",
+    )
 
     private fun migrateV5ToV6(db: SQLiteDatabase) {
         db.beginTransaction()
@@ -427,6 +443,9 @@ internal object ConversationDatabaseSchema {
                 $COL_JOB_REMOTE_HOST TEXT,
                 $COL_JOB_DIAGNOSTIC TEXT,
                 $COL_JOB_HEARTBEAT INTEGER NOT NULL,
+                $COL_JOB_LINUX_ORIGIN TEXT,
+                $COL_JOB_SIGNAL TEXT,
+                $COL_JOB_OUTPUT_TRUNCATED INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY ($COL_JOB_OWNER) REFERENCES $TABLE_SESSIONS($COL_SESSION_ID) ON DELETE CASCADE
             )""".trimIndent(),
         )
@@ -435,7 +454,7 @@ internal object ConversationDatabaseSchema {
     }
 }
 
-internal const val DATABASE_VERSION = 17
+internal const val DATABASE_VERSION = 18
 internal const val TABLE_WORKSPACES = "workspaces"
 internal const val TABLE_TOOL_PREFERENCES = "workspace_tool_preferences"
 internal const val TABLE_PLUGIN_SETTINGS = "workspace_plugin_settings"
@@ -488,12 +507,15 @@ internal const val COL_JOB_REMOTE_PID = "remote_pid"
 internal const val COL_JOB_REMOTE_HOST = "remote_host_ref"
 internal const val COL_JOB_DIAGNOSTIC = "diagnostic"
 internal const val COL_JOB_HEARTBEAT = "last_heartbeat_at"
+internal const val COL_JOB_LINUX_ORIGIN = "linux_origin_json"
+internal const val COL_JOB_SIGNAL = "termination_signal"
+internal const val COL_JOB_OUTPUT_TRUNCATED = "output_truncated"
 internal val JOB_COLUMNS = arrayOf(
     COL_JOB_ID, COL_JOB_KIND, COL_JOB_SURVIVAL, COL_JOB_OWNER, COL_JOB_LABEL,
     COL_JOB_STATE, COL_JOB_STARTED_AT, COL_JOB_FINISHED_AT, COL_JOB_EXIT_CODE,
     COL_JOB_PROGRESS, COL_JOB_OUTPUT_PATH, COL_JOB_OUTPUT_BYTES, COL_JOB_REMOTE_PID,
     COL_JOB_REMOTE_HOST,
-    COL_JOB_DIAGNOSTIC, COL_JOB_HEARTBEAT,
+    COL_JOB_DIAGNOSTIC, COL_JOB_HEARTBEAT, COL_JOB_LINUX_ORIGIN, COL_JOB_SIGNAL, COL_JOB_OUTPUT_TRUNCATED,
 )
 internal const val TABLE_MESSAGES = "conversation_messages"
 private const val TABLE_MESSAGES_NEW = "conversation_messages_v2"

@@ -2,10 +2,12 @@
 
 当前路线以 CordiAct `fbceeaaa` 的实现为起点。协议基线为 Codex App Server `0.173.0` 和 DeepSeek Harness `841f76d3`。GitHub Actions 下载固定版本的 Codex App Server 官方二进制包，并在启动前校验 SHA-256。每个提交的结果以对应 GitHub Actions 运行记录为准。
 
+当前开发重心转向已有能力的实现优化和行为收口，Linux 后台任务是第一条纵向主线。待办、排期和验收条件集中在[能力优化待办与开发计划](todo-linux-and-capability-optimization.md)。
+
 | 阶段 | 用户入口和数据归属 | 回归证据 |
 |---|---|---|
 | M0 兼容 | 既有手机会话继续使用原有本体存储，已有签名包和只读 Follow 授权各按原范围加载。 | `SessionLifecycleTest`、`ExtensionPackageTest`、旧版 DSH 的独立固定版本工作流 |
-| M1 本体开发 | 导入为手机工作副本。Agent 可按任务授权修改多份已有 UTF-8 文件，在隔离式 QuickJS 中执行项目测试，从项目页导出补丁。首个验证器支持小型同步 CommonJS 项目。Termux 是可选扩展。 | [从失败到通过的实机验收样例](testing/mobile-javascript-development.md)以及 Android 模拟器的 `OnDeviceProjectDevelopmentTest` |
+| M1 本体开发 | 项目导入、编辑、差异审查、构建和测试统一进入 Linux 用户态 `/workspace`，作业通过持久回执追踪，产物由 Android 导出入口交付。Termux 是可选扩展。 | [Linux 工作区测试契约](testing/linux-workspace-runtime.md)以及 `BundledLinuxWorkspaceTest` |
 | M2 插件工作台 | TypeScript 包可提供会话状态工具、工作台组件和测试报告视图。选中的报告视图随工作区布局导入、导出与回退。 | [SDK、示例和打包入口](../plugin-sdk/README.md)、`WorkspaceClientContributionsTest`、`WorkbenchProfilesTest` |
 | M3 Codex | 从手机连接已认证 App Server，选择宿主已有线程或新建线程，发送、审批、中断、重连。主机持有文件、线程及执行状态。 | [固定版本真实宿主工作流](../.github/workflows/native-remote.yml)及 `RemoteSessionBackendTest` |
 | M4 Harness | 通过原生 Gateway 连接，可发现、创建和续聊宿主会话。只读 Follow 配置继续使用独立的旧协议。 | 同一真实宿主工作流中的 Harness 问答与历史恢复用例 |
@@ -22,6 +24,7 @@ Linux 工作区是 Android 内置的受限执行后端，和 Termux、SSH、Harn
 | L1 PRoot | 应用私有 rootfs、固定项目目录、受限命令/PTY、启动恢复和作业账本 | 无网络默认值、越界路径和跨工作区访问均拒绝；取消、超时、杀进程和重启不重复副作用 |
 | L2 AVF | 设备能力探测和明确选择的 AVF 运行时 | 独立内核/资源边界有 Android CI 或支持设备证据；不可用时失败关闭，不静默降级到 PRoot |
 | L3 签名交付 | 签名 rootfs 下载、校验、原子安装、轮换和撤销 | 错签名、错误 ABI、摘要不符、半安装和磁盘不足均无可启动残留；旧版本可回退 |
+| L4 Linux 后台任务 | JobRegistry、Android 执行窗口、作业中心、进程重启对账和取消确认 | BUILD/TEST/DEBUG 可后台运行并连续读取回执；服务超时、杀进程和未知副作用不自动重发 |
 
 ## 早期路线存档
 

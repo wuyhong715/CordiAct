@@ -6,6 +6,17 @@ class AndroidExecutionPolicyTest {
     @Test fun genericJobsAreNotDataSyncEvidence() {
         JobKind.entries.forEach { assertFalse(AndroidExecutionPolicy.allowsDataSync(it)) }
     }
+    @Test fun onlyExplicitLinuxProjectBackgroundTasksAreForegroundEligible() {
+        val origin = LinuxJobOrigin(
+            "workspace", com.cordiact.core.linux.LinuxRuntimeKind.PROOT, "runtime-1", "a".repeat(64),
+            listOf("cmake", "--build", "build"), "/workspace", LinuxJobOperation.BUILD, true,
+        )
+        val base = JobSnapshot("job-linux", JobKind.LINUX, JobSurvival.PROCESS_LOCAL, JobState.RUNNING,
+            "linux build", "session", 1L, linuxOrigin = origin)
+        assertTrue(AndroidExecutionPolicy.allowsDataSync(base))
+        assertFalse(AndroidExecutionPolicy.allowsDataSync(base.copy(linuxOrigin = origin.copy(background = false))))
+        assertFalse(AndroidExecutionPolicy.allowsDataSync(base.copy(linuxOrigin = origin.copy(operation = LinuxJobOperation.COMMAND))))
+    }
     @Test fun missingReceiptExpiresWithoutAcceptingLateAck() {
         val gate = ForegroundReceiptGate()
         gate.request("one")

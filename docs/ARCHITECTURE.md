@@ -1,5 +1,9 @@
 # CordiAct architecture
 
+The product-level Agent OS and Mission Workbench blueprint is documented in
+[Agent OS blueprint](architecture/agent-os-blueprint.md). It defines Cordi as the coordinator,
+Direct/Team/Remote execution modes, the Mission control plane, and the unified plugin manifest.
+
 ## Product principle: everything is a plugin
 
 CordiAct treats product capabilities as plugins: conversation surfaces, workspace features, Android integrations, local Cordis extensions, and remote DeepSeek Harness tools all enter through a common plugin model. Some plugins are **system plugins**: essential, shipped with the app, and not user-uninstallable. “Non-removable” is a lifecycle/protection policy, not a different product concept.

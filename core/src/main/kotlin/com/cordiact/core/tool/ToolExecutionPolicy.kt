@@ -38,6 +38,9 @@ enum class ToolExecutionInputKind {
     /** File content sent to a remote destination (outbound data transfer). */
     FILE_CONTENT,
 
+    /** Install a versioned artifact after exact human approval. */
+    ARTIFACT_INSTALL,
+
     /**
      * A structurally bounded read-only operation whose inputs are fully
      * understood by the tool. Only this kind may opt into auto-approval; it is
@@ -51,6 +54,7 @@ enum class ToolDataClass {
     SHELL_COMMAND,
     INTERACTIVE_INPUT,
     FILE_CONTENT,
+    ROOTFS_ARTIFACT,
     REMOTE_TARGET,
 }
 
@@ -303,7 +307,12 @@ class ToolExecutionAuthorizationPolicy(
         request.cwd?.let { put("cwd", it) }
         request.session?.let { put("session", it) }
         if (request.showInputInApproval) {
-            put(if (request.inputKind == ToolExecutionInputKind.INTERACTIVE_INPUT) "input" else "command", request.input)
+            val key = when (request.inputKind) {
+                ToolExecutionInputKind.INTERACTIVE_INPUT -> "input"
+                ToolExecutionInputKind.ARTIFACT_INSTALL -> "artifact"
+                else -> "command"
+            }
+            put(key, request.input)
         }
         request.supplementalInputs.forEach { (name, value) -> put(name, value) }
         put("input_parameter", request.inputParameterName)

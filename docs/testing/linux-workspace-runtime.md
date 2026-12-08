@@ -16,7 +16,7 @@
 
 ## App/设备夹具
 
-Android 夹具按以下顺序构造一个工作区：创建临时私有根目录、安装已签名的最小 rootfs fixture、启动指定 runtime kind、执行固定 argv、保存作业快照、停止并重新打开 store。夹具必须把 `workspaceId`、`ownerSessionId`、`runtimeSessionId`、rootfs 摘要和操作计数写入证据。
+Android 夹具按以下顺序构造一个工作区：使用 WorkspaceManager 的规范工作区根目录、安装已签名的最小 rootfs fixture、启动指定 runtime kind、执行固定 argv、保存作业快照、停止并重新打开 store。Linux `/workspace` 与文件工具指向同一根目录，不能另建项目副本。夹具必须把 `workspaceId`、`ownerSessionId`、`runtimeSessionId`、rootfs 摘要和操作计数写入证据。
 
 至少包含这些情形：
 
@@ -24,8 +24,25 @@ Android 夹具按以下顺序构造一个工作区：创建临时私有根目录
 - 包镜像策略只允许 fixture 镜像，`FULL` 必须有显式授权，默认 `OFF` 不产生网络请求。
 - 预览或批准后修改 rootfs/项目修订时，执行标记 `STALE` 或拒绝，实际执行计数为零。
 - 停止、超时、取消和杀进程分别产生相应作业状态。无法确认副作用时是 `UNKNOWN`，重启后不自动重发。
+- 磁盘配额和宿主进程树超限都应终止命令并记录资源超限，guest `prlimit` 仍作为地址空间、CPU 时间和 UID 进程数的底线。
 - 错误签名、错误 ABI、摘要不符、解包越界和磁盘不足不产生可启动目录，旧版本仍可核对。
 - AVF 不可用时报告不可用原因。不得自动改用 PRoot 并继续执行原审批。
+
+### 原生 PTY
+
+`NativeLinuxPtyTest` 使用设备自带的 shell 和工具检查三条标准流的 TTY 标识、初始窗口和 resize、及时读取无换行输出、稳定传输 UTF-8、读取退出后的尾部、终止信号、超时及关闭。PRoot 端到端夹具还需验证相同终端能力经过签名镜像和工作区挂载后仍成立。
+
+`BundledLinuxWorkspaceTest` 使用 App 的实际装配，从 APK 安装当前 ABI 的签名 Debian 镜像。非交互命令写入文件，PTY 读取同一文件和终端窗口尺寸。夹具用同一个 Android 本地监听器，要求默认 `OFF` 下两种启动方式都报告内核拒绝，显式 `FULL` 下才能收到合成内容。
+
+`test-linux-offline.py` 在 Linux 主机执行同一离线启动器，验证子进程继承限制、IPv4/IPv6 和 netlink socket 拒绝、继承 socket 清理及匿名 Unix IPC。
+
+`LinuxTerminalViewTest` 在 Android WebView 使用随包资源和实际桥接接口，检查拆分 UTF-8 与 ANSI 序列的输出渲染。工作区单测验证安装占用、失败后恢复之前的配置、终端启动时阻止并发，以及记录退出状态和保留终端内容的隐私。
+
+### 离线开发镜像
+
+`development.sh` 在同一个仓库创建 Git 基线、应用补丁并检查差异，然后用 CMake/Ninja 构建 C/C++、用 CTest 运行产物，确认 GDB/GDBserver/strace 可用，最后运行 Python venv、npm 与 Java 用例。Linux CI 在两个原生架构用离线启动器运行该项目，Android 设备验收则使用 App 的 `LinuxRuntimeSession` 运行相同夹具。
+
+项目验证统一通过 Linux 工作区作业执行，任务回执绑定 workspace、session、rootfs 和 operation。`linux_exec` 结果同时返回 `resource_limit_exceeded`，调用方不能把资源超限当作普通超时或成功。
 
 ## 记录格式
 

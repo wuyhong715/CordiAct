@@ -34,6 +34,7 @@ class BuiltInToolEffectClassifierTest {
         assertEquals(ToolEffectClass.DEVICE_READ, classifier.classify("screen", ""))
         assertEquals(ToolEffectClass.UNKNOWN, classifier.classify("unknown_tool", ""))
         assertEquals(ToolEffectClass.ROOT, classifier.classify("priv_root", ""))
+        assertEquals(ToolEffectClass.COMMAND, classifier.classify("linux_project_task", "com.cordiact.linux"))
     }
 
     @Test fun pluginAndMcpManagementSurfacesAreNotUnknown() {

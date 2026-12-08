@@ -5,6 +5,11 @@ object AndroidExecutionPolicy {
     fun allowsDataSync(kind: JobKind): Boolean = when (kind) {
         JobKind.LINUX, JobKind.SHELL, JobKind.SSH, JobKind.TERMUX, JobKind.SUBAGENT, JobKind.PLUGIN_WORKFLOW -> false
     }
+
+    /** Only an explicit detached Linux project task may use the user-visible dataSync window. */
+    fun allowsDataSync(snapshot: JobSnapshot): Boolean =
+        snapshot.kind == JobKind.LINUX && snapshot.linuxOrigin?.background == true &&
+            snapshot.linuxOrigin.operation in setOf(LinuxJobOperation.BUILD, LinuxJobOperation.TEST, LinuxJobOperation.DEBUG)
 }
 
 enum class ForegroundExecutionState { IDLE, REQUESTED, ACTIVE, REJECTED, TIMED_OUT, START_TIMEOUT, STOPPED }

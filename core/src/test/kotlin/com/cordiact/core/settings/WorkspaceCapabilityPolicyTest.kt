@@ -13,4 +13,11 @@ class WorkspaceCapabilityPolicyTest {
     @Test fun unclassifiedOwnersRemainUnderExistingToolPolicy() {
         assertTrue(WorkspaceCapabilityPolicy.visible("core.file", { false }, { false }))
     }
+
+    @Test fun linuxPluginUsesWorkspaceScopedLinuxCapability() {
+        assertEquals("linux", WorkspaceCapabilityPolicy.capabilityFor("com.cordiact.linux"))
+        assertFalse(WorkspaceCapabilityPolicy.visible("com.cordiact.linux", { false }, { true }))
+        assertFalse(WorkspaceCapabilityPolicy.visible("com.cordiact.linux", { true }, { false }))
+        assertTrue(WorkspaceCapabilityPolicy.visible("com.cordiact.linux", { true }, { true }))
+    }
 }

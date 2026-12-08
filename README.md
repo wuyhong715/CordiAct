@@ -8,6 +8,10 @@ CordiAct 是一个原生 Android、以工作区为中心的行动运行时：对
 
 ## 架构治理
 
+产品级的 Cordi 统筹者、Direct/Team/Remote 运行模式、Mission 控制平面和统一插件 Manifest
+见[Agent OS 与 Mission Workbench 蓝图](docs/architecture/agent-os-blueprint.md)。当前已落地
+`core.mission` 的 JVM 合同与内存参考实现，Android 持久化和工作台接入仍按文档路线推进。
+
 下一阶段开发遵循[架构治理基线](docs/architecture/governance-baseline.md)和[治理验证清单](docs/testing/governance-checklist.md)。提交前先运行：
 
 ```sh

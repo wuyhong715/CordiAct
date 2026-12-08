@@ -46,7 +46,7 @@ jobs:
           java-version: '17'
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.node-version'
       - uses: gradle/actions/setup-gradle@v4
       - name: Exercise a hosted approval and reconnect
         run: node .github/scripts/run-native-remote-fixture.mjs CODEX "$RUNNER_TEMP/codex-app-server"
@@ -69,7 +69,7 @@ jobs:
           version: '11.28.5'
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.node-version'
           cache: pnpm
           cache-dependency-path: .native-harness/pnpm-lock.yaml
       - uses: actions/setup-java@v5
@@ -97,7 +97,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.node-version'
           cache: npm
           cache-dependency-path: host-claude/package-lock.json
       - run: npm ci

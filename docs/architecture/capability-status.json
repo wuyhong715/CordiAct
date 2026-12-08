@@ -31,11 +31,12 @@
     },
     {
       "id": "mobile-project-development",
-      "status": "implemented",
-      "executionTarget": "mobile-native",
+      "status": "poc-only",
+      "executionTarget": "mobile-linux-proot",
       "evidence": [
         "ProjectChangeSetsTest",
-        "OnDeviceProjectDevelopmentTest"
+        "BundledLinuxWorkspaceTest development fixture",
+        "Linux host chroot and PRoot development fixture"
       ]
     },
     {
@@ -44,8 +45,14 @@
       "executionTarget": "mobile-linux-proot",
       "evidence": [
         "LinuxRuntimeContractsTest",
-        "AndroidLinuxWorkspaceRuntime metadata/install boundary",
-        "Fail-closed launcher and rootfs installer boundaries"
+        "SignedLinuxRootfsInstallerTest",
+        "AndroidLinuxJobReceiptTest",
+        "NativeLinuxPtyTest instrumentation fixture",
+        "Linux workspace toolbar, terminal receipt and offline WebView bridge fixture",
+        "Linux seccomp offline launch policy host regression",
+        "Pinned PRoot and signed Debian device bundle recipe",
+        "BundledLinuxWorkspaceTest instrumentation fixture",
+        "Release publisher and on-device proof pending"
       ]
     },
     {

@@ -61,6 +61,7 @@ internal fun ExperienceContent(
     var editingLayoutFor by rememberSaveable { mutableStateOf<String?>(null) }
     var sessionPluginsOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
     var sessionProjectOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
+    var linuxWorkspaceOwner by remember(saveableKey, state.archived) { mutableStateOf<InteractionContext?>(null) }
     var openedPublication by remember { mutableStateOf<PublishedTab?>(null) }
     var showActivity by rememberSaveable(saveableKey) { mutableStateOf(false) }
     val composer by viewModel.composer.collectAsStateWithLifecycle()
@@ -79,7 +80,8 @@ internal fun ExperienceContent(
     }
     val memoryWorkspace = state.workspace
     val memorySession = state.sessionId
-    if (!manageModels && memoryOwner == null && sessionProjectOwner == null && !state.loading && !state.archived && memoryWorkspace != null && memorySession != null) {
+    if (!manageModels && memoryOwner == null && sessionProjectOwner == null && linuxWorkspaceOwner == null &&
+        !state.loading && !state.archived && memoryWorkspace != null && memorySession != null) {
         com.cordiact.app.experience.settings.MemoryProposalDialog(settingsApp, memoryWorkspace.id, memoryWorkspace.name, memorySession)
     }
     val prepareLocal = remember(settingsApp) { settingsApp.interactionService::prepareLocalCommand }
@@ -87,6 +89,7 @@ internal fun ExperienceContent(
         factory = com.cordiact.app.experience.settings.SettingsViewModel.factory(
             remember(settingsApp) { com.cordiact.app.experience.settings.AndroidSettingsFacade(settingsApp) }))
     fun openSettings(link: String? = null) {
+        linuxWorkspaceOwner = null
         settingsLink = link; inspected = null; sessionPluginsOwner = null; sessionProjectOwner = null; manageModels = true
     }
     if (manageModels) {
@@ -214,6 +217,9 @@ internal fun ExperienceContent(
     } else null
     sessionProjectOwner?.takeIf { it.sessionId == tabSession && it.workspaceId == tabWorkspace && !state.archived }?.let { owner ->
         WorkbenchSessionProjectDialogs(settingsApp, viewModel, state, owner, ownerPending) { sessionProjectOwner = null }
+    }
+    linuxWorkspaceOwner?.takeIf { !ownerPending && !state.archived && it.sessionId == tabSession && it.workspaceId == tabWorkspace }?.let { owner ->
+        LinuxWorkspaceDialog(settingsApp, owner, state.workspace?.name.orEmpty()) { linuxWorkspaceOwner = null }
     }
     val connectorRegistry = settingsApp.remoteConnectors
     val connectorRevision by connectorRegistry.revision.collectAsStateWithLifecycle()
@@ -365,11 +371,6 @@ internal fun ExperienceContent(
     BackHandler(!landscape && pluginDetailOwner != null && !overview, onBack = closeSessionPluginDetail)
     BackHandler(inspected != null && !overview) { inspected = null }
     val clientSlots = settingsApp.conversationCatalog.clientComponentSlots
-    val saveVerificationProvider: (suspend (String?) -> Unit)? = if (profiles == null) null else { provider ->
-        if (profiles.selected.verificationView != provider) {
-            onSaveLayout(profiles.apply(profiles.selectedId, profiles.selected.copy(verificationView = provider)))
-        }
-    }
     val activity = rememberWorkbenchActivity(settingsApp, state.workspace?.id, state.sessionId, state.runningSessionIds)
     val toolbarComponents: @Composable () -> Unit = {
         val create: (() -> Unit)? = if (state.loading || switchPending || overview) null else ({
@@ -392,15 +393,17 @@ internal fun ExperienceContent(
                     }
                 }
             }
-            if (!ownerPending && tabWorkspace != null && tabSession != null) {
-                ProjectVerificationButton(
-                    settingsApp, tabWorkspace, tabSession,
-                    state.turns.lastOrNull()?.completedReplyId, state.running,
-                    clientSnapshot.verificationViews(tabWorkspace), layout.verificationView,
-                    onProvider = saveVerificationProvider,
-                )
-            }
             if (!ownerPending && tabWorkspace != null && tabSession != null && !state.archived) {
+                IconButton(
+                    enabled = !overview,
+                    onClick = {
+                        if (sameLoadedOwner()) {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                            linuxWorkspaceOwner = InteractionContext(tabSession, tabWorkspace)
+                        }
+                    },
+                ) { AppGlyph(GlyphName.Terminal, "Linux 工作区") }
                 SessionPackagePresetPicker(settingsApp, tabWorkspace, tabSession, !state.running && !state.loading && !overview)
             }
             if (!landscape && (!ownerPending && !state.archived || activity.agents.isNotEmpty() || activity.jobs.isNotEmpty())) {

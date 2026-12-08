@@ -132,20 +132,15 @@ class ProjectChangeSets(
         mayWrite: () -> Boolean,
         current: () -> Boolean,
         plan: String = "",
-        verificationEntry: String? = null,
     ): String? {
         require(paths.size in 1..16 && applications in 1..8 && plan.length <= 800)
-        require(verificationEntry == null || verificationEntry.endsWith(".js") || verificationEntry.endsWith(".cjs")) {
-            "Choose a project-relative JavaScript test entry"
-        }
         inProject(selection) { project ->
             paths.forEach { projects.resolvePatch(project, it) }
-            verificationEntry?.let { projects.resolvePatch(project, it) }
         }
         if (!mayWrite() || !current()) return null
         val paused = inProject(selection) {
             currentTask(selection)?.takeIf {
-                it.state == ProjectTaskState.PAUSED && it.paths == paths && it.verificationEntry == verificationEntry &&
+                it.state == ProjectTaskState.PAUSED && it.paths == paths &&
                     it.applicationBudget == applications
             }
         }
@@ -158,7 +153,6 @@ class ProjectChangeSets(
                     if (plan.isNotBlank()) put("计划", plan)
                     put("文件", paths.sorted().joinToString("\n"))
                     put("最大变更批次", (paused?.applicationsRemaining ?: applications).toString())
-                    if (verificationEntry != null) put("验证入口", verificationEntry)
                     put("有效期", "15 分钟")
                 },
                 riskLevel = ApprovalRequest.RiskLevel.HIGH,
@@ -174,9 +168,9 @@ class ProjectChangeSets(
             val id = resume?.id ?: UUID.randomUUID().toString()
             val receipt = ProjectTaskReceipt(
                 id, selection.workspaceId, selection.sessionId, selection.projectId, selection.selectionId,
-                plan.ifBlank { resume?.plan.orEmpty() }, paths.toSet(), verificationEntry, applications,
-                resume?.applicationsUsed ?: 0, resume?.verificationsUsed ?: 0, System.currentTimeMillis() + TASK_TTL_MS,
-                processId, ProjectTaskState.ACTIVE, resume?.latestVerification,
+                plan.ifBlank { resume?.plan.orEmpty() }, paths.toSet(), applications,
+                resume?.applicationsUsed ?: 0, System.currentTimeMillis() + TASK_TTL_MS,
+                processId, ProjectTaskState.ACTIVE,
             )
             journal.saveTask(receipt)
             id
@@ -200,26 +194,6 @@ class ProjectChangeSets(
                 recordTask(task, if (cancel) ProjectTaskState.CANCELLED else ProjectTaskState.COMPLETED)
             } else task
         }
-
-    @Synchronized
-    fun beginVerification(selection: SessionProjectSelection, id: String, entry: String) {
-        inProject(selection) {
-            val task = requireTask(selection, id)
-            require(task.state in setOf(ProjectTaskState.ACTIVE, ProjectTaskState.BUDGET_EXHAUSTED) &&
-                task.verificationEntry == entry && task.verificationsUsed < task.verificationBudget) {
-                "Task authorization does not cover this verification"
-            }
-            journal.saveTask(task.copy(verificationsUsed = task.verificationsUsed + 1))
-        }
-    }
-
-    @Synchronized
-    fun finishVerification(selection: SessionProjectSelection, id: String, outcome: ProjectTaskVerification) {
-        inProject(selection) {
-            val task = currentTask(selection)?.takeIf { it.id == id } ?: return@inProject
-            journal.saveTask(task.copy(latestVerification = outcome))
-        }
-    }
 
     private fun currentTask(selection: SessionProjectSelection): ProjectTaskReceipt? {
         val task = journal.task(selection) ?: return null

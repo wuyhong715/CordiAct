@@ -61,6 +61,9 @@ class BuiltInToolEffectClassifier : ToolEffectClassifier {
         toolId in setOf("priv_exec", "priv_shell") -> ToolEffectClass.COMMAND
         toolId == "termux_status" -> ToolEffectClass.DEVICE_READ
         toolId.startsWith("termux_") -> ToolEffectClass.COMMAND
+        toolId == "linux_status" -> ToolEffectClass.BOUNDED_WORKSPACE_READ
+        toolId == "linux_workspace_create" -> ToolEffectClass.WORKSPACE_WRITE
+        toolId in setOf("linux_exec", "linux_project_task") -> ToolEffectClass.COMMAND
         // Keep the manager destructive and classify remote calls only for their host-owned lanes.
         toolId == "plugin_manager" -> ToolEffectClass.DESTRUCTIVE
         ownerPluginId == com.cordiact.core.tool.TOOL_MANAGER_PLUGIN_ID && toolId.startsWith("core.mcp.wsmcp_") -> ToolEffectClass.NETWORK

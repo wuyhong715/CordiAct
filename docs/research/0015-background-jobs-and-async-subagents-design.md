@@ -3,7 +3,7 @@
 - 日期：2026-11-07
 - 参照快照：`deepseek-harness`（工作区本地副本）、`codex`（工作区本地副本）
 - 上游相关包：`packages/jobs/{jobs,jobs-local,tool-jobs}`、`packages/subagent/subagent/src/{manager,control-types,continuation-messages,inbox}.ts`、`.agents/notes/archived/architecture/2026-06-20-generic-long-running-tool-runtime.zh.md`、`.agents/notes/archived/bug-fix/2026-08-11-bounded-background-job-admission.zh.md`、`.agents/notes/archived/bug-fix/2026-08-17-subagent-message-settlement-ordering.zh.md`；`codex-rs/core/src/{thread_manager.rs,agent/control.rs,agent/control/{delivery,residency}.rs,agent_message_board.rs,context/subagent_notification.rs}`
-- 状态：设计待实现
+- 状态：核心 Job seam 已实现，Linux 后台驻留与任务窗口继续实现
 - 与 0014 的关系：0014 管"上下文太长"，本文管"任务太长、会话太多"。两者共用一个 spill 存储（见 3.4）。
 
 ## 0. 结论
@@ -21,7 +21,7 @@
 1. **后台任务的正确形状是"一个 seam + 三个动作"，不是给每个后端加一个 `background` 布尔参数。** CordiAct 今天恰好是后者：`ssh_exec(background=true)` 包一层 `nohup … > /dev/null 2>&1 & echo $!`，把输出直接丢进 `/dev/null`，只回一个 PID 字符串（`JSchSshService.kt:129–131`）；`termux_run_command(background=true)` 选择的是 **Termux 的「后台会话」而非「前台终端会话」**（官方 wiki：`EXTRA_BACKGROUND` 是 "whether to run command in background or foreground terminal session"），而调用本身仍然 `latch.await(timeoutMs)` 阻塞——**两种会话类型的结果都只在命令结束时通过一次性 pending intent 回传**。同一个参数名，三种互不兼容的语义——模型学不会，代码也统一不了。DSH 的答案是把它们收进 `ctx.jobs`，模型只看见 `job_list / job_output / job_kill`。
 2. **"异步回合"不是"多开线程"，而是"父级有一个可被投递的收件箱 + 一个唤醒策略"。** CordiAct 现在已经有后台子 Agent 线程（`BackgroundSubagentRuntime`），但它对父级的影响**只发生在下一轮的开头**：`TurnNoticeSource.pending()` 在 `ConversationTurnService` 第 66 行与第 258 行被读一次，拼成一条 SYSTEM 块。父级正在跑一个 5 分钟的工具调用时，子 Agent 的任何发现都进不来。真正的异步化是**让投递发生在回合内部**。
 3. **唤醒必须限额，否则子 Agent 会互相烧钱。** Codex 把"这条消息要不要触发新回合"压缩成一个布尔 `trigger_turn`（`agent/control/delivery.rs:18`），并且靠它决定线程能不能被卸载（`residency.rs` 的 `has_trigger_turn_mailbox_items`）。DSH 则用 `sendWaking` + `wake_generation` 只在父级**空闲**时拉起新一轮。两者都指向同一件事：**唤醒是一个有配额的策略，不是一个默认行为**。
-4. **Android 上"后台"不是权限问题，是存活问题。** CordiAct 的 `AndroidManifest.xml` 里没有任何前台服务、没有 `POST_NOTIFICATIONS`、没有 `SYSTEM_ALERT_WINDOW`。后台子 Agent 跑在进程内线程池里，用户一锁屏，LMK 随时可以把这个进程连同 4 个正在推理的子 Agent 一起收走。`recoverAbandonedRuns()`（`CordiActApplication.kt:424`）能事后把记录改成 ABORTED，但**它救不回已经跑掉的 20 分钟**。
+4. **Android 上"后台"不是权限问题，是存活问题。** 当前 APK 已有 `AgentExecutionService`、`dataSync` 前台服务声明和通知权限。它只在执行策略明确允许时提升进程优先级，不能把普通 Job 或 Linux worker 自动变成可持续执行。进程被系统回收后，`reconcileOnStartup()` 只能如实记录未知结果，不能救回已经丢失的运行。
 5. **存活语义必须显式建模。** 本地子 Agent 死了就是死了；`ssh_exec(background=true)` 起的 `nohup` 进程**在远端还活着**。启动对账时把后者标成 FAILED 是错的，标成 RUNNING 也是错的——它需要一个第三态：`DETACHED_UNKNOWN`，以及一个能重新探活的 `job_probe`。
 
 所以本设计落成三块加一层自愈：
@@ -37,6 +37,16 @@
 ```
 
 分期：**P0 `core.jobs` + DB + 三个工具（把 SSH/Termux 的后台语义统一）**；**P1 `AgentExecutionService` 前台服务 + 通知 + lease**；**P2 收件箱与唤醒（真正的异步回合）**；**P3 任务面板与悬浮窗**。
+
+### 0.1 Linux 工作区适配
+
+Linux 工作区是当前后台任务主线的第一个本地消费者。`linux_exec(background=true)` 已返回持久 Job，并把 `background`、BUILD/TEST/DEBUG operation、workspace、session、rootfs 修订、argv 和 cwd 写入 Linux origin。下一步集中在任务窗口和 Android 存活边界。
+
+- JobRegistry 继续负责唯一状态、分页输出、取消和启动对账。
+- 前台服务只负责用户已启动的 Linux 工作，不负责重放未知副作用。
+- WorkManager 只负责唤醒和补偿检查，不直接持有长时间 PRoot 进程。
+- App 进程或服务丢失时保留 `UNKNOWN`，返回 App 后先显示回执和诊断，再由用户决定是否重跑。
+- 任务中心先复用 `job_list`、`job_output` 和 `job_kill`，再增加计划卡、资源状态和执行窗口卡。
 
 ## 1. 已核对的上游机制
 
@@ -167,7 +177,7 @@ interface BackgroundSubagentService {
 1. **没有跨后端的任务抽象**。SSH、Termux、本地 Shell、子 Agent 各有一套"后台"概念，模型必须分别学习。`ssh_exec(background=true)` 包的是 `nohup sh -c … > /dev/null 2>&1 & echo $!`（`JSchSshService.kt:129–131`）——**输出被丢进 `/dev/null`**，返回的 PID 是个字符串，下一次调用既读不到它打印了什么，也没法用它杀掉（`SshTools.kt:222` 的描述只有 "return PID immediately"）。
 2. **`termux_run_command(background=true)` 是假的异步**。`TermuxBridge.executeCommand` 在第 182 行 `startService` 之后，第 184 行仍然 `latch.await(timeoutMs)`；`background` extra 只影响 Termux 自己是否弹窗（`TermuxTools.kt:69` 的描述原文是 "without popping up the Termux window"）。一个跑 5 分钟的构建照样返回 `timedOut`。
 3. **通知只在回合开头落地**。`TurnNoticeSource.pending()` 只在 `ConversationTurnService` 第 66 行（`submitWithTools`）与第 258 行（`submit`）各读一次。回合内部——也就是 `ToolLoopPlugin` 的 8 轮之间（`ToolLoopLimits.maxRounds = 8`）——没有任何投递点。
-4. **没有前台服务，后台任务随进程一起死**。`AndroidManifest.xml` 中无 `foregroundServiceType`、无 `POST_NOTIFICATIONS`、无 `SYSTEM_ALERT_WINDOW`。`BackgroundSubagentRuntime` 用的是进程内线程池。
+4. **前台服务与后台任务还没有统一存活边界**。`AndroidManifest.xml` 已声明 `AgentExecutionService`，但 Linux 后台 Job 当前仍使用进程内 worker，且尚未完成 Linux 专用前台执行资格、服务回执和进程重启验收。
 5. **对账只覆盖"进程重启"这一种死法**。`AgentRunStore.abortRunning()`（第 115 行接口、`recoverAbandonedRuns` 在 `BackgroundSubagentRuntime.kt:329`）在启动时把 RUNNING 批量改 ABORTED。但如果进程没死、只是协程被 `runTimeoutMillis` 之外的路径卡住（例如某个 provider 的 socket 永久挂起），记录会一直停在 RUNNING 且没有任何机制发现它。
 
 ### 2.3 Android 的三道关卡

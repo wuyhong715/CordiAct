@@ -18,6 +18,28 @@ import kotlin.concurrent.thread
 class JobContractsTest {
 
     @Test
+    fun `linux origin binds project generation and guest project cwd`() {
+        val origin = LinuxJobOrigin(
+            workspaceId = "workspace",
+            runtimeKind = com.cordiact.core.linux.LinuxRuntimeKind.PROOT,
+            runtimeSessionId = "runtime-1",
+            rootfsSha256 = "a".repeat(64),
+            argv = listOf("cmake", "--build", "build"),
+            cwd = "/workspace/src",
+            operation = LinuxJobOperation.BUILD,
+            background = true,
+            projectId = "project-generation",
+            projectCwd = "/workspace/src",
+        )
+        assertTrue(origin.background)
+        assertEquals("project-generation", origin.projectId)
+        assertEquals("/workspace/src", origin.projectCwd)
+        assertThrows<IllegalArgumentException> {
+            origin.copy(projectCwd = "/workspace/../private")
+        }
+    }
+
+    @Test
     fun `test job registry admission quota limits`(@TempDir tempDir: File) {
         val spillStore = StandardSpillStore(tempDir)
         val registry = DefaultJobRegistry(

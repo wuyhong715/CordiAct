@@ -35,14 +35,12 @@ class ProjectChangeSetsTest {
     }
 
     @Test
-    fun taskBudgetAndVerificationSurviveRestartButNeedRenewedApproval() = fixture { setup ->
+    fun taskBudgetSurvivesRestartButNeedsRenewedApproval() = fixture { setup ->
         val service = setup.service()
         val paths = setOf("a.js", "b.js")
         val taskId = assertNotNull(service.authorizeTask(
-            setup.selection, paths, 1, { true }, { true }, "Fix calculations", "test.js",
+            setup.selection, paths, 1, { true }, { true }, "Fix calculations",
         ))
-        service.beginVerification(setup.selection, taskId, "test.js")
-        service.finishVerification(setup.selection, taskId, ProjectTaskVerification("test.js", "fixture-revision", "FAILED"))
         val batch = service.prepare(setup.selection, setup.edits())
         assertEquals(ChangeSetState.APPLIED, service.change(setup.selection, batch.id, false, { true }, { true }, taskId).state)
         assertEquals(ProjectTaskState.BUDGET_EXHAUSTED, service.developmentStatus(setup.selection).task?.state)
@@ -51,9 +49,8 @@ class ProjectChangeSetsTest {
         val paused = assertNotNull(restarted.developmentStatus(setup.selection).task)
         assertEquals(ProjectTaskState.PAUSED, paused.state)
         assertEquals(0, paused.applicationsRemaining)
-        assertEquals("fixture-revision", paused.latestVerification?.revision)
         assertEquals(taskId, restarted.authorizeTask(
-            setup.selection, paths, 1, { true }, { true }, "Fix calculations", "test.js",
+            setup.selection, paths, 1, { true }, { true }, "Fix calculations",
         ))
         assertEquals(ProjectTaskState.BUDGET_EXHAUSTED, restarted.developmentStatus(setup.selection).task?.state)
         assertEquals(ProjectTaskState.CANCELLED, restarted.closeTask(setup.selection, taskId, cancel = true).state)

@@ -25,7 +25,7 @@ enum class LinuxWorkspaceState {
 }
 
 enum class LinuxNetworkPolicy {
-    /** No network interfaces are exposed to the workspace. */
+    /** The workspace runs without network access. */
     OFF,
     /** Only the configured package mirror may be reached. */
     PACKAGE_MIRROR,
@@ -62,7 +62,7 @@ data class LinuxRootfsManifest(
 ) {
     init {
         require(id.matches(ID_PATTERN)) { "Invalid Linux rootfs id" }
-        require(version.isNotBlank() && version.length <= 64) { "Invalid Linux rootfs version" }
+        require(version.matches(Regex("[A-Za-z0-9][A-Za-z0-9._+-]{0,63}"))) { "Invalid Linux rootfs version" }
         require(abi in SUPPORTED_ABIS) { "Unsupported Linux rootfs ABI" }
         require(sha256.matches(SHA256_PATTERN)) { "Linux rootfs SHA-256 must be lowercase hex" }
         require(sizeBytes > 0) { "Linux rootfs size must be positive" }
@@ -84,7 +84,7 @@ data class LinuxWorkspaceProfile(
     val network: LinuxNetworkPolicy = LinuxNetworkPolicy.OFF,
     val diskQuotaBytes: Long = 4L * 1024 * 1024 * 1024,
     val processLimit: Int = 128,
-    val memoryLimitBytes: Long = 1L * 1024 * 1024 * 1024,
+    val memoryLimitBytes: Long = DEFAULT_ADDRESS_SPACE_BYTES,
     val maxCommandMillis: Long = 15 * 60 * 1000L,
 ) {
     init {
@@ -106,6 +106,8 @@ data class LinuxWorkspaceProfile(
         const val MAX_DISK_QUOTA_BYTES = 64L * 1024 * 1024 * 1024
         const val MIN_MEMORY_BYTES = 64L * 1024 * 1024
         const val MAX_MEMORY_BYTES = 16L * 1024 * 1024 * 1024
+        // V8 and HotSpot reserve sparse virtual address ranges at startup.
+        const val DEFAULT_ADDRESS_SPACE_BYTES = 4L * 1024 * 1024 * 1024
         const val MAX_PROCESS_LIMIT = 4096
         const val MAX_COMMAND_MILLIS = 6L * 60 * 60 * 1000
         internal val ID_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,127}")
@@ -179,6 +181,8 @@ data class LinuxExecResult(
     val stdout: String = "",
     val stderr: String = "",
     val timedOut: Boolean = false,
+    /** A workspace resource limit stopped the process before a normal result was observed. */
+    val resourceLimitExceeded: Boolean = false,
     val truncated: Boolean = false,
     val durationMillis: Long = 0,
     val runtimeSessionId: String,
@@ -190,7 +194,7 @@ data class LinuxExecResult(
     }
 
     val isSuccess: Boolean
-        get() = !timedOut && signal == null && exitCode == 0
+        get() = !timedOut && !resourceLimitExceeded && signal == null && exitCode == 0
 }
 
 data class LinuxPtySpec(
@@ -213,12 +217,24 @@ interface LinuxPtyHandle : AutoCloseable {
     val runtimeSessionId: String
     val isAlive: Boolean
 
-    fun write(input: String)
+    /** Writes up to the amount the terminal can receive immediately. Retry only the unwritten suffix. */
+    fun write(input: ByteArray): Int
     fun resize(columns: Int, rows: Int)
-    fun read(maxBytes: Int = 16 * 1024): String
+    /** Reads available terminal bytes without waiting for a line or decoding control sequences. */
+    fun read(maxBytes: Int = 16 * 1024): ByteArray
+    val exit: LinuxPtyExit?
+    /** True when a workspace resource limit terminated the terminal process. */
+    val resourceLimitExceeded: Boolean
+        get() = false
     fun signal(signal: LinuxSignal)
     fun close(gracePeriodMillis: Long = 1_000)
     override fun close() = close(1_000)
+}
+
+sealed interface LinuxPtyExit {
+    data class Exited(val code: Int) : LinuxPtyExit
+    data class Signaled(val number: Int) : LinuxPtyExit
+    data object Unknown : LinuxPtyExit
 }
 
 data class LinuxJobSnapshot(
