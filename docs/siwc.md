@@ -4,6 +4,17 @@
 
 **选用 SiWC 开源客户端的官方直连模式。** CordiAct 自己控制编程循环、上下文、工具和审批。OpenAI 负责账号授权及符合条件的模型推理。通过此流程获准的能力不包含用户的 ChatGPT 历史对话和记忆。上线前仍须按[官方说明](https://developers.openai.com/siwc/token-sharing-open-source)重新核对资格与预览限制。
 
+## TypeScript 与 Rust 如何分工
+
+| 边界 | 负责什么 | 可见的数据 |
+| --- | --- | --- |
+| TypeScript 模型插件 | 选择允许的模型，组织指令、消息与工具，解释规范化的结果，决定如何进入下一步 | 对外可显示的模型与套餐状态、获准上下文、文本增量、完整调用和受限引用 |
+| Rust 授权与凭据插件 | 动态注册、浏览器回调、验证身份、刷新、退出和账号隔离 | 注册映射与认证机密。只给客户端提供交互提示，不通过 Agent 协议发放令牌 |
+| Rust 传输插件 | 按固定路由复核模型、参数和预算，构造最终 HTTP 请求，处理代理、SSE、终态及调用关联 | 目的地、认证头、协议原始状态和本回合必要的续传数据 |
+| 终端与图形工作台 | 提供登录与用量入口、确认目的地与费用来源 | 同一份可显示状态，登录交互只送发起端 |
+
+TS 适配器可以更改如何构造模型上下文，或者为已获准的 API Key 路线映射另一种消息格式。需要新增认证方式或传输目的地时，必须在底座单独登记并获用户同意。SiWC 只开放专用模型请求，不能拿它发任意 HTTP 请求。即使 Agent 进程重启，也不会从 JS 插件状态恢复登录凭据。
+
 ## 三项独立判断
 
 | 要回答的问题 | 判断依据 | 不满足时 |
@@ -20,7 +31,7 @@
 sequenceDiagram
     actor U as 用户
     participant F as 工作台或终端
-    participant A as SiWC 登录插件
+    participant A as Rust 登录插件
     participant B as 系统浏览器
     participant O as OpenAI
     U->>F: 选择 Continue with ChatGPT
@@ -65,19 +76,19 @@ sequenceDiagram
 | 上下文 | 每次带上必要历史，指令使用 `instructions` 或开发者消息。HTTP 不依赖 `previous_response_id`、云端会话或显式 system 消息项。仅发送此路线允许的字段 |
 | 工具 | 将允许的函数按 namespace 分组。文件、命令和本地 MCP 工具由 CordiAct 执行。不请求托管 MCP、托管文件搜索、Code Interpreter 或 `tool_search` |
 | 流式解析 | 按事件和输出项标识组装增量。文本可以先显示，函数参数只作候选。只有 `response.completed` 且完整响应校验通过才能交给工具注册表 |
-| 多步推理 | 依原始顺序保留本步骤所需的响应项和对应的 `function_call_output`，通过 `call_id` 一一配对。需要续传的加密元数据只在同一路线本次回合暂存，不作 UI 文本、插件事件或普通日志 |
+| 多步推理 | 依原始顺序保留本步骤所需的响应项和对应的 `function_call_output`，通过 `call_id` 一一配对。需要续传的加密元数据只在 Rust 端同一路线的本回合暂存。TS 通过引用关联，不作 UI 文本、插件事件或普通日志 |
 | 结束 | `response.failed`、`response.incomplete`、显式错误、取消或无完成事件的断流各自记录。界面已经显示了部分文本也不能执行未确认完成的工具 |
 
 模型协议以[模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)、[函数调用关联](https://developers.openai.com/api/docs/guides/function-calling)和[无状态推理](https://developers.openai.com/api/docs/guides/reasoning)为准。普通 API 的字段不能整包复用到 SiWC。限制最大步骤数、时长和工具次数的逻辑在本地运行时执行。
 
 ## 凭据生命周期
 
-凭据插件是唯一负责持久化、刷新与撤销的组件。模型插件使用绑定官方目的地与账号的受控请求服务。前端、扩展、工具进程和通用事件只拿到可显示状态或受限引用。访问、刷新及身份令牌不进入项目、会话 SQLite、命令行、浏览器存储、诊断包或通用配置。
+凭据插件是唯一负责持久化、刷新与撤销的组件。模型插件使用绑定官方目的地与账号的受控请求服务。前端、TS Agent、扩展、工具进程和通用事件只拿到可显示状态或受限引用。访问、刷新及身份令牌不进入项目、会话 SQLite、命令行、浏览器存储、诊断包或通用配置。
 
 - **保存。** 桌面优先使用可用的系统凭据服务。来宾无可用凭据服务时，默认只在当前运行时保留令牌。用户明确选择记住账号后，才在私有目录中原子写入仅属主可读写的凭据文件。持久化实例标识和非机密注册映射，与持久化令牌分别控制。
 - **刷新。** 按实际返回的到期和最早刷新时间调度。同一注册的并发请求只能触发一次刷新。把新访问令牌、轮换后的刷新令牌、作用域和到期信息作为一个版本原子替换。旧结果不能覆盖较新的账号状态。轮换结果不确定时不并发重用旧刷新令牌。
 - **退出。** 停止该注册的新请求，作废在途尝试，按官方发现文档提供的撤销端点撤销可续期会话，清除本地令牌。外部撤销无法确认时明确提示。保留注册映射和实例标识，彻底移除账号另行操作。
-- **隔离限制。** 同一 Linux 用户启动的任意原生程序可能具有相同文件权限。来宾内 `cordi` 用户可以免密使用 sudo。文件模式、环境变量清理和插件权限均不能取代系统隔离。启用原生命令和外部进程前必须展示这项风险。
+- **隔离限制。** 同一 Linux 用户启动的任意原生程序可能具有相同文件权限。来宾内 `cordi` 用户可以免密使用 sudo。文件模式、环境变量清理和插件权限均不能取代系统隔离。启用可执行 TS 插件、原生命令和外部进程前必须展示这项风险。底座不下发令牌，仍要防范同一用户进程自行访问持久化文件。
 
 账号切换与刷新依据[账号和会话](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)及[令牌说明](https://developers.openai.com/siwc/token-sharing-open-source/token-reference)。已开始执行的工具即使被取消也可能产生效果，退出不删除文件或改变既有操作记录。
 
