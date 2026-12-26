@@ -1,0 +1,98 @@
+"""A narrow PTY and direct keyboard events. Bracketed paste must never approve."""
+import fcntl
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import termios
+import time
+import unittest
+
+from sessions import BIN, Client, Project
+
+
+class Terminal:
+    def __init__(self, project):
+        self.master, slave = pty.openpty()
+        self.resize(40, 17)
+        self.process = subprocess.Popen(
+            [BIN / "cordiact", "-C", project.ws], env=dict(project.env, TERM="xterm-256color"),
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        self.output = bytearray()
+
+    def resize(self, cols, rows):
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def send(self, text):
+        os.write(self.master, text.encode())
+
+    def drain(self, seconds=.25):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if select.select([self.master], [], [], .03)[0]:
+                try:
+                    self.output.extend(os.read(self.master, 65536))
+                except OSError:
+                    break
+
+    def ready(self, label="就绪"):
+        for _ in range(50):
+            self.drain(.1)
+            if label.encode() in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", self.output):
+                return
+        raise AssertionError(self.output[-500:])
+
+    def close(self):
+        if self.process.poll() is None:
+            self.send("\x04")
+            self.drain()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        os.close(self.master)
+
+
+class Pty(unittest.TestCase):
+    def test_approval_and_text_input(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        t = Terminal(p)
+        self.addCleanup(t.close)
+        t.ready()
+        a = Client(p, observe=True)
+        t.send("/inspect\r")
+        t.drain(.45)
+        a.wait(lambda v: any("parser.py" in e["text"] for e in v["events"]))
+        t.send("中文任务\r")
+        t.drain(.35)
+        a.wait(lambda v: any(e["text"] == "中文任务" for e in v["events"]))
+        t.send("/code\r")
+        t.drain()
+        a.wait(lambda v: v["settings"]["mode"] == "code")
+        t.send("/run printf once > reviewed\r")
+        t.drain(.55)
+        pending = a.pending()
+        self.assertIn("reviewed", pending["preview"])
+        t.send("\x1b[200~1\r\x1b[201~")
+        t.drain(.3)
+        self.assertEqual(a.pending()["operation"], pending["operation"])
+        self.assertFalse((p.ws / "reviewed").exists())
+        t.resize(50, 25)
+        t.drain()
+        t.send("nnn1\r")
+        t.drain(.5)
+        a.ended()
+        self.assertEqual((p.ws / "reviewed").read_text(), "once")
+        t.send("\x04")
+        t.drain()
+        self.assertEqual(t.process.wait(timeout=3), 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

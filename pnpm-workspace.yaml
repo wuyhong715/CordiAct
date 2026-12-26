@@ -1,0 +1,10 @@
+packages:
+  - packages/*
+  - examples/test-first
+
+allowBuilds:
+  esbuild: false
+
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/cordis@4.3.0'
+  - '@deepseek-ai/cosmokit@1.11.0'

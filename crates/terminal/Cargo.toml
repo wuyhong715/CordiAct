@@ -1,0 +1,18 @@
+[package]
+name = "cordiact"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cordiact-protocol.workspace = true
+clap.workspace = true
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "std"] }
+serde_json.workspace = true
+unicode-segmentation = "1"
+unicode-width = "0.2"

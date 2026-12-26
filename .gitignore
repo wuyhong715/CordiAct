@@ -1,0 +1,15 @@
+/target/
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.tgz
+*.tsbuildinfo
+.env
+.env.*
+/artifacts/
+.DS_Store
+
+/examples/test-first/plugin.mjs*
+/examples/test-first/LICENSE
+/packages/*/LICENSE

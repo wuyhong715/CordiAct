@@ -1,6 +1,6 @@
 # 实施顺序与验收
 
-[返回首页](../README.md) / 设计基线 0.2 · 这是验收计划，尚无应用构建、真实登录、设备或性能通过记录。
+[返回首页](../README.md) / 设计基线 0.2 · 完整目标见下文。当前实现见 [Alpha 说明](alpha.md)，各次构建与测试结果见 [GitHub Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml)。
 
 ## 最先验证的风险
 

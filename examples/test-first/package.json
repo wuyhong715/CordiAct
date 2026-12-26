@@ -1,0 +1,9 @@
+{
+  "name": "cordiact-example-test-first",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "cordiact": "cordiact.json",
+  "files": ["plugin.mjs", "cordiact.json", "LICENSE"],
+  "devDependencies": {"@cordiact/sdk": "workspace:*", "@cordiact/testkit": "workspace:*"}
+}

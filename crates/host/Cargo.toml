@@ -1,0 +1,30 @@
+[package]
+name = "cordiactd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cordiact-protocol.workspace = true
+clap.workspace = true
+base64 = "0.22"
+flate2 = "1"
+getrandom = "0.4"
+openidconnect = { version = "4.1", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["json","form","rustls","stream","system-proxy"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustix.workspace = true
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar = "3"
+tar = "0.4"
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util = "0.7"
+uuid.workspace = true

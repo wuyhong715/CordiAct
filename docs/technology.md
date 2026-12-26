@@ -75,7 +75,7 @@ Node 本身可以处理部分 [TypeScript 语法](https://nodejs.org/api/typescr
 
 ### 4. 复用 Cordis，公开独立的 TypeScript SDK
 
-首选 DSH 所用分支的 [@deepseek-ai/cordis](https://registry.npmjs.org/@deepseek-ai%2fcordis/4.3.0) 核心包。已核对 4.3.0 发布归档的服务、事件、作用域和清理相关类型声明，尚未运行兼容性测试。只用容器能力，配置解析、包管理和公共 SDK 由 CordiAct 定义。选择代价是维护适配器、跟踪上游行为变更和随包第三方许可。若升级持续改变公共行为，用同一组激活、释放、错误和循环替换测试评估上游 Cordis 或自研小型容器。
+首选 DSH 所用分支的 [@deepseek-ai/cordis](https://registry.npmjs.org/@deepseek-ai%2fcordis/4.3.0) 核心包。已核对 4.3.0 发布归档的服务、事件、作用域和清理相关类型声明，[预览版测试](../packages/agent/test/registry.test.ts)覆盖激活、依赖和释放行为。只用容器能力，配置解析、包管理和公共 SDK 由 CordiAct 定义。选择代价是维护适配器、跟踪上游行为变更和随包第三方许可。若升级持续改变公共行为，用同一组激活、释放、错误和循环替换测试评估上游 Cordis 或自研小型容器。
 
 CordiAct 自己管理 Rust 服务的静态注册、底座协议和授权。社区插件用 npm 格式归档，已有独立工具可以走 MCP。[Rust 原生 ABI 没有稳定性承诺](https://doc.rust-lang.org/reference/items/external-blocks.html)，因此不把任意 Rust 动态库当作开放插件格式。
 

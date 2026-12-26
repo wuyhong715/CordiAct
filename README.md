@@ -1,39 +1,78 @@
 # CordiAct
 
-**CordiAct 是 [CordiHost](https://github.com/wuyhong715/CordiHost) 的官方配套编程 Agent，也能独立运行于 Linux。设计采用 Rust 底座和 TypeScript Agent。** 终端与独立图形工作台共用同一会话，任一端都能发起任务、审查变更和接管执行。
+[CordiAct](https://github.com/wuyhong715/CordiAct) 是 [CordiHost](https://github.com/wuyhong715/CordiHost) 的官方配套开源编程 Agent，也可以在普通 Linux 上独立运行。用终端发起任务，切换到图形工作台审阅差异，再回到终端检查测试结果。两端共享同一个回合。
 
-> 架构设计 0.2 · 2026-12-26。当前仓库包含设计与验收计划，尚无可运行版本或已发布的 SDK。原 Android 项目已迁至 [CordiPure](https://github.com/wuyhong715/CordiPure)。
+**0.1.0-alpha.1** · [GitHub Actions 构建与验证](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) · [实现范围与限制](docs/alpha.md) · [Apache-2.0](LICENSE)
 
-## 社区能改变什么
+Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上下文、模型适配、工具、技能与双端动作由 TypeScript 插件提供。官方循环和社区循环使用[同一套 SDK](packages/sdk/src/index.ts)，更换循环无需重编底座或客户端。原 Android 项目已迁至 [CordiPure](https://github.com/wuyhong715/CordiPure)。
 
-举一个验收场景。贡献者用 TypeScript 写一套只读审查循环，配上自己的上下文筛选器，发布一个扩展包。用户在终端启用这套组合，工作台同步显示审查动作和问题列表。整个过程无需重编 Rust，也无需修改任一客户端。官方编程循环使用同一个插件接口。
+## 安装与运行
 
-| 层次 | 负责的决定 |
+在 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 选择成功的提交，下载匹配机器的 `CordiAct-linux-x86_64` 或 `CordiAct-linux-aarch64` 产物。CordiHost 的 Debian ARM64 来宾选择 `aarch64`。解开产物 ZIP，把 `install.py`、`manifest.json`、`SHA256SUMS`、`INSTALL.txt` 和全部分卷放在**同一目录**。先确认来源可信，在该目录运行以下命令。
+
+```sh
+sha256sum -c SHA256SUMS
+python3 install.py --check
+python3 install.py
+export PATH="$HOME/.local/bin:$PATH"
+cordiact -C /path/to/project
+```
+
+独立的桌面入口是 `cordiact-gui -C /path/to/project`，也可以从 Linux 应用菜单启动。两端都能自动启动同一用户的底座。完整安装自带 Node.js 26 和编译后的 Agent。离线安装不需要 Rust、npm、pnpm 或模型账号。桌面需要 X11、字体和相应的系统库，详见[平台说明](docs/alpha.md#运行环境)。
+
+## 不用账号试一次真实修复
+
+以下演示只操作示例副本。外部插件会先补回归测试，再运行 Python 单元测试确认失败，修复空行解析，最后重新验证。四次执行都要单独批准。
+
+```sh
+base="$HOME/.local/opt/cordiact/current"
+example="$(mktemp -d)"
+cp "$base"/examples/blank-lines/*.py "$example/"
+cordiact -C "$example" plugins install "$base/examples/cordiact-example-test-first-0.1.0.tgz"
+cordiact -C "$example" plugins
+cordiact -C "$example"
+```
+
+1. 核对[示例插件源码](examples/test-first/index.ts)、权限和归档摘要，输入 `/enable --trust 包标识`。包标识包含版本和摘要前缀，可从 `/plugins` 复制。**可执行扩展与依赖需要本机代码级别的信任。**
+2. 输入「修复空行解析」，先查看只读计划。输入 `/code`，再提交一次任务。
+3. 终端用 `n` 和 `p` 翻页，按 `1` 再回车批准一次，`2` 再回车拒绝。图形端可打开同一项目接管。接管后原审批票据立即失效。
+4. 用 `/test-changes` 单独复验，`/disable` 恢复官方循环。演示插件专用于该示例项目。
+
+## 在自己的仓库中工作
+
+默认离线、只读。`/inspect`、`/read 文件`、`/search 关键词` 和 `/skills` 均可离线使用。普通自然语言编程任务需要选择推理路线。
+
+| 入口 | 操作 |
 | --- | --- |
-| **TypeScript Agent** | 怎样理解项目、组合提示词、规划、挑选模型与工具、处理结果、继续或结束。循环本身、技能、模型适配、工具行为和双端动作都可以由插件提供 |
-| **Rust 底座** | 哪个会话有控制权、允许访问哪些资源、用户批准的具体内容、何时真正执行、怎样记录结果与恢复。提供凭据保管、受控模型请求、文件、进程、MCP 和存储服务 |
-| **两个 Rust 客户端** | Ratatui 终端与 Iced 图形工作台分别呈现同一动作、差异、审批和回执。每个客户端都能独立启动。登录和批准控件由客户端绘制 |
+| ChatGPT 套餐 | `/login` 或「账号与模型 → Continue with ChatGPT」。登录后从 `/account` 选择获准模型，使用 `/model chatgpt 模型标识`。`/usage` 管理用量，`/logout` 退出。需要与底座共享本机回环的浏览器和符合条件的账号 |
+| 独立 API | 启动底座前设置 `CORDIACT_API_KEY`，可选设置 `CORDIACT_API_BASE` 和 `CORDIACT_API_MODEL`。使用 `/model api 模型名`。请求按对应服务商规则计费 |
+| 审查与执行 | `/plan` 只读，`/code` 允许提议编辑、命令和 MCP 操作。`/run 命令` 经审批调用 `/bin/sh -c`。命令拥有本机用户权限 |
+| 会话 | `/resume 名称`、`/takeover`、`/cancel`、`/status`、`/history`、`/help`。终端 `Ctrl+C` 可取消活动任务，`/quit` 关闭客户端 |
+| 插件 | `/install /绝对路径/包.tgz`、`/plugins`、`/enable --trust 包标识`、`/disable`、`/rollback --trust`。详见[外部包开发](docs/alpha.md#社区插件) |
 
-首选 Node.js 26 LTS 子进程运行预构建的 ES 模块。CordiAct 计划随 Linux 发行包交付匹配的运行环境。社区作者可以用 npm 生态开发，用户不必自己准备 Rust 和 TypeScript 工具链。**启用可执行的第三方 TS 插件需要信任其代码和依赖。** 进程分离便于恢复故障，同一系统用户下的原生权限仍需单独评估。
+SiWC 实现使用[开源客户端官方直连流程](https://developers.openai.com/siwc/token-sharing-open-source)。公开 CI 使用本地替身，真实账号、套餐推理与手机端浏览器回调需单独验收。命令和第三方进程可能访问项目以外的文件与网络。请使用独立、可信的用户环境。
 
-编程体验参考 [Claude Code](https://code.claude.com/docs/en/how-claude-code-works)，插件组合借鉴 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/architecture.zh.md)。CordiAct 自研编程循环，使用 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) 直连符合条件的模型。独立 API Key 路线由用户选择。
+## 从源码开发
 
-## 设计文档
+Linux 上使用 Rust 1.101.0、Node.js 26.15.1、pnpm 11.28.5、Python 3.11+、C/C++ 工具链、CMake 和 pkg-config。`scripts/node.sh 目标目录` 可按架构下载并校验官方 Node 发行物。若使用自定义工具目录，先将其 `bin` 加入 `PATH`。
 
-| 要做的决定 | 读这里 |
-| --- | --- |
-| 谁负责一次编程回合，中断后可以恢复什么 | [总体架构与执行模型](docs/architecture.md) |
-| Rust 与 TypeScript 怎样通信，谁拥有最终状态 | [Agent 进程与底座协议](docs/agent-runtime.md) |
-| 如何装配插件，替换整个编程循环 | [插件系统](docs/plugins.md) |
-| 社区作者怎样用一个包扩展两个界面，如何测试和发布 | [TypeScript 插件作者指南与 SDK 设计](docs/plugin-sdk.md) |
-| 两个界面怎样接管同一任务，谁可以批准操作 | [终端与图形工作台](docs/clients.md) |
-| 如何登录、使用 ChatGPT 套餐、切换账号和退出 | [SiWC 与模型适配](docs/siwc.md) |
-| 宿主已有能力、登录回调、来宾内安装和离线分发 | [与 CordiHost 并行开发的接口约定](docs/cordihost.md) |
-| 为什么选择这套运行时、插件框架和前端 | [技术栈与取舍](docs/technology.md) |
-| 怎样验收可替换性、资源占用与中断恢复 | [实施顺序与验收](docs/verification.md) |
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm check
+pnpm build
+pnpm run pack:example
+cargo build --locked -j1 --workspace
+target/debug/cordiact -C examples/blank-lines
+```
 
-首发目标为普通 Linux x86_64 和 CordiHost 的 Debian ARM64 来宾。Android 本机兼容终端使用 Bionic，需单独评估 Rust 与 JavaScript 运行环境。CordiHost 与 CordiAct 各自发版，用户可以卸下 Agent 或换用其他工具。
+`pnpm run pack:example` 会在仓库之外，使用独立打包的 [SDK](packages/sdk) 与 [testkit](packages/testkit) 编译并测试 [test-first](examples/test-first)。归档输出到 `artifacts/`。目前没有向公共 npm 注册源发布这些包。
 
-## 许可证
+## 设计与验收
 
-[Apache License 2.0](LICENSE)
+架构基线 0.2 描述目标和后续工作，已实现部分以[当前实现说明](docs/alpha.md)和对应提交的 Actions 结果为准。
+
+- [总体架构](docs/architecture.md) · [Rust 与 TS 协议](docs/agent-runtime.md) · [技术选型](docs/technology.md)
+- [插件机制](docs/plugins.md) · [SDK 设计](docs/plugin-sdk.md) · [两个客户端](docs/clients.md)
+- [SiWC](docs/siwc.md) · [CordiHost 边界](docs/cordihost.md) · [验收计划](docs/verification.md)
+
+编程体验参考 [Claude Code](https://code.claude.com/docs/en/how-claude-code-works)，插件组合借鉴 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。CordiAct 自研循环和授权执行链，不依赖这两个产品运行。

@@ -1,0 +1,13 @@
+{
+  "name": "@cordiact/agent",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cordiact/sdk": "workspace:*",
+    "@deepseek-ai/cordis": "4.3.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@cordiact/testkit": "workspace:*"
+  }
+}

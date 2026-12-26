@@ -1,0 +1,7 @@
+{
+  "api": 1,
+  "id": "test-first",
+  "entry": "plugin.mjs",
+  "provides": ["loop"],
+  "capabilities": ["read", "write", "command"]
+}

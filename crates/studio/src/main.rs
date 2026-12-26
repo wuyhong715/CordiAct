@@ -1,0 +1,316 @@
+#![forbid(unsafe_code)]
+mod design;
+mod screen;
+use clap::Parser;
+use cordiact_protocol::{
+    Command, Event, Link, Mode, Notice, Project, Request, USAGE, View, id, input, open_browser,
+    visible,
+};
+use design::Ui;
+use iced::{
+    Size, Subscription, Task, Theme, keyboard,
+    widget::{operation, text_editor},
+    window,
+};
+use std::path::Path;
+
+#[derive(Parser, Clone)]
+#[command(version, about = "CordiAct 图形工作台")]
+struct Args {
+    #[command(flatten)]
+    project: Project,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Pane {
+    Chat,
+    Plugins,
+    Account,
+    Actions,
+    Details,
+    Help,
+    Open,
+    History,
+    Text(String),
+    Navigation,
+}
+#[derive(Clone, Debug)]
+enum Msg {
+    Poll,
+    Resize(f32),
+    Edit(text_editor::Action),
+    Submit,
+    Fill(String),
+    Send(String),
+    Pane(Pane),
+    Cancel,
+    Takeover,
+    Decide(String, bool),
+    Mode(Mode),
+    Usage,
+    Copy(String),
+    New,
+    Open(String),
+    Page(usize),
+    Scroll(bool),
+    Earlier,
+    Retry,
+    Escape,
+}
+
+struct Studio {
+    project: Project,
+    link: Link,
+    data: View,
+    editor: text_editor::Content,
+    notice: String,
+    closed: bool,
+    pane: Pane,
+    open: String,
+    history: Vec<Event>,
+    page: usize,
+    width: f32,
+    follow: bool,
+}
+
+impl Studio {
+    fn new(project: Project) -> (Self, Task<Msg>) {
+        let (mut wake, events) = iced::futures::channel::mpsc::channel(1);
+        let link = Link::notifying(project.clone(), "gui", move || {
+            let _ = wake.try_send(());
+        });
+        (
+            Self {
+                link,
+                project,
+                data: View::default(),
+                editor: text_editor::Content::new(),
+                notice: String::new(),
+                closed: false,
+                pane: Pane::Chat,
+                history: vec![],
+                page: 0,
+                width: 1000.,
+                open: String::new(),
+                follow: true,
+            },
+            Task::batch([operation::focus("prompt"), Task::run(events, |_| Msg::Poll)]),
+        )
+    }
+    fn project_name(&self) -> String {
+        Path::new(&self.data.root)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(visible)
+            .unwrap_or_else(|| "工作区".into())
+    }
+    fn send(&mut self, request: anyhow::Result<Request>) {
+        if let Err(error) = request.and_then(|r| self.link.send(r)) {
+            self.notice = visible(&error.to_string());
+        }
+    }
+    fn lines(&mut self, line: String) -> Task<Msg> {
+        let v = &self.data;
+        self.notice.clear();
+        let message = match line.trim() {
+            "/account" => Some(Pane::Account),
+            "/plugins" => Some(Pane::Plugins),
+            "/status" => Some(Pane::Details),
+            "/help" => Some(Pane::Help),
+            "/usage" => return self.update(Msg::Usage),
+            _ => None,
+        };
+        if let Some(pane) = message {
+            self.editor = text_editor::Content::new();
+            return self.update(Msg::Pane(pane));
+        }
+        if let Err(e) = input(v, &line).and_then(|r| self.link.send(r)) {
+            self.notice = visible(&e.to_string());
+            return Task::none();
+        }
+        self.editor = text_editor::Content::new();
+        if !matches!(
+            line.trim(),
+            "/models" | "/login" | "/logout" | "/login-cancel" | "/history"
+        ) {
+            self.pane = Pane::Chat;
+        }
+        self.follow = true;
+        Task::batch([operation::focus("prompt"), operation::snap_to_end("chat")])
+    }
+    fn tick(&mut self) -> Task<Msg> {
+        let mut tasks = vec![];
+        while let Some(notice) = self.link.poll() {
+            match notice {
+                Notice::View(view) => {
+                    let active = &self.data;
+                    let changed = active.session != view.session || active.root != view.root;
+                    if changed {
+                        self.project.workspace = (&view.root).into();
+                        self.project.session = view.session.clone();
+                        self.pane = Pane::Chat;
+                        self.history.clear();
+                        self.follow = true;
+                        self.editor = text_editor::Content::new();
+                        tasks.push(operation::focus("prompt"));
+                    }
+                    let ticket = |v: &View| {
+                        v.pending
+                            .as_ref()
+                            .map(|a| (a.ticket.clone(), a.operation.clone()))
+                    };
+                    if ticket(active) != ticket(&view) {
+                        self.page = 0;
+                        self.pane = Pane::Chat;
+                        self.follow = true;
+                        tasks.push(operation::snap_to(
+                            "review",
+                            operation::RelativeOffset::START,
+                        ));
+                        if view.pending.is_none() {
+                            tasks.push(operation::focus("prompt"));
+                        }
+                    }
+                    if self.follow && self.pane == Pane::Chat && view.pending.is_none() {
+                        tasks.push(operation::snap_to_end("chat"));
+                    }
+                    self.data = *view;
+                }
+                Notice::Info(s) => self.notice = s,
+                Notice::History(events) => {
+                    if events.is_empty() {
+                        self.notice = "已到达最早一条记录".into();
+                    } else {
+                        self.history = events;
+                        self.pane = Pane::History;
+                        tasks.push(operation::snap_to_end("panel"));
+                    }
+                }
+                Notice::Login(url) => {
+                    if open_browser(&url).is_err() {
+                        self.pane = Pane::Text(format!(
+                            "无法打开系统浏览器，请在同机浏览器中打开以下链接。此链接只供本次授权，请勿转发。\n\n{url}"
+                        ));
+                    } else {
+                        self.pane = Pane::Account;
+                    }
+                }
+                Notice::Disconnected(msg) => {
+                    self.closed = true;
+                    self.data.pending = None;
+                    self.notice = msg;
+                }
+            }
+        }
+        Task::batch(tasks)
+    }
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let v = &self.data;
+        match msg {
+            Msg::Poll => return self.tick(),
+            Msg::Resize(width) => self.width = width,
+            Msg::Retry => {
+                return {
+                    let (new, task) = Self::new(self.project.clone());
+                    *self = new;
+                    task
+                };
+            }
+            Msg::Scroll(follow) => self.follow = follow,
+            Msg::Edit(action) => self.editor.perform(action),
+            Msg::Fill(s) => {
+                self.editor = text_editor::Content::with_text(&s);
+                self.editor
+                    .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                self.pane = Pane::Chat;
+                self.notice.clear();
+                return operation::focus("prompt");
+            }
+            Msg::Submit => return self.lines(self.editor.text()),
+            Msg::Send(s) => return self.lines(s),
+            Msg::Pane(pane) => {
+                if pane == Pane::Open {
+                    self.open = v.root.clone();
+                }
+                let focus = match pane {
+                    Pane::Open => operation::focus("workspace"),
+                    Pane::Chat => operation::focus("prompt"),
+                    _ => operation::snap_to("panel", operation::RelativeOffset::START),
+                };
+                self.pane = pane;
+                self.notice.clear();
+                return focus;
+            }
+            Msg::Escape => {
+                self.notice.clear();
+                self.pane = Pane::Chat;
+                return operation::focus("prompt");
+            }
+            Msg::Takeover => self.send(Ok(v.takeover())),
+            Msg::Mode(mode) => self.send(Ok(v.control(Command::Mode { mode }))),
+            Msg::Cancel => self.send(v.cancel().map(|c| v.control(c))),
+            Msg::Decide(ticket, allow) => {
+                if v.pending.as_ref().is_some_and(|p| p.ticket == ticket) && v.owner {
+                    self.send(Ok(v.control(Command::Decide { ticket, allow })));
+                }
+            }
+            Msg::Usage => {
+                if open_browser(USAGE).is_err() {
+                    self.notice = USAGE.into();
+                }
+            }
+            Msg::Copy(text) => return iced::clipboard::write(text),
+            Msg::New => return self.lines(format!("/resume session-{}", &id()[..6])),
+            Msg::Open(s) => self.open = s,
+            Msg::Earlier => {
+                let page = if self.pane == Pane::History {
+                    &self.history
+                } else {
+                    &v.events
+                };
+                self.send(Ok(Request::History {
+                    before: page.first().map(|e| e.seq.clone()).unwrap_or_default(),
+                }));
+            }
+            Msg::Page(page) => {
+                self.page = page;
+                return operation::snap_to("review", operation::RelativeOffset::START);
+            }
+        }
+        Task::none()
+    }
+    fn subscriptions(&self) -> Subscription<Msg> {
+        Subscription::batch([
+            window::resize_events().map(|(_, s)| Msg::Resize(s.width)),
+            keyboard::listen().filter_map(|e| match e {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                } => Some(Msg::Escape),
+                _ => None,
+            }),
+        ])
+    }
+    fn view(&self) -> Ui<'_> {
+        self.screen()
+    }
+}
+fn main() -> iced::Result {
+    let project = Args::parse().project;
+    iced::application(
+        move || Studio::new(project.clone()),
+        Studio::update,
+        Studio::view,
+    )
+    .title("CordiAct")
+    .theme(|_: &Studio| Theme::Light)
+    .window(window::Settings {
+        size: Size::new(1000., 596.),
+        min_size: Some(Size::new(534., 380.)),
+        position: window::Position::Centered,
+        ..Default::default()
+    })
+    .subscription(Studio::subscriptions)
+    .antialiasing(true)
+    .run()
+}

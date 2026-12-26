@@ -1,0 +1,325 @@
+//! One live plugin composition at a time. The pool lock is also the fair,
+//! cancellation-aware task queue for the memory-constrained guest.
+use crate::{
+    io,
+    model::{Conversation, STEPS},
+    operation::Operation,
+    plugins::{self, Extensions, Packages},
+    session::Run,
+};
+use anyhow::{Context, Result, bail, ensure};
+use cordiact_protocol::{Catalog, Settings, id, visible};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    env, fs, os::fd::OwnedFd, os::unix::net::UnixStream as Pipe, path::PathBuf, process::Stdio,
+    sync::RwLock, time::Duration,
+};
+use tokio::{
+    io::BufReader,
+    net::UnixStream,
+    process::{Child, Command},
+    sync::Mutex,
+    time::timeout,
+};
+
+pub struct Runtime {
+    node: PathBuf,
+    agent: PathBuf,
+    pub default: Catalog,
+    pub pool: Mutex<Option<Worker>>,
+    active: RwLock<Option<(String, u32)>>,
+}
+impl Runtime {
+    pub fn find() -> Result<Self> {
+        let exe = env::current_exe()?;
+        let bin = exe.parent().context("无法定位程序目录")?;
+        let shipped = bin.join("../lib/cordiact");
+        let dist = if shipped.join("agent.mjs").is_file() {
+            shipped
+        } else if cfg!(debug_assertions) || env::var_os("CORDIACT_DEV_DIST").is_some() {
+            env::var_os("CORDIACT_DEV_DIST")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist"))
+        } else {
+            bail!("缺少 lib/cordiact/agent.mjs，请重新安装完整发行包")
+        };
+        let agent = dist
+            .join("agent.mjs")
+            .canonicalize()
+            .context("开发环境请先运行 pnpm build")?;
+        let node = if dist.join("node").is_file() {
+            dist.join("node")
+        } else if let Some(path) = env::var_os("CORDIACT_NODE") {
+            PathBuf::from(path)
+        } else if cfg!(debug_assertions) || env::var_os("CORDIACT_DEV_DIST").is_some() {
+            env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("node"))
+                .find(|p| p.is_file())
+                .context("找不到 Node.js 26")?
+        } else {
+            bail!("发行包缺少 Node.js")
+        };
+        ensure!(node.is_absolute(), "请用绝对路径指定 Node");
+        let default = serde_json::from_slice(&fs::read(dist.join("catalog.json"))?)?;
+        plugins::validate(&default)?;
+        Ok(Self {
+            node: node.canonicalize()?,
+            agent,
+            default,
+            pool: Mutex::new(None),
+            active: RwLock::new(None),
+        })
+    }
+    pub fn pid(&self, generation: &str) -> Option<u32> {
+        self.active
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|(g, _)| g == generation)
+            .map(|(_, id)| *id)
+    }
+    pub async fn release(&self, slot: &mut Option<Worker>) {
+        *self.active.write().unwrap() = None;
+        if let Some(mut previous) = slot.take() {
+            let _ = timeout(Duration::from_millis(350), async {
+                previous.notify("agent.dispose").await?;
+                previous.child.wait().await?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+        }
+    }
+    pub async fn ensure<'a>(
+        &self,
+        slot: &'a mut Option<Worker>,
+        packages: &Packages,
+        settings: &Settings,
+        generation: &str,
+    ) -> Result<&'a mut Worker> {
+        let reuse = if let Some(current) = slot.as_mut() {
+            current.generation == generation && current.child.try_wait()?.is_none()
+        } else {
+            false
+        };
+        if !reuse {
+            self.release(slot).await;
+            let ext = packages.prepare(&settings.extensions)?;
+            let worker = timeout(
+                Duration::from_secs(8),
+                self.start(ext, settings, generation),
+            )
+            .await
+            .context("插件启动超时")??;
+            *self.active.write().unwrap() =
+                worker.child.id().map(|pid| (generation.to_string(), pid));
+            *slot = Some(worker);
+        }
+        slot.as_mut().context("Agent 未就绪")
+    }
+    async fn start(
+        &self,
+        ext: Extensions,
+        settings: &Settings,
+        generation: &str,
+    ) -> Result<Worker> {
+        let (parent, child) = Pipe::pair()?;
+        parent.set_nonblocking(true)?;
+        let stream = UnixStream::from_std(parent)?;
+        let mut command = Command::new(&self.node);
+        command
+            .env_clear()
+            .env("LANG", "C.UTF-8")
+            .current_dir(self.agent.parent().context("缺少 Agent 目录")?)
+            .kill_on_drop(true)
+            .process_group(0)
+            .arg("--permission")
+            .arg("--max-old-space-size=160");
+        for module in &ext.paths {
+            let p = module.to_str().context("插件路径不是 UTF-8")?;
+            ensure!(!p.contains(['*', ',']), "插件路径含权限通配符");
+            command.arg(format!("--allow-fs-read={p}"));
+        }
+        let child = command
+            .arg(&self.agent)
+            .stdin(Stdio::from(OwnedFd::from(child)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("无法启动 Node 26")?;
+        let mut worker = Worker {
+            child,
+            ext,
+            generation: generation.into(),
+            io: BufReader::new(stream),
+            catalog: Catalog::default(),
+        };
+        let init = json!({"version":1,"noLoop":settings.no_loop,"extensions":worker.ext.values});
+        let key = worker.send("agent.initialize", init).await?;
+        let frame = io::read_frame(&mut worker.io)
+            .await
+            .context("Agent 握手失败，请核对 Node.js 26 和插件入口")?;
+        let result = response(frame, &key)?;
+        ensure!(result["version"] == 1, "Agent 协议版本不匹配");
+        worker.catalog = serde_json::from_value(result)?;
+        plugins::validate(&worker.catalog)?;
+        Ok(worker)
+    }
+}
+
+fn response(mut frame: Value, key: &str) -> Result<Value> {
+    ensure!(
+        frame["id"] == key && frame.get("method").is_none(),
+        "Agent 响应顺序错误"
+    );
+    if let Some(error) = frame.get("error") {
+        let message = error["message"].as_str().unwrap_or("Agent 任务失败");
+        bail!("{}", visible(&message[..message.floor_char_boundary(2048)]));
+    }
+    ensure!(frame["result"].is_object(), "缺少有效的 Agent 结果");
+    Ok(frame["result"].take())
+}
+pub struct Worker {
+    pub child: Child,
+    io: BufReader<UnixStream>,
+    pub ext: Extensions,
+    pub generation: String,
+    pub catalog: Catalog,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, tag = "method", content = "params")]
+enum Request {
+    #[serde(rename = "operation.propose")]
+    Operation {
+        turn: String,
+        key: String,
+        operation: Operation,
+    },
+    #[serde(rename = "model.request")]
+    Model { turn: String, input: Value },
+    #[serde(rename = "turn.progress")]
+    Progress {
+        turn: String,
+        text: String,
+        kind: String,
+    },
+}
+impl Worker {
+    async fn send(&mut self, method: &str, params: Value) -> Result<String> {
+        let key = id();
+        io::write_frame(
+            self.io.get_mut(),
+            &json!({"jsonrpc":"2.0","id":key,"method":method,"params":params}),
+        )
+        .await?;
+        Ok(key)
+    }
+    pub async fn notify(&mut self, method: &str) -> Result<()> {
+        io::write_frame(
+            self.io.get_mut(),
+            &json!({"jsonrpc":"2.0","method":method,"params":{}}),
+        )
+        .await
+    }
+    pub async fn execute(&mut self, run: &Run) -> Result<String> {
+        let session = &run.session;
+        let settings = &run.config.settings;
+        ensure!(
+            self.catalog == run.config.catalog,
+            "插件目录已变化，使用 /reload 重新核对"
+        );
+        run.controller().await?;
+        let history = session.store.history(&run.id).await?;
+        let mcp = if settings.mode == cordiact_protocol::Mode::Code && self.ext.permits("mcp") {
+            session
+                .mcp
+                .lock()
+                .await
+                .as_ref()
+                .map(|server| server.specs())
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let task = json!({"id":run.id,"prompt":run.prompt,"history":history,"mode":settings.mode,"provider":settings.provider,"model":settings.model,"action":run.action,"mcp":mcp,"maxSteps":STEPS,
+            "capabilities":self.ext.grants});
+        session.phase("处理中").await;
+        let key = self.send("turn.start", task).await?;
+        let mut conversation = Conversation::default();
+        let mut calls = 0;
+        for _ in 0..256 {
+            let mut frame = tokio::select! {
+                biased;
+                _=run.cancel.cancelled()=>bail!("已取消"),
+                r=timeout(Duration::from_secs(60),io::read_frame(&mut self.io))=>r.context("Agent 长时间无响应")??,
+            };
+            if frame.get("method").is_none() {
+                let v = response(frame, &key)?;
+                let text = v["answer"].as_str().context("Agent 未返回结果")?;
+                ensure!(
+                    !text.trim().is_empty() && text.len() <= 144 * 1024,
+                    "Agent 返回空结果或内容过长"
+                );
+                return Ok(text.into());
+            }
+            let request_id = frame["id"].take();
+            ensure!(
+                request_id
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && id.len() <= 64),
+                "Agent 请求 ID 无效"
+            );
+            let obj = frame.as_object_mut().context("需要请求对象")?;
+            obj.remove("id");
+            obj.remove("jsonrpc");
+            let request: Request =
+                serde_json::from_value(frame).context("Agent 通道不支持此请求")?;
+            run.controller().await?;
+            let result = match request {
+                Request::Progress { turn, text, kind } => {
+                    ensure!(
+                        turn == run.id
+                            && matches!(kind.as_str(), "progress" | "plan")
+                            && text.len() <= 128 * 1024,
+                        "Agent 进度无效"
+                    );
+                    session.store.event(&run.id, &kind, &text).await?;
+                    session.touch();
+                    Value::Null
+                }
+                Request::Operation {
+                    turn,
+                    key,
+                    operation,
+                } => {
+                    ensure!(
+                        turn == run.id
+                            && !key.is_empty()
+                            && key.len() <= 192
+                            && !key.chars().any(char::is_control),
+                        "操作标识无效"
+                    );
+                    calls += 1;
+                    ensure!(calls <= 96, "已达工具调用上限");
+                    let receipt = run.perform(self, &key, operation).await?;
+                    serde_json::to_value(receipt)?
+                }
+                Request::Model { turn, input } => {
+                    ensure!(
+                        turn == run.id && self.ext.permits("model"),
+                        "当前组合未授权推理"
+                    );
+                    run.infer(&mut conversation, input).await?
+                }
+            };
+            ensure!(!run.cancel.is_cancelled(), "已取消");
+            io::write_frame(
+                self.io.get_mut(),
+                &json!({"jsonrpc":"2.0","id":request_id,"result":result}),
+            )
+            .await?;
+        }
+        bail!("Agent 请求次数超出限制")
+    }
+}

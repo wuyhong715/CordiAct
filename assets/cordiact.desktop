@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=CordiAct
+GenericName=Coding Agent
+GenericName[zh_CN]=编程工作台
+Comment=Review changes and run tasks in a local project
+Comment[zh_CN]=在本地项目中计划、审查和验证代码改动
+Exec="@PREFIX@/bin/cordiact-gui"
+Icon=cordiact
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=false
