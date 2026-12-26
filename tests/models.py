@@ -140,6 +140,21 @@ class Models(unittest.TestCase):
         self.assertEqual(c.snapshot()["settings"]["provider"], "api")
         self.assertEqual(len(self.requests), 1)
 
+    def test_missing_executable_is_a_confirmed_failure(self):
+        c = self.c
+        c.control("mode", mode="code")
+        self.reply = lambda _, n: tool("missing", "run_command", program="no-such-cordi-tool",
+                                      args=[]) if n == 1 else text("tool unavailable")
+        c.start("check local tool")
+        self.assertIn("no-such-cordi-tool", c.pending()["preview"])
+        c.decide()
+        self.assertEqual(c.ended()["text"], "tool unavailable")
+        receipt = json.loads(self.requests[-1][2]["messages"][-1]["content"])
+        self.assertEqual(receipt["status"], "failed")
+        self.assertIsNone(receipt["value"]["exit_code"])
+        self.assertIn("未启动", receipt["value"]["reason"])
+        self.assertNotIn("unknown", [event["kind"] for event in c.view["events"]])
+
     def test_local_mcp(self):
         c = self.c
         server = str(Path(__file__).with_name("stdio_server.py").resolve())
@@ -190,6 +205,51 @@ class Models(unittest.TestCase):
         c.start("", "follow-plan")
         self.assertIn("请先", c.ended()["text"])
         self.assertEqual(len(self.requests), 1)
+
+    def test_paged_directories_and_nested_project_instructions(self):
+        c = self.c
+        root = self.p.ws
+        area = root / "lib"
+        area.mkdir()
+        for folder in (root, area):
+            for number in range(204):
+                (folder / f"00-{number:03}").touch()
+        (root / "AGENTS.md").write_text("root project guidance")
+        (area / "AGENTS.md").write_text("nested project guidance")
+        (area / "sample.txt").write_text("one specific file")
+        (root / "empty.txt").touch()
+        (root / "long file.txt").write_text("test-line\n" * 500 + "last line")
+        c.start("", "inspect")
+        page = c.ended()["text"]
+        self.assertIn("root project guidance", page)
+        self.assertIn("/inspect --offset=200", page)
+        self.assertNotIn("long file.txt", page)
+        c.start("--offset=200", "inspect")
+        self.assertIn("long file.txt", c.ended()["text"])
+        c.start("empty.txt", "read")
+        empty = c.ended()
+        self.assertEqual(empty["kind"], "assistant")
+        self.assertIn("文件为空", empty["text"])
+        c.start("long file.txt", "read")
+        self.assertIn("/read --line=501 long file.txt", c.ended()["text"])
+        c.start("--line=501 long file.txt", "read")
+        self.assertEqual(c.ended()["text"], "last line")
+        c.start("test-line", "search")
+        self.assertIn("结果不完整", c.ended()["text"])
+        self.assertEqual(self.requests, [])
+        self.reply = lambda _, n: tool("one", "read_file", path="lib/sample.txt",
+                                      start_line=1, count=20) if n == 1 else text("done")
+        c.start("read the example")
+        self.assertEqual(c.ended()["text"], "done")
+        self.assertEqual(len(self.requests), 2)
+        first = self.requests[0][2]["messages"]
+        self.assertIn("root project guidance", first[0]["content"])
+        self.assertNotIn("nested project guidance", json.dumps(first))
+        final = self.requests[-1][2]["messages"]
+        result = json.loads(final[-1]["content"])["value"]
+        self.assertEqual(result["project_instructions"], [
+            {"path": "lib/AGENTS.md", "text": "nested project guidance", "truncated": False}
+        ])
 
     def test_context_excludes_local_actions_failed_turns_and_other_destinations(self):
         c = self.c

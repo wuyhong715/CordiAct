@@ -24,6 +24,8 @@ export type Operation =
       start_line?: number;
       count?: number;
       frontmatter?: boolean;
+      /** A missing ordinary file yields { missing: true }. Other errors still fail. */
+      optional?: boolean;
     }
   | { kind: "search"; path: string; query: string }
   | { kind: "changes"; checkpoint?: string }

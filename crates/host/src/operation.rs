@@ -27,6 +27,7 @@ pub enum Operation {
         start_line: Option<usize>,
         count: Option<usize>,
         frontmatter: Option<bool>,
+        optional: Option<bool>,
     },
     Search {
         path: String,
@@ -61,7 +62,7 @@ pub enum Operation {
 enum Prepared {
     Read(Value),
     Change(Change),
-    Command(String, Vec<String>),
+    Command(String, Vec<String>, process::ToolEnvironment),
     Mcp(String, Value),
 }
 impl Operation {
@@ -108,15 +109,21 @@ impl Operation {
                 start_line,
                 count,
                 frontmatter,
+                optional,
             } => {
                 if frontmatter.unwrap_or(false) {
                     ensure!(
-                        start_line.is_none() && count.is_none(),
-                        "技能头不能指定页码"
+                        start_line.is_none() && count.is_none() && !optional.unwrap_or_default(),
+                        "技能头不能指定页码或使用可选读取"
                     );
                     Read(w.frontmatter(&path)?)
                 } else {
-                    Read(w.read(&path, start_line.unwrap_or(1), count.unwrap_or(500))?)
+                    Read(w.read(
+                        &path,
+                        start_line.unwrap_or(1),
+                        count.unwrap_or(500),
+                        optional.unwrap_or_default(),
+                    )?)
                 }
             }
             Self::Search { path, query } => Read(w.search(&path, &query)?),
@@ -129,7 +136,7 @@ impl Operation {
             } => Change(w.edit(path, &revision, &old_text, &new_text)?),
             Self::Command { program, args } => {
                 process::validate(&program, &args)?;
-                Command(program, args)
+                Command(program, args, process::ToolEnvironment::configured()?)
             }
             Self::Mcp {
                 server,
@@ -155,7 +162,7 @@ impl Prepared {
         let preview = match self {
             Self::Read(_) => return Ok(None),
             Self::Change(c) => format!("工作区  {}\n{}\n\n{}", w.root.display(), c.base(), c.diff),
-            Self::Command(program, args) => process::preview(w, program, args)?,
+            Self::Command(program, args, env) => process::preview(w, program, args, env)?,
             Self::Mcp(tool, args) => {
                 let lock = session.mcp.lock().await;
                 let server = lock.as_ref().context("未启用 MCP 服务")?;
@@ -202,8 +209,8 @@ impl Prepared {
                     }
                 })
             }
-            Self::Command(program, args) => {
-                let value = process::run(&workspace, &program, &args, &run.cancel).await?;
+            Self::Command(program, args, env) => {
+                let value = process::run(&workspace, &program, &args, &env, &run.cancel).await?;
                 let ok = value["exit_code"] == 0 && value["reason"] == "";
                 Ok(Receipt::new(
                     op,
@@ -244,11 +251,15 @@ impl Prepared {
 fn summary(label: &str, r: &Receipt) -> String {
     let v = &r.value;
     if let Some(out) = v["stdout"].as_str() {
-        let code = v["exit_code"]
-            .as_i64()
-            .map_or_else(|| format!("信号 {}", v["signal"]), |n| n.to_string());
+        let code = if let Some(n) = v["exit_code"].as_i64() {
+            format!("退出码 {n}")
+        } else if let Some(signal) = v["signal"].as_i64() {
+            format!("信号 {signal}")
+        } else {
+            String::new()
+        };
         return format!(
-            "{label} · 退出码 {code}  {}\n{out}{}",
+            "{label} · {code}  {}\n{out}{}",
             v["reason"].as_str().unwrap_or_default(),
             v["stderr"].as_str().unwrap_or_default()
         );

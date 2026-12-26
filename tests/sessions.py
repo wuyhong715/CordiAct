@@ -364,6 +364,37 @@ class Sessions(unittest.TestCase):
         with self.assertRaises(RpcError):
             a.control("enable", package=key, trust=True)
 
+    def test_approved_commands_use_reviewed_development_directories_only(self):
+        p = self.p
+        p.stop()
+        directory = p.root / "local tools"
+        directory.mkdir()
+        tool = directory / "sample-check"
+        tool.write_text("#!/bin/sh\nprintf 'project helper %s\\n' \"$HOME\"\n"
+                        "test -z \"$CORDIACT_API_KEY$OPENAI_API_KEY$CORDIACT_HOME$EXTRA_DATA\" || exit 42\n")
+        tool.chmod(0o755)
+        p.env.update(CORDIACT_TOOL_PATH=str(directory), CORDIACT_TOOL_HOME=str(p.root),
+                     CORDIACT_API_KEY="dummy", OPENAI_API_KEY="dummy", EXTRA_DATA="dummy")
+        p.run()
+        c = Client(p)
+        c.control("mode", mode="code")
+        c.start("sample-check", "run")
+        preview = c.pending()["preview"]
+        self.assertIn("PATH  " + str(directory) + ":/usr/local/bin:/usr/bin:/bin", preview)
+        self.assertIn("HOME  " + str(p.root), preview)
+        self.assertNotIn("dummy", preview)
+        c.decide()
+        result = c.ended()["text"]
+        self.assertIn("退出码 0", result)
+        self.assertIn("project helper " + str(p.root), result)
+        p.stop()
+        p.env["CORDIACT_TOOL_PATH"] = "relative:/bin"
+        p.run()
+        c = Client(p)
+        c.start("sample-check", "run")
+        self.assertIn("绝对路径", c.ended()["text"])
+        self.assertIsNone(c.view["pending"])
+
     def test_skill_metadata_is_separate_from_the_body(self):
         p = self.p.ws / ".agents/skills/explain"
         p.mkdir(parents=True)

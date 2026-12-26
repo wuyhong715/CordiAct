@@ -6,9 +6,11 @@
 
 Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上下文、模型适配、工具、技能与双端动作由 TypeScript 插件提供。官方循环和社区循环使用[同一套 SDK](packages/sdk/src/index.ts)，更换循环无需重编底座或客户端。原 Android 项目已迁至 [CordiPure](https://github.com/wuyhong715/CordiPure)。
 
-![在工作台接管终端发起的任务，检查 parser.py 的修改并逐项批准](docs/images/approval.png)
+| 终端 | 独立图形工作台 |
+| --- | --- |
+| [![终端中审阅 parser.py 的修改](docs/images/terminal.png)](docs/images/terminal.png) | [![工作台接管终端发起的任务，展示同一个修改](docs/images/approval.png)](docs/images/approval.png) |
 
-[工作台首页](docs/images/workbench.png) · 截图来自 [Linux ARM64 双端测试](https://github.com/wuyhong715/CordiAct/actions/runs/51984260790)。模型由本地服务模拟，文件修改和测试在真实项目副本中执行。
+两端审阅相同的示例修复。终端截图来自[本地 XTerm 测试](tests/native.py)，使用离线的社区示例循环。工作台截图来自 [Linux ARM64 双端测试](https://github.com/wuyhong715/CordiAct/actions/runs/51984260790)，使用官方循环和本地模拟模型。两种循环都实际修改项目副本并运行单元测试。[查看工作台首页](docs/images/workbench.png)
 
 ## 安装与运行
 
@@ -65,7 +67,7 @@ cordiact -C "$example"
 | --- | --- |
 | ChatGPT 套餐 | `/login` 或「账号与模型 → Continue with ChatGPT」。登录后从 `/account` 选择获准模型，使用 `/model chatgpt 模型标识`。`/usage` 管理用量，`/logout` 退出。需要与底座共享本机回环的浏览器和符合条件的账号 |
 | 独立 API | 启动底座前设置 `CORDIACT_API_KEY`，可选设置 `CORDIACT_API_BASE` 和 `CORDIACT_API_MODEL`。使用 `/model api 模型名`。请求按对应服务商规则计费 |
-| 审查与执行 | `/plan` 只读，`/code` 允许提议编辑、命令和 MCP 操作。`/run 命令` 经审批调用 `/bin/sh -c`。命令拥有本机用户权限 |
+| 审查与执行 | `/plan` 只读，`/code` 允许提议编辑、命令和 MCP 操作。`/run 命令` 经审批调用 `/bin/sh -c`。命令拥有本机用户权限，可[配置开发工具目录](docs/alpha.md#在审批后使用开发工具) |
 | 计划 | `/set-plan 计划内容`、`/edit-plan`、`/outline` 和 `/follow-plan`。两端共享版本，按当前模式执行 |
 | 文件变更 | `/changes` 查看本会话的受控写入，`/changes 编号` 核对差异，`/restore 编号` 经审批恢复一次编辑。详见[恢复边界](docs/alpha.md#计划变更与恢复) |
 | 会话 | `/resume 名称`、`/takeover`、`/cancel`、`/status`、`/history`、`/help`。终端 `Ctrl+C` 可取消活动任务，`/quit` 关闭客户端 |

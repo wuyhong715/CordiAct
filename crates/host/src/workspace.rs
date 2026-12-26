@@ -227,12 +227,21 @@ impl Workspace {
         }
         bail!("技能元数据缺少结束分隔符")
     }
-    pub fn read(&self, path: &str, start_line: usize, count: usize) -> Result<Value> {
+    pub fn read(
+        &self,
+        path: &str,
+        start_line: usize,
+        count: usize,
+        optional: bool,
+    ) -> Result<Value> {
         ensure!(
             start_line > 0 && (1..=500).contains(&count),
             "起始行从 1 开始，每次最多 500 行"
         );
-        let file = self.snapshot(path)?.context("文件不存在")?;
+        let Some(file) = self.snapshot(path)? else {
+            ensure!(optional, "文件不存在");
+            return Ok(json!({"path":path, "missing":true}));
+        };
         let mut text = String::new();
         let mut lines = file
             .text
@@ -539,7 +548,8 @@ mod tests {
             "sub//file",
             "././../file",
         ] {
-            assert!(ws.read(path, 1, 10).is_err(), "{path}");
+            assert!(ws.read(path, 1, 10, false).is_err(), "{path}");
+            assert!(ws.read(path, 1, 10, true).is_err(), "{path}");
             assert!(ws.create(path.to_owned(), "fail".into()).is_err(), "{path}");
         }
         assert!(ws.search("redirect", "SECRET").is_err());
@@ -556,7 +566,7 @@ mod tests {
         assert!(change.diff.contains("+一"));
         ws.apply(change).unwrap();
         std::fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
-        let r = ws.read("src/example", 1, 1).unwrap();
+        let r = ws.read("src/example", 1, 1, false).unwrap();
         assert_eq!(r["next_line"], 2);
         let rev = r["revision"].as_str().unwrap();
         let change = ws.edit("src/example".into(), rev, "二", "第二行").unwrap();
@@ -579,7 +589,7 @@ mod tests {
         let change = ws.create("a".into(), "model".into()).unwrap();
         write(&target, "user").unwrap();
         assert!(ws.apply(change).is_err());
-        let rev = ws.read("a", 1, 20).unwrap()["revision"]
+        let rev = ws.read("a", 1, 20, false).unwrap()["revision"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -605,14 +615,16 @@ mod tests {
             format!("X{}\naaa", "汉".repeat(PAGE_LIMIT)),
         )
         .unwrap();
-        let r = ws.read("big", 1, 99).unwrap();
+        let r = ws.read("big", 1, 99, false).unwrap();
         assert_eq!(r["clipped_line"], true);
         assert_eq!(r["next_line"], 2);
         assert!(
             ws.edit("big".into(), r["revision"].as_str().unwrap(), "aa", "x")
                 .is_err()
         );
-        assert!(ws.read("big", 0, 2).is_err());
-        assert!(ws.read("big", usize::MAX, 1).is_ok());
+        assert!(ws.read("big", 0, 2, false).is_err());
+        assert!(ws.read("big", usize::MAX, 1, false).is_ok());
+        assert_eq!(ws.read("absent", 1, 1, true).unwrap()["missing"], true);
+        assert!(ws.read("absent", 1, 1, false).is_err());
     }
 }

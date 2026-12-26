@@ -62,6 +62,53 @@ def pss(pid):
 
 
 class Handoff(unittest.TestCase):
+    def test_terminal_window_review_and_results(self):
+        """Drive the installed terminal emulator so captures include the PTY."""
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        setup = Client(p)
+        enable(setup, PACKAGE)
+        setup.control("mode", mode="code")
+        setup.close()
+        monitor = Client(p, observe=True)
+        monitor.wait(lambda v: not v["controller"])
+        shots = Path(os.environ.get("CORDIACT_SHOTS", "artifacts/screens")) / "terminal"
+        shots.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen([
+            "xterm", "-geometry", "96x27+0+0", "-u8", "-fa", "DejaVu Sans Mono",
+            "-fw", "WenQuanYi Micro Hei Mono", "-fs", "12", "-fg", "#e2e9f0",
+            "-bg", "#111c27", "-tn", "xterm-256color", "-title", "CordiAct PTY",
+            "-e", BIN / "cordiact", "-C", p.ws
+        ], env=p.env)
+
+        def close():
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=5)
+
+        self.addCleanup(close)
+        window = x("search", "--sync", "--onlyvisible", "--name", "CordiAct PTY").splitlines()[0]
+        x("windowfocus", window)
+        monitor.wait(lambda v: v["controller"] == "tui")
+        time.sleep(.6)
+        capture(shots / "welcome.png")
+        x("type", "--delay", 24, "--", "Fix blank lines")
+        x("key", "Return")
+        for i, change in enumerate(("test_blank.py", "python3", "parser.py", "python3")):
+            gate = monitor.pending()
+            self.assertIn(change, gate["preview"])
+            time.sleep(.75)
+            capture(shots / f"approval-{i}.png")
+            x("key", "n", "n", "1", "Return")
+            monitor.wait(lambda v: not v["pending"] or v["pending"]["operation"] != gate["operation"])
+        self.assertIn("均通过", monitor.ended()["text"])
+        self.assertIn("if line.strip()", (p.ws / "parser.py").read_text())
+        time.sleep(.7)
+        capture(shots / "result.png")
+        x("key", "ctrl+d")
+        self.assertEqual(proc.wait(timeout=5), 0)
+
     def test_doctor_finds_display_and_skips_user_state(self):
         p = Project()
         self.addCleanup(p.close)

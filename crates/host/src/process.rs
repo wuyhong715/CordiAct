@@ -18,6 +18,48 @@ use tokio_util::sync::CancellationToken;
 
 pub const SECONDS: u64 = 120;
 const LIMIT: usize = 64 * 1024;
+const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// Capture the explicitly configured development directories once, before
+/// approval. The Node worker and MCP server have separate environments.
+pub struct ToolEnvironment {
+    path: String,
+    home: Option<String>,
+}
+impl ToolEnvironment {
+    pub fn configured() -> Result<Self> {
+        let setting = |key: &str| -> Result<Option<String>> {
+            let Some(raw) = std::env::var_os(key) else {
+                return Ok(None);
+            };
+            let value = raw
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("{key} 需要 UTF-8 路径"))?;
+            ensure!(
+                value.len() <= 4096
+                    && cordiact_protocol::visible(&value) == value
+                    && !value.contains('\n'),
+                "{key} 含不可显示字符或过长"
+            );
+            Ok(Some(value))
+        };
+        let mut path = SYSTEM_PATH.to_owned();
+        if let Some(extra) = setting("CORDIACT_TOOL_PATH")? {
+            ensure!(
+                std::env::split_paths(&extra).all(|part| part.is_absolute()),
+                "CORDIACT_TOOL_PATH 只能包含用冒号分隔的绝对路径"
+            );
+            path = format!("{extra}:{SYSTEM_PATH}");
+        }
+        let home = setting("CORDIACT_TOOL_HOME")?;
+        ensure!(
+            home.as_ref().is_none_or(|v| Path::new(v).is_absolute()),
+            "CORDIACT_TOOL_HOME 需要绝对路径"
+        );
+        Ok(Self { path, home })
+    }
+}
+
 pub fn validate(program: &str, args: &[String]) -> Result<()> {
     ensure!(
         !program.is_empty() && program.len() <= 2048 && !program.chars().any(char::is_control),
@@ -38,7 +80,7 @@ pub fn command(root: &Path, program: &str, args: &[String]) -> Command {
         .process_group(0)
         .kill_on_drop(true)
         .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("PATH", SYSTEM_PATH)
         .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C.UTF-8")
         .env("TERM", "dumb")
@@ -66,11 +108,18 @@ impl Drop for Group {
     }
 }
 
-pub fn preview(workspace: &Workspace, program: &str, args: &[String]) -> Result<String> {
+pub fn preview(
+    workspace: &Workspace,
+    program: &str,
+    args: &[String],
+    env: &ToolEnvironment,
+) -> Result<String> {
     validate(program, args)?;
     Ok(format!(
-        "进程将以当前 Linux 用户身份运行，可访问项目以外的数据和网络。\n目录  {}\n超时  {SECONDS} 秒\n程序  {}\n参数  {}",
+        "进程将以当前 Linux 用户身份运行，可访问项目以外的数据和网络。\n目录  {}\n超时  {SECONDS} 秒\nPATH  {}\nHOME  {}\n程序  {}\n参数  {}",
         workspace.root.display(),
+        env.path,
+        env.home.as_deref().unwrap_or("未传入"),
         serde_json::to_string(program)?,
         serde_json::to_string_pretty(args)?
     ))
@@ -98,14 +147,27 @@ pub async fn run(
     workspace: &Workspace,
     program: &str,
     args: &[String],
+    env: &ToolEnvironment,
     cancel: &CancellationToken,
 ) -> Result<Value> {
     validate(program, args)?;
     workspace.check_root()?;
     ensure!(!cancel.is_cancelled(), "已取消，未启动程序");
-    let mut child = command(&workspace.root, program, args)
-        .spawn()
-        .context("无法启动程序")?;
+    let mut cmd = command(&workspace.root, program, args);
+    cmd.env("PATH", &env.path);
+    if let Some(home) = &env.home {
+        cmd.env("HOME", home);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return Ok(json!({
+                "exit_code":null, "signal":null, "reason":"程序未启动",
+                "stdout":"", "stderr":format!("无法启动程序 {program}：{e}"),
+                "omitted_stdout":0,"omitted_stderr":0
+            }));
+        }
+    };
     let mut group = Group::of(&child);
     let stdout = child.stdout.take().context("缺少输出管道")?;
     let stderr = child.stderr.take().context("缺少错误管道")?;
@@ -156,7 +218,14 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let ws = Workspace::open(tmp.path())?;
         let args=vec!["-c".into(),"head -c 10485760 /dev/zero | tr '\\000' 'x'; head -c 10485760 /dev/zero | tr '\\000' 'y' >&2; exit 7".into()];
-        let result = run(&ws, "/bin/sh", &args, &CancellationToken::new()).await?;
+        let result = run(
+            &ws,
+            "/bin/sh",
+            &args,
+            &ToolEnvironment::configured()?,
+            &CancellationToken::new(),
+        )
+        .await?;
         assert_eq!(result["exit_code"], 7);
         assert_eq!(result["omitted_stdout"], 10485760 - LIMIT);
         assert_eq!(result["omitted_stderr"], 10485760 - LIMIT);
@@ -167,13 +236,17 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let ws = Workspace::open(tmp.path())?;
         let token = CancellationToken::new();
+        let env = ToolEnvironment::configured()?;
         let args = vec!["-c".into(), "sleep 30 & wait".into()];
         let (_, result) = tokio::join!(
             async {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 token.cancel();
             },
-            timeout(Duration::from_secs(3), run(&ws, "/bin/sh", &args, &token))
+            timeout(
+                Duration::from_secs(3),
+                run(&ws, "/bin/sh", &args, &env, &token)
+            )
         );
         assert_eq!(result??["reason"], "已取消");
         Ok(())
