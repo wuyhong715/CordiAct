@@ -81,7 +81,8 @@ def probe(target, info):
                 [target / program, "--version"], cwd="/", env=env,
                 stdin=subprocess.DEVNULL, timeout=15, text=True)
             check(version.strip() == expected, f"版本不匹配 {program}，未切换安装版本")
-        subprocess.run([target / "bin/cordiactd", "--probe"], cwd="/", env=env, timeout=20,
+        # Allow the host's 30-second cold-start deadline and process cleanup.
+        subprocess.run([target / "bin/cordiactd", "--probe"], cwd="/", env=env, timeout=40,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
     except (OSError, subprocess.SubprocessError) as error:
         raise SystemExit(

@@ -29,6 +29,10 @@ use tokio::{
     time::timeout,
 };
 
+// Concurrent cold starts on a two-core ARM guest can take over 15 seconds.
+// This covers initialization only. Running turns can cancel the handshake.
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct Runtime {
     node: PathBuf,
     agent: PathBuf,
@@ -107,12 +111,9 @@ impl Runtime {
         if !reuse {
             self.release(slot).await;
             let ext = packages.prepare(&settings.composition.extensions)?;
-            let worker = timeout(
-                Duration::from_secs(8),
-                self.start(ext, settings, generation, false),
-            )
-            .await
-            .context("插件启动超时")??;
+            let worker = timeout(START_TIMEOUT, self.start(ext, settings, generation, false))
+                .await
+                .context("插件启动超时")??;
             *self.active.write().unwrap() =
                 worker.child.id().map(|pid| (generation.to_string(), pid));
             *slot = Some(worker);
@@ -126,12 +127,9 @@ impl Runtime {
         generation: &str,
     ) -> Result<Worker> {
         let ext = packages.prepare(&settings.composition.extensions)?;
-        timeout(
-            Duration::from_secs(8),
-            self.start(ext, settings, generation, true),
-        )
-        .await
-        .context("独立 Agent 启动超时")?
+        timeout(START_TIMEOUT, self.start(ext, settings, generation, true))
+            .await
+            .context("独立 Agent 启动超时")?
     }
     async fn start(
         &self,

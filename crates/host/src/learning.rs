@@ -17,6 +17,9 @@ use std::{
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+// Keep room for two bounded inference calls even on a cold start.
+const JOB_TIMEOUT: Duration = crate::worker::START_TIMEOUT.saturating_add(Duration::from_secs(60));
+
 struct Active {
     scope: String,
     session: i64,
@@ -73,7 +76,7 @@ impl Session {
                 tokio::select! {
                     biased;
                     _=cancel.cancelled()=>{aborted=true;None}
-                    r=timeout(Duration::from_secs(65),session.generate(&job,config,&mut eligible))=>{
+                    r=timeout(JOB_TIMEOUT,session.generate(&job,config,&mut eligible))=>{
                         // The user already has their answer. Invalid output, a
                         // missing provider or a timeout degrades locally.
                         r.ok().and_then(Result::ok)

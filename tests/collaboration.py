@@ -247,6 +247,40 @@ class Local(unittest.TestCase):
         with self.assertRaises(RpcError):
             peer.control("team_signal", turn=turn, team=b["id"], signal={"kind": "cancel", "number": first_number})
 
+    def test_cold_start_can_exceed_eight_seconds_and_still_be_cancelled(self):
+        # Simulate a slow guest without relying on its CPU type or Node flags.
+        slow = """
+        export default {id:"slow", async activate() {
+          await new Promise(resolve => setTimeout(resolve, 9000));
+        }}
+        """
+        c = self.c
+        c.sock.settimeout(25)
+        enable(c, self.p.package(slow, plugin_id="slow", provides=(), capabilities=("read", "team")))
+        b = board(c, "new 冷启动", "add reader --plan 阅读", "task reader /inspect")
+        turn = c.start("run", "team")
+        c.wait(lambda v: v["team"]["tasks"][0]["status"] == "running")
+        c.control("team_signal", turn=turn, team=b["id"], signal={"kind": "cancel", "number": 1})
+        c.wait(lambda v: v["turn"] is None, seconds=3)
+        self.assertEqual(tasks(c), ["cancelled"])
+        self.assertIsNone(c.view["pending"])
+        board(c, "retry 1")
+        c.start("run", "team")
+        c.wait(lambda v: v["turn"] is None, seconds=25)
+        self.assertEqual(tasks(c), ["done"])
+        self.assertIn("parser.py", c.view["team"]["tasks"][0]["result"])
+
+        # The foreground pool must also release an unfinished handshake.
+        self.p.stop()
+        self.p.run()
+        c = Client(self.p)
+        turn = c.start("", "inspect")
+        c.wait(lambda v: v["phase"] == "加载 Agent")
+        c.control("cancel", turn=turn)
+        c.wait(lambda v: v["turn"] is None, seconds=3)
+        self.assertEqual(c.view["events"][-1]["kind"], "cancelled")
+        self.assertIsNone(c.view["worker"])
+
     def test_restart_never_replays_claim_or_command(self):
         c = self.c
         c.control("mode", mode="code")
@@ -538,6 +572,49 @@ class Online(unittest.TestCase):
         self.assertEqual((state["last"], state["running"], state["saved"]), ("interrupted", 0, 0))
         self.assertIn("中断", submit(c, "/memory status"))
         self.assertEqual(len(self.requests), 2)
+
+    def test_two_teammates_overlap_background_learning_without_sharing_context(self):
+        c = self.c
+        submit(c, "/memory on")
+        submit(c, "/memory model notes")
+        submit(c, "/remember 主会话专用约定")
+        board(c, "new 并发核对", "add a --plan 代码", "add b --plan 测试",
+              "task a review-code", "task b review-tests")
+        barrier = threading.Barrier(3, timeout=6)
+        source = "回归用例统一放在示例目录。"
+
+        def reply(req, _):
+            system = req["messages"][0]["content"]
+            user = req["messages"][-1]["content"]
+            if user == source:
+                return models.text("收到")
+            if system.startswith("CordiAct memory consolidation"):
+                return models.text(wire(dict(writes=[dict(text=source, replaces=[], facts=[1])])))
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                return 503
+            if system.startswith("CordiAct memory extraction"):
+                return models.text(wire(dict(facts=[dict(text=source, evidence=source)])))
+            return models.text("result " + user)
+
+        self.reply = reply
+        submit(c, source)
+        board(c, "run")
+        state = self.settled()
+        self.assertFalse(barrier.broken)
+        self.assertEqual(tasks(c), ["done", "done"])
+        self.assertEqual((state["last"], state["saved"], state["calls"]), ("model", 2, 2))
+        self.assertEqual(len(self.requests), 5)
+        self.assertIn("主会话专用约定", wire(self.requests[0]))
+        for _, _, req in self.requests[1:]:
+            if req["model"] == "notes":
+                self.assertNotIn("tools", req)
+                self.assertNotIn("review-", wire(req))
+            else:
+                self.assertEqual(req["model"], "test-model")
+                self.assertNotIn("主会话专用约定", wire(req))
+                self.assertNotIn(source, wire(req))
 
     def test_mcp_exclusion_failure_and_sensitive_input(self):
         c = self.c

@@ -725,14 +725,16 @@ impl Run {
             slot=runtime.pool.lock()=>slot,
         };
         s.phase("加载 Agent").await;
-        let worker = runtime
-            .ensure(
+        let worker = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => bail!("已取消 Agent 启动"),
+            result = runtime.ensure(
                 &mut slot,
                 &s.core.packages,
                 &self.config.settings,
                 &self.generation,
-            )
-            .await?;
+            ) => result?,
+        };
         let result = worker.execute(self).await;
         if result.is_err() || self.cancel.is_cancelled() {
             if self.cancel.is_cancelled() {

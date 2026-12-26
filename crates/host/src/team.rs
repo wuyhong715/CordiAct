@@ -310,10 +310,13 @@ impl Run {
             )
         }
         let core = &self.session.core;
-        let mut worker = core
-            .runtime
-            .isolated(&core.packages, &self.config.settings, &self.generation)
-            .await?;
+        let mut worker = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => bail!("已取消队友启动"),
+            result = core.runtime.isolated(
+                &core.packages, &self.config.settings, &self.generation,
+            ) => result?,
+        };
         let answer = worker.execute(self).await;
         worker.dispose().await;
         answer
