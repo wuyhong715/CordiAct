@@ -116,6 +116,9 @@ impl Studio {
                     .padding([3, 16])
                     .style(|_| block(color!(0xfff3dc))),
             );
+        } else {
+            // Keep the editor at the same child index when a notice appears.
+            content = content.push(space::horizontal().height(0));
         }
         content = if let Some(pending) = &self.data.pending {
             content.push(self.review(pending))
@@ -416,6 +419,24 @@ impl Studio {
                 Msg::Pane(Pane::Text(e.text.clone())),
             ));
         }
+        if e.kind == "assistant"
+            && self.data.owner
+            && self.data.settings.mode == Mode::Plan
+            && self.data.turn.is_none()
+            && self.data.settings.provider != Provider::Offline
+            && e.text.len() <= 16 * 1024
+            && self
+                .data
+                .events
+                .last()
+                .is_some_and(|last| last.seq == e.seq)
+        {
+            body = body.push(btn(
+                "编辑为计划",
+                Tone::Active,
+                Msg::Fill(self.data.edit_plan(&e.text)),
+            ));
+        }
         container(body.width(Fill))
             .width(Fill)
             .padding([12, 14])
@@ -594,7 +615,7 @@ impl Studio {
                         .spacing(7),
                     );
                 for p in &v.installed {
-                    let enabled = v.settings.extensions.contains(&p.key());
+                    let enabled = v.settings.composition.extensions.contains(&p.key());
                     let action = if enabled {
                         btn("停用", Tone::Stop, Msg::Send(format!("/disable {}", p.id)))
                     } else {
@@ -643,6 +664,35 @@ impl Studio {
                         .spacing(7),
                     )
                     .push(label("在 CordiHost 的 Debian 来宾中启用后，用 /phone 查看工具。手机授权在宿主的「Agent 与目录」中管理。",13.,DIM));
+                body = body.push(rule()).push(label("发行插件", 16., INK));
+                for plugin in &v.builtins {
+                    let disabled = v.settings.composition.disabled.contains(plugin);
+                    let (state, tone, command) = if disabled {
+                        ("启用", Tone::Active, "enable")
+                    } else {
+                        ("停用", Tone::Light, "disable")
+                    };
+                    let detail = if disabled {
+                        "已停用"
+                    } else if v.catalog.plugins.contains(plugin) {
+                        "已加载"
+                    } else {
+                        "已替代或缺少依赖"
+                    };
+                    body = body.push(
+                        row![
+                            code(plugin).width(Fill),
+                            label(detail, 13., DIM),
+                            btn(
+                                state,
+                                tone,
+                                Msg::Send(format!("/{command} builtin:{plugin}"))
+                            )
+                        ]
+                        .spacing(12)
+                        .align_y(Center),
+                    );
+                }
                 "插件管理"
             }
             Pane::Account => {
@@ -745,6 +795,23 @@ impl Studio {
                 "账号与模型"
             }
             Pane::Details => {
+                body = body.push(
+                    row![
+                        label(format!("会话计划  ·  第 {} 版", v.plan.revision), 16., INK)
+                            .width(Fill),
+                        btn(
+                            "编辑计划",
+                            Tone::Active,
+                            Msg::Fill(v.edit_plan(&v.plan.text))
+                        )
+                    ]
+                    .align_y(Center),
+                );
+                body = body.push(if v.plan.text.is_empty() {
+                    label("尚未保存计划", 14., DIM)
+                } else {
+                    label(&v.plan.text, 14., INK).line_height(1.5)
+                });
                 body = body.push(code(v.status())).push(rule()).push(btn(
                     "更早的记录",
                     Tone::Light,

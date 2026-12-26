@@ -158,6 +158,70 @@ class Models(unittest.TestCase):
         c.control("mcp_stop")
         self.assertEqual(c.snapshot()["mcp"], [])
 
+    def test_plan_revisions_are_user_owned_and_following_is_explicit(self):
+        c, gui = self.c, Client(self.p, "gui")
+        c.control("set_plan", base="0", text="先添加测试，再修改 parser.py")
+        with self.assertRaisesRegex(RpcError, "计划已更新"):
+            c.start("old prompt")
+        state = gui.snapshot()
+        self.assertEqual(state["plan"], {"revision": "1", "text": "先添加测试，再修改 parser.py"})
+        gui.takeover()
+        with self.assertRaisesRegex(RpcError, "其他客户端"):
+            gui.control("set_plan", base="0", text="stale revision")
+        gui.control("set_plan", base="1", text="验证空行，保留用户改动")
+        gui.snapshot()
+        gui.start("", "outline")
+        self.assertIn("第 2 版", gui.ended()["text"])
+        self.assertEqual(self.requests, [])
+        self.reply = lambda *_: text("只读检查完成")
+        gui.start("先看项目约定", "follow-plan")
+        self.assertEqual(gui.ended()["text"], "只读检查完成")
+        req = self.requests[0][2]
+        prompt = req["messages"][-1]["content"]
+        self.assertIn("验证空行，保留用户改动", prompt)
+        self.assertIn("先看项目约定", prompt)
+        self.assertNotIn("edit_file", [tool["function"]["name"] for tool in req["tools"]])
+        self.p.stop()
+        self.p.run()
+        c = Client(self.p)
+        self.assertEqual(c.view["plan"]["revision"], "2")
+        c.control("set_plan", base="2", text="")
+        self.assertEqual(c.snapshot()["plan"], {"revision": "3", "text": ""})
+        c.start("", "follow-plan")
+        self.assertIn("请先", c.ended()["text"])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_context_excludes_local_actions_failed_turns_and_other_destinations(self):
+        c = self.c
+        self.reply = lambda *_: text("answer on A")
+        c.start("local only", "search")
+        c.ended()
+        (self.p.ws / "note.txt").write_text("private local body")
+        c.start("note.txt", "read")
+        self.assertIn("private local body", c.ended()["text"])
+        c.start("prompt on A")
+        self.assertEqual(c.ended()["text"], "answer on A")
+        self.assertEqual([m["role"] for m in self.requests[-1][2]["messages"]], ["system", "user"])
+        self.reply = lambda *_: 401
+        c.start("failed on A")
+        self.assertEqual(c.ended()["kind"], "error")
+        self.reply = lambda *_: text("done")
+        c.start("continue")
+        c.ended()
+        self.assertEqual([m["content"] for m in self.requests[-1][2]["messages"][1:]],
+                         ["prompt on A", "answer on A", "continue"])
+        # Same test server, different API base. Reconfigure deliberately.
+        self.p.stop()
+        self.p.env["CORDIACT_API_BASE"] += "/second"
+        self.p.run()
+        c = Client(self.p)
+        c.control("model", provider="api", model="test-model")
+        c.start("prompt on B")
+        c.ended()
+        self.assertEqual([m["content"] for m in self.requests[-1][2]["messages"][1:]], ["prompt on B"])
+        self.assertIn("private local body", json.dumps(c.view["events"]))
+        self.assertNotIn("private local body", json.dumps(self.requests))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

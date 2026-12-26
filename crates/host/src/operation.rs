@@ -32,6 +32,12 @@ pub enum Operation {
         path: String,
         query: String,
     },
+    Changes {
+        checkpoint: Option<String>,
+    },
+    Restore {
+        checkpoint: String,
+    },
     Create {
         path: String,
         text: String,
@@ -64,15 +70,38 @@ impl Operation {
             Self::List { path, .. } => ("read", format!("列目录  {path}")),
             Self::Read { path, .. } => ("read", format!("读取  {path}")),
             Self::Search { path, .. } => ("read", format!("搜索  {path}")),
+            Self::Changes { .. } => ("read", "查看本会话的文件变更".into()),
+            Self::Restore { checkpoint } => ("write", format!("恢复变更前的内容  {checkpoint}")),
             Self::Create { path, .. } => ("write", format!("新建文件  {path}")),
             Self::Edit { path, .. } => ("write", format!("修改文件  {path}")),
             Self::Command { program, .. } => ("command", format!("运行命令  {program}")),
             Self::Mcp { tool, .. } => ("mcp", format!("调用本地工具  {tool}")),
         }
     }
-    fn prepare(self, w: &Workspace) -> Result<Prepared> {
+    async fn prepare(self, run: &Run) -> Result<Prepared> {
+        let store = &run.session.store;
+        let workspace = run.session.workspace.clone();
+        match self {
+            Self::Changes { checkpoint: None } => Ok(Prepared::Read(store.checkpoints().await?)),
+            Self::Changes {
+                checkpoint: Some(key),
+            } => {
+                let point = store.checkpoint(&key).await?;
+                Ok(Prepared::Read(serde_json::json!({"path":point.path,
+                    "revision":point.revision,"diff":point.diff,"can_restore":point.previous.is_some()})))
+            }
+            Self::Restore { checkpoint } => {
+                let point = store.checkpoint(&checkpoint).await?;
+                tokio::task::spawn_blocking(move || workspace.restore(point).map(Prepared::Change))
+                    .await?
+            }
+            other => tokio::task::spawn_blocking(move || other.local(&workspace)).await?,
+        }
+    }
+    fn local(self, w: &Workspace) -> Result<Prepared> {
         use Prepared::*;
         Ok(match self {
+            Self::Changes { .. } | Self::Restore { .. } => bail!("需要会话检查点"),
             Self::List { path, offset } => Read(w.list(&path, offset.unwrap_or(0))?),
             Self::Read {
                 path,
@@ -264,8 +293,7 @@ impl Run {
                 "计划模式或插件权限不允许此操作",
             ))
         } else {
-            let workspace = Arc::clone(&session.workspace);
-            match tokio::task::spawn_blocking(move || operation.prepare(&workspace)).await? {
+            match operation.prepare(self).await {
                 Err(e) => Err(Receipt::error(&op, "failed", format!("{e:#}"))),
                 Ok(p) => match p.preview(self).await {
                     Err(e) => Err(Receipt::error(&op, "failed", e.to_string())),
@@ -295,6 +323,10 @@ impl Run {
             .intent(&self.id, &key, &fingerprint, &op, &intent)
             .await?;
         session.touch();
+        let checkpoint = match &prepared {
+            Ok(Prepared::Change(c)) => Some(c.checkpoint()),
+            _ => None,
+        };
         let receipt = match prepared {
             Err(r) => r,
             Ok(action) => match action.execute(self, &op).await {
@@ -303,7 +335,7 @@ impl Run {
             },
         };
         store
-            .settle(&self.id, &receipt, summary(&label, &receipt))
+            .settle(&self.id, &receipt, summary(&label, &receipt), checkpoint)
             .await?;
         session.phase("处理中").await;
         ensure!(receipt.status != "unknown", "操作结果待核对，停止后续派发");
@@ -340,13 +372,13 @@ impl Run {
             Ok((step, usage)) => {
                 let r = Receipt::new(&op, "ok", usage, None);
                 let msg = format!("模型已完成 · {} 项工具调用", r.value["calls"]);
-                s.store.settle(&self.id, &r, msg).await?;
+                s.store.settle(&self.id, &r, msg, None).await?;
                 s.phase("处理中").await;
                 Ok(step)
             }
             Err(e) => {
                 let r = Receipt::error(&op, "failed", e.to_string());
-                s.store.settle(&self.id, &r, label).await?;
+                s.store.settle(&self.id, &r, label, None).await?;
                 s.touch();
                 bail!("{e}")
             }

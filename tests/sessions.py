@@ -70,6 +70,7 @@ class Client:
 
     def start(self, prompt, action=None, key=None):
         return self.control("submit", prompt=prompt, action=action,
+                            plan_revision=self.view["plan"]["revision"],
                             key=key or uuid.uuid4().hex, generation=self.view["generation"])["turn"]
 
     def ended(self):
@@ -479,6 +480,35 @@ class Sessions(unittest.TestCase):
                 install(c, path)
         self.assertEqual(c.snapshot()["installed"], [])
 
+    def test_builtin_composition_survives_restart_and_rollback(self):
+        c, b = self.c, Client(self.p, "gui")
+        c.control("disable", package="builtin:model")
+        v = b.snapshot()
+        self.assertNotIn("model", v["catalog"]["plugins"])
+        self.assertNotIn("coding", v["catalog"]["plugins"])
+        self.assertNotIn("skills", v["catalog"]["plugins"])
+        self.assertFalse(v["catalog"]["loop"])
+        c.snapshot()
+        c.start("", "inspect")
+        self.assertIn("notes.txt", c.ended()["text"])
+        c.control("disable", package="builtin:cordihost")
+        self.assertNotIn("phone", {a["id"] for a in b.snapshot()["catalog"]["actions"]})
+        self.p.stop()
+        self.p.run()
+        c = Client(self.p)
+        self.assertEqual(c.view["settings"]["disabled"], ["cordihost", "model"])
+        c.control("rollback", trust=True)
+        self.assertEqual(c.snapshot()["settings"]["disabled"], ["model"])
+        c.control("enable", package="builtin:model", trust=False)
+        self.assertTrue(c.snapshot()["catalog"]["loop"])
+        self.assertIn("skills", c.view["catalog"]["plugins"])
+        c.control("disable", package="builtin:tools")
+        self.assertFalse(c.snapshot()["catalog"]["tools"])
+        with self.assertRaises(RpcError):
+            c.control("enable", package="builtin:fake", trust=False)
+        c.control("disable", package=None)
+        self.assertIn("edit_file", c.snapshot()["catalog"]["tools"])
+
     def test_queue_cancellation_and_memory_restart(self):
         self.p.stop()
         self.p.run("--memory")
@@ -500,6 +530,64 @@ class Sessions(unittest.TestCase):
         self.p.stop()
         self.p.run("--memory")
         self.assertEqual(Client(self.p, "cli", "private").view["events"], [])
+
+    def test_review_restore_conflicts_and_session_isolation(self):
+        a = self.c
+        enable(a, PACKAGE)
+        a.control("mode", mode="code")
+        file = self.p.ws / "parser.py"
+        before = file.read_text()
+        a.start("fix")
+        for _ in range(4):
+            a.pending()
+            a.decide()
+        self.assertIn("均通过", a.ended()["text"])
+        after = file.read_text()
+        self.assertNotEqual(after, before)
+        self.p.stop()
+        self.p.run()
+        a = Client(self.p)
+        a.start("", "changes")
+        records = a.ended()["text"].splitlines()
+        self.assertIn("parser.py", records[1])
+        edit, create = records[1][:12], records[2][:12]
+        a.start(edit, "changes")
+        self.assertIn("+    return [line", a.ended()["text"])
+        a.start(create, "restore")
+        self.assertIn("不会自动删除", a.ended()["text"])
+        self.assertTrue((self.p.ws / "test_blank.py").exists())
+        other = Client(self.p, "gui", "second")
+        other.start(edit, "changes")
+        self.assertIn("本会话没有", other.ended()["text"])
+        other.close()
+        a.start(edit, "restore")
+        self.assertIn("-    return [line", a.pending()["preview"])
+        a.decide(False)
+        a.ended()
+        self.assertEqual(after, file.read_text())
+        a.start(edit, "restore")
+        a.pending()
+        file.write_text("user change\n")
+        a.decide()
+        a.ended()
+        self.assertEqual(file.read_text(), "user change\n")
+        a.start(edit, "restore")
+        self.assertIn("不能覆盖", a.ended()["text"])
+        file.write_text(after)
+        a.start(edit, "restore")
+        a.pending()
+        a.decide()
+        self.assertIn("已恢复", a.ended()["text"])
+        self.assertEqual(before, file.read_text())
+        a.start("", "changes")
+        reverse = a.ended()["text"].splitlines()[1][:12]
+        self.assertNotEqual(reverse, edit)
+        a.start(reverse, "restore")
+        a.pending()
+        a.decide()
+        a.ended()
+        self.assertEqual(after, file.read_text())
+        self.assertEqual((self.p.ws / "notes.txt").read_text(), "unrelated changes\n")
 
     def test_repeated_takeovers_do_not_spawn_or_replay(self):
         a, b = self.c, Client(self.p, "gui")

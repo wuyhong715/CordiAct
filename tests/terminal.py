@@ -58,6 +58,24 @@ class Terminal:
 
 
 class Pty(unittest.TestCase):
+    def test_edit_rejected_plan_without_retyping(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        t = Terminal(p)
+        self.addCleanup(t.close)
+        t.ready()
+        observer = Client(p, observe=True)
+        t.send("/set-plan 修复\r")
+        t.drain()
+        observer.wait(lambda v: v["plan"]["revision"] == "1")
+        t.send("/set-plan 修复\r")
+        t.ready("计划没有变化")
+        t.send("解析\r")
+        t.drain()
+        observer.wait(lambda v: v["plan"] == {"revision": "2", "text": "修复解析"})
+        self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan", "plan"])
+
     def test_approval_and_text_input(self):
         p = Project()
         self.addCleanup(p.close)

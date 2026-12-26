@@ -1,7 +1,7 @@
 use anyhow::Result;
 use cordiact_protocol::{
     Command, Event, Link, Notice, PLAN_NOTICE, Project, Provider, Request, USAGE, View,
-    event_title, input, open_browser, visible,
+    event_title, open_browser, visible,
 };
 use crossterm::{
     event::{
@@ -187,13 +187,22 @@ impl App {
                         self.changed = Instant::now();
                         if self.view.root != v.root || self.view.session != v.session {
                             self.notice.clear();
-                            self.draft = Draft::default();
+                            if !self.view.root.is_empty() {
+                                self.draft = Draft::default();
+                            }
                         }
                     }
                     if self.view.account.status != v.account.status {
                         self.notice.clear();
                     }
                     self.view = *v;
+                }
+                Notice::Submitted { line, error } => {
+                    if let Some(error) = error {
+                        self.notice = error;
+                    } else if self.draft.value == line {
+                        self.draft = Draft::default();
+                    }
                 }
                 Notice::Login(url) => {
                     if open_browser(&url).is_err() {
@@ -247,7 +256,12 @@ impl App {
         }
         self.notice.clear();
         self.offset = 0;
-        if let Some(info) = self.view.info(&line) {
+        if line == "/edit-plan" {
+            self.draft = Draft::default();
+            self.draft
+                .insert(&self.view.edit_plan(&self.view.plan.text));
+            return false;
+        } else if let Some(info) = self.view.info(&line) {
             self.page = Some(info);
             self.history = None;
         } else if line == "/usage" {
@@ -255,13 +269,11 @@ impl App {
                 self.notice = USAGE.into();
             }
         } else {
-            match input(&self.view, &line).and_then(|req| self.link.send(req)) {
+            match self.link.submit(&self.view, &self.draft.value) {
                 Ok(()) => self.page = None,
-                Err(e) => {
-                    self.notice = visible(&e.to_string());
-                    return false;
-                }
+                Err(e) => self.notice = visible(&e.to_string()),
             }
+            return false;
         }
         self.draft = Draft::default();
         false

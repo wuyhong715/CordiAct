@@ -40,14 +40,23 @@ function request<T>(method: string, params: object): Promise<T> {
 
 interface Init {
   version: number;
+  disabled?: string[];
   extensions?: { manifest: ExtensionManifest; path: string }[];
   noLoop: boolean;
 }
 async function initialize(init: Init) {
   if (init.version !== 1 || registry) throw Error("协议不兼容或重复初始化");
-  let plugins = [...defaults];
+  let plugins = defaults.filter((p) => !init.disabled?.includes(p.id));
   const custom: Plugin[] = [];
   for (const { manifest, path } of init.extensions ?? []) {
+    if (defaults.some((p) => p.id === manifest.id))
+      throw Error("扩展不能冒用发行插件 ID");
+    if (
+      init.noLoop &&
+      (manifest.provides.includes("loop") ||
+        manifest.requires?.includes("loop"))
+    )
+      continue;
     const p: Plugin = (await import(pathToFileURL(path).href)).default;
     const same = (a: readonly string[] = [], b: readonly string[] = []) =>
       JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -64,12 +73,23 @@ async function initialize(init: Init) {
     );
     custom.push(p);
   }
-  plugins.push(...custom);
   if (init.noLoop)
     plugins = plugins.filter(
       (p) => !p.provides?.includes("loop") && !p.requires?.includes("loop"),
     );
-  registry = await Registry.assemble(plugins);
+  // A built-in that lost a dependency goes dormant. An unsatisfied external
+  // declaration is an activation error and must not replace the old selection.
+  for (;;) {
+    const services = new Set(
+      [...plugins, ...custom].flatMap((p) => p.provides ?? []),
+    );
+    const connected = plugins.filter(
+      (p) => !p.requires?.some((key) => !services.has(key)),
+    );
+    if (connected.length === plugins.length) break;
+    plugins = connected;
+  }
+  registry = await Registry.assemble([...plugins, ...custom]);
   return { version: 1, ...registry.catalog() };
 }
 async function handle(frame: Record<string, unknown>) {

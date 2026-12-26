@@ -105,7 +105,7 @@ impl Runtime {
         };
         if !reuse {
             self.release(slot).await;
-            let ext = packages.prepare(&settings.extensions)?;
+            let ext = packages.prepare(&settings.composition.extensions)?;
             let worker = timeout(
                 Duration::from_secs(8),
                 self.start(ext, settings, generation),
@@ -155,7 +155,8 @@ impl Runtime {
             io: BufReader::new(stream),
             catalog: Catalog::default(),
         };
-        let init = json!({"version":1,"noLoop":settings.no_loop,"extensions":worker.ext.values});
+        let init = json!({"version":1,"noLoop":settings.composition.no_loop,
+            "disabled":settings.composition.disabled,"extensions":worker.ext.values});
         let key = worker.send("agent.initialize", init).await?;
         let frame = io::read_frame(&mut worker.io)
             .await
@@ -230,7 +231,7 @@ impl Worker {
             "插件目录已变化，使用 /reload 重新核对"
         );
         run.controller().await?;
-        let history = session.store.history(&run.id).await?;
+        let history = session.store.history(&run.config.route).await?;
         let mcp = if settings.mode == cordiact_protocol::Mode::Code && self.ext.permits("mcp") {
             session
                 .mcp
@@ -243,6 +244,7 @@ impl Worker {
             vec![]
         };
         let task = json!({"id":run.id,"prompt":run.prompt,"history":history,"mode":settings.mode,"provider":settings.provider,"model":settings.model,"action":run.action,"mcp":mcp,"maxSteps":STEPS,
+            "plan":run.config.plan,
             "capabilities":self.ext.grants});
         session.phase("处理中").await;
         let key = self.send("turn.start", task).await?;

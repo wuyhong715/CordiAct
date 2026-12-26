@@ -127,6 +127,20 @@ pub struct Event {
     pub time: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Plan {
+    pub revision: String,
+    pub text: String,
+}
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            revision: "0".into(),
+            text: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Approval {
     pub ticket: String,
@@ -140,7 +154,15 @@ pub struct Settings {
     pub mode: Mode,
     pub provider: Provider,
     pub model: String,
+    #[serde(flatten)]
+    pub composition: Composition,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Composition {
     pub extensions: Vec<String>,
+    #[serde(default)]
+    pub disabled: Vec<String>,
     pub no_loop: bool,
 }
 
@@ -155,10 +177,14 @@ pub struct View {
     pub turn: Option<String>,
     pub phase: String,
     pub settings: Settings,
+    #[serde(default)]
+    pub plan: Plan,
     pub account: Account,
     pub endpoint: String,
     pub generation: String,
     pub catalog: Catalog,
+    #[serde(default)]
+    pub builtins: Vec<String>,
     pub installed: Vec<Package>,
     pub pending: Option<Approval>,
     pub events: Vec<Event>,
@@ -218,6 +244,12 @@ pub enum Command {
         prompt: String,
         action: Option<String>,
         generation: String,
+        #[serde(default)]
+        plan_revision: Option<String>,
+    },
+    SetPlan {
+        base: String,
+        text: String,
     },
     Cancel {
         turn: String,
@@ -271,6 +303,7 @@ impl View {
             prompt: prompt.into(),
             action,
             generation: self.generation.clone(),
+            plan_revision: Some(self.plan.revision.clone()),
         }
     }
     pub fn decide(&self, allow: bool) -> anyhow::Result<Command> {
@@ -330,6 +363,7 @@ impl View {
         let mut lines = vec![
             "输入任务，或使用下面的命令。".to_string(),
             "/plan   只读计划     /code   提议修改".into(),
+            "/set-plan 计划内容     /edit-plan   编辑     /clear-plan   清空".into(),
             "/cancel   停止     /takeover   接管".into(),
             "/open 绝对路径     /resume 会话名".into(),
             "/status   会话详情     /history   更早的记录".into(),
@@ -347,9 +381,14 @@ impl View {
         }
         lines.join("\n")
     }
+    pub fn edit_plan(&self, text: &str) -> String {
+        format!("/set-plan --base={} {text}", self.plan.revision)
+    }
     pub fn plugins(&self) -> String {
         let mut lines = vec![
             format!("活动插件  {}", self.catalog.plugins.join(" · ")),
+            format!("发行插件  {}", self.builtins.join(" · ")),
+            format!("已停用  {}", self.settings.composition.disabled.join(" · ")),
             format!("工具  {}", self.catalog.tools.join(" · ")),
             format!(
                 "MCP  {}",
@@ -363,12 +402,13 @@ impl View {
                 .into(),
             "/install 文件.tgz 或 npm:包名@版本".into(),
             "/enable --trust 包标识     /disable [插件 ID]".into(),
+            "/disable builtin:skills     /enable builtin:skills".into(),
             "/rollback --trust     /reload     /no-loop".into(),
             "/mcp --trust [\"/绝对路径\",\"参数\"]     /mcp-stop".into(),
             "/cordihost --trust   连接 /usr/local/bin/cordi mcp\n/phone   查看手机工具。相对本地路径以 ~/Share 为准。".into(),
         ];
         for p in &self.installed {
-            let active = if self.settings.extensions.contains(&p.key()) {
+            let active = if self.settings.composition.extensions.contains(&p.key()) {
                 "已启用"
             } else {
                 "已安装"

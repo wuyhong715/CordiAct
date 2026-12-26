@@ -106,14 +106,20 @@ impl Client {
 #[derive(Debug)]
 pub enum Notice {
     View(Box<View>),
+    /// A queued prompt stays in its editor until the daemon accepts it.
+    Submitted {
+        line: String,
+        error: Option<String>,
+    },
     Info(String),
     Login(String),
     History(Vec<Event>),
     Disconnected(String),
 }
 pub struct Link {
-    tx: SyncSender<Request>,
+    tx: SyncSender<(Request, Option<String>)>,
     rx: Receiver<Notice>,
+    sending: bool,
 }
 impl Link {
     pub fn open(project: Project, kind: &'static str) -> Self {
@@ -124,7 +130,7 @@ impl Link {
         kind: &'static str,
         mut notify: impl FnMut() + Send + 'static,
     ) -> Self {
-        let (tx, requests) = mpsc::sync_channel::<Request>(16);
+        let (tx, requests) = mpsc::sync_channel::<(Request, Option<String>)>(16);
         let (updates, rx) = mpsc::sync_channel(8);
         thread::spawn(move || {
             let mut publish = |message| {
@@ -140,21 +146,32 @@ impl Link {
                     match requests.recv_timeout(Duration::from_millis(115)) {
                         Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Ok(req) => match client.call(&req) {
-                            Ok(value) => {
-                                if matches!(req, Request::History { .. }) {
-                                    publish(Notice::History(serde_json::from_value(value)?))?;
-                                } else if let Some(url) = value["url"].as_str() {
-                                    publish(Notice::Login(url.to_owned()))?;
-                                } else if let Some(text) = value["info"].as_str() {
-                                    publish(Notice::Info(visible(text)))?;
+                        Ok((req, draft)) => {
+                            let result = client.call(&req);
+                            let typed = draft.is_some();
+                            if let Some(line) = draft {
+                                publish(Notice::Submitted {
+                                    line,
+                                    error: result.as_ref().err().map(|e| visible(&e.to_string())),
+                                })?;
+                            }
+                            match result {
+                                Ok(value) => {
+                                    if matches!(req, Request::History { .. }) {
+                                        publish(Notice::History(serde_json::from_value(value)?))?;
+                                    } else if let Some(url) = value["url"].as_str() {
+                                        publish(Notice::Login(url.to_owned()))?;
+                                    } else if let Some(text) = value["info"].as_str() {
+                                        publish(Notice::Info(visible(text)))?;
+                                    }
+                                    revision.clear();
                                 }
-                                revision.clear();
+                                Err(err) if !typed => {
+                                    publish(Notice::Info(visible(&err.to_string())))?;
+                                }
+                                Err(_) => {}
                             }
-                            Err(err) => {
-                                publish(Notice::Info(visible(&err.to_string())))?;
-                            }
-                        },
+                        }
                     }
                     if let Some(view) = client.snapshot(&revision)? {
                         revision = view.revision.clone();
@@ -166,15 +183,33 @@ impl Link {
                 let _ = publish(Notice::Disconnected(visible(&format!("{e:#}"))));
             }
         });
-        Self { tx, rx }
+        Self {
+            tx,
+            rx,
+            sending: false,
+        }
     }
     pub fn send(&self, req: Request) -> Result<()> {
+        self.enqueue(req, None)
+    }
+    pub fn submit(&mut self, view: &View, line: &str) -> Result<()> {
+        ensure!(!self.sending, "正在等待上一次提交确认");
+        ensure!(!view.root.is_empty(), "正在连接底座，请稍后再提交");
+        self.enqueue(input(view, line)?, Some(line.to_owned()))?;
+        self.sending = true;
+        Ok(())
+    }
+    fn enqueue(&self, req: Request, draft: Option<String>) -> Result<()> {
         self.tx
-            .try_send(req)
+            .try_send((req, draft))
             .map_err(|_| anyhow::anyhow!("连接未就绪或发送队列已满"))
     }
-    pub fn poll(&self) -> Option<Notice> {
-        self.rx.try_recv().ok()
+    pub fn poll(&mut self) -> Option<Notice> {
+        let message = self.rx.try_recv().ok()?;
+        if matches!(message, Notice::Submitted { .. } | Notice::Disconnected(_)) {
+            self.sending = false;
+        }
+        Some(message)
     }
 }
 pub fn open_browser(url: &str) -> Result<()> {
@@ -230,7 +265,38 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
                     .unwrap_or_default(),
             });
         }
-        "plan" => Command::Mode { mode: Mode::Plan },
+        "plan" => {
+            ensure!(
+                args.is_empty(),
+                "使用 /plan 进入只读模式。保存计划请用 /set-plan 计划内容"
+            );
+            Command::Mode { mode: Mode::Plan }
+        }
+        "set-plan" => {
+            let (base, text) = if let Some(entry) = args.strip_prefix("--base=") {
+                let (revision, text) = entry
+                    .split_once(char::is_whitespace)
+                    .context("需要计划内容")?;
+                (revision, text.trim())
+            } else {
+                (view.plan.revision.as_str(), args)
+            };
+            ensure!(
+                !text.is_empty() && text.len() <= 16 * 1024,
+                "请输入 1 至 16384 字节的计划内容"
+            );
+            Command::SetPlan {
+                base: base.to_owned(),
+                text: text.to_owned(),
+            }
+        }
+        "clear-plan" => {
+            ensure!(args.is_empty(), "清空当前计划请使用 /clear-plan");
+            Command::SetPlan {
+                base: view.plan.revision.clone(),
+                text: String::new(),
+            }
+        }
         "code" => Command::Mode { mode: Mode::Code },
         "cancel" => view.cancel()?,
         "login" => Command::Login {
@@ -287,6 +353,10 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
                 trust: true,
             }
         }
+        "enable" if args.starts_with("builtin:") => Command::Enable {
+            package: args.to_owned(),
+            trust: false,
+        },
         "enable" => {
             let Some(key) = args.strip_prefix("--trust ") else {
                 bail!(

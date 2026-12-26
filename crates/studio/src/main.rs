@@ -113,26 +113,40 @@ impl Studio {
             self.notice = visible(&error.to_string());
         }
     }
-    fn lines(&mut self, line: String) -> Task<Msg> {
+    fn lines(&mut self, line: String, typed: bool) -> Task<Msg> {
         let v = &self.data;
         self.notice.clear();
+        if line.trim() == "/edit-plan" {
+            return self.update(Msg::Fill(v.edit_plan(&v.plan.text)));
+        }
         let message = match line.trim() {
             "/account" => Some(Pane::Account),
             "/plugins" => Some(Pane::Plugins),
             "/status" => Some(Pane::Details),
             "/help" => Some(Pane::Help),
-            "/usage" => return self.update(Msg::Usage),
+            "/usage" => {
+                if typed {
+                    self.editor = text_editor::Content::new();
+                }
+                return self.update(Msg::Usage);
+            }
             _ => None,
         };
         if let Some(pane) = message {
-            self.editor = text_editor::Content::new();
+            if typed {
+                self.editor = text_editor::Content::new();
+            }
             return self.update(Msg::Pane(pane));
         }
-        if let Err(e) = input(v, &line).and_then(|r| self.link.send(r)) {
+        let result = if typed {
+            self.link.submit(v, &line)
+        } else {
+            input(v, &line).and_then(|r| self.link.send(r))
+        };
+        if let Err(e) = result {
             self.notice = visible(&e.to_string());
             return Task::none();
         }
-        self.editor = text_editor::Content::new();
         if !line.trim().starts_with("/login ")
             && !matches!(
                 line.trim(),
@@ -157,7 +171,9 @@ impl Studio {
                         self.pane = Pane::Chat;
                         self.history.clear();
                         self.follow = true;
-                        self.editor = text_editor::Content::new();
+                        if !active.root.is_empty() {
+                            self.editor = text_editor::Content::new();
+                        }
                         tasks.push(operation::focus("prompt"));
                     }
                     let ticket = |v: &View| {
@@ -189,6 +205,16 @@ impl Studio {
                         tasks.push(operation::snap_to_end("chat"));
                     }
                     self.data = *view;
+                }
+                Notice::Submitted { line, error } => {
+                    if let Some(error) = error {
+                        self.notice = error;
+                        if self.pane == Pane::Chat {
+                            tasks.push(operation::focus("prompt"));
+                        }
+                    } else if self.editor.text() == line {
+                        self.editor = text_editor::Content::new();
+                    }
                 }
                 Notice::Info(s) => self.notice = s,
                 Notice::History(events) => {
@@ -225,7 +251,8 @@ impl Studio {
             Msg::Resize(width) => self.width = width,
             Msg::Retry => {
                 return {
-                    let (new, task) = Self::new(self.project.clone());
+                    let (mut new, task) = Self::new(self.project.clone());
+                    std::mem::swap(&mut self.editor, &mut new.editor);
                     *self = new;
                     task
                 };
@@ -233,6 +260,12 @@ impl Studio {
             Msg::Scroll(follow) => self.follow = follow,
             Msg::Edit(action) => self.editor.perform(action),
             Msg::Fill(s) => {
+                let draft = self.editor.text();
+                if !matches!(draft.trim(), "" | "/edit-plan") && draft != s {
+                    self.notice = "输入框中已有草稿。请先提交或清空，再填入新内容。".into();
+                    self.pane = Pane::Chat;
+                    return operation::focus("prompt");
+                }
                 self.editor = text_editor::Content::with_text(&s);
                 self.editor
                     .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
@@ -240,8 +273,8 @@ impl Studio {
                 self.notice.clear();
                 return operation::focus("prompt");
             }
-            Msg::Submit => return self.lines(self.editor.text()),
-            Msg::Send(s) => return self.lines(s),
+            Msg::Submit => return self.lines(self.editor.text(), true),
+            Msg::Send(s) => return self.lines(s, false),
             Msg::Pane(pane) => {
                 if pane == Pane::Open {
                     self.open = v.root.clone();
@@ -291,7 +324,7 @@ impl Studio {
                 }
             }
             Msg::Copy(text) => return iced::clipboard::write(text),
-            Msg::New => return self.lines(format!("/resume session-{}", &id()[..6])),
+            Msg::New => return self.lines(format!("/resume session-{}", &id()[..6]), false),
             Msg::Open(s) => self.open = s,
             Msg::Earlier => {
                 let page = if self.pane == Pane::History {

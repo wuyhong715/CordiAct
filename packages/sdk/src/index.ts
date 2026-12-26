@@ -26,6 +26,8 @@ export type Operation =
       frontmatter?: boolean;
     }
   | { kind: "search"; path: string; query: string }
+  | { kind: "changes"; checkpoint?: string }
+  | { kind: "restore"; checkpoint: string }
   | { kind: "create"; path: string; text: string }
   | {
       kind: "edit";
@@ -77,6 +79,8 @@ export interface Task {
   provider: Provider;
   model: string;
   history: TextMessage[];
+  /** Only native user controls can revise this advisory plan. It never grants authority. */
+  plan?: { readonly revision: string; readonly text: string };
   maxSteps: number;
   /** Host-enforced intersection for all plugins sharing this instance. */
   capabilities?: readonly Capability[] | null;

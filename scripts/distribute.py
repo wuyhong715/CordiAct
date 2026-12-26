@@ -95,6 +95,8 @@ def build(root):
         copy(ROOT / file, file)
     for path in (ROOT / "docs").glob("*.md"):
         copy(path, "docs/" + path.name)
+    for path in (ROOT / "docs/images").glob("*.png"):
+        copy(path, "docs/images/" + path.name)
     for path in (ROOT / "examples/blank-lines").glob("*.py"):
         copy(path, "examples/blank-lines/" + path.name)
     for path in (ROOT / "artifacts").glob("cordiact-*.tgz"):

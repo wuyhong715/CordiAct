@@ -62,6 +62,22 @@ def pss(pid):
 
 
 class Handoff(unittest.TestCase):
+    def test_edit_rejected_plan_without_retyping(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        gui = Window(p)
+        self.addCleanup(gui.close)
+        observer = Client(p, observe=True)
+        gui.submit("/set-plan Fix")
+        observer.wait(lambda v: v["plan"]["revision"] == "1")
+        time.sleep(.4)
+        gui.submit("/set-plan Fix")
+        time.sleep(.8)
+        gui.submit(" parser")
+        observer.wait(lambda v: v["plan"] == {"revision": "2", "text": "Fix parser"})
+        self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan", "plan"])
+
     def case(self, sender, official=False):
         digests = hashes()
         p = Project()

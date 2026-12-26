@@ -11,6 +11,8 @@ import type {
 
 import { skills } from "./skills.ts";
 import { phone } from "./phone.ts";
+import { changes } from "./changes.ts";
+import { planning } from "./planning.ts";
 
 const strings = { type: "string" };
 const number = { type: "integer", minimum: 1 };
@@ -340,6 +342,8 @@ export const defaults: Plugin[] = [
   model,
   actions,
   skills,
+  planning,
+  changes,
   phone,
   { id: "tools", activate: installTools },
 ];

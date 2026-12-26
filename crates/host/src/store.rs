@@ -1,6 +1,6 @@
 //! A single owner serializes all commits. No executor thread blocks on SQLite.
 use anyhow::{Context, Result, ensure};
-use cordiact_protocol::{Catalog, Event, Settings, id, visible};
+use cordiact_protocol::{Catalog, Composition, Event, Plan, Settings, id, visible};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,13 +17,42 @@ pub struct Store {
     project: String,
 }
 
+/// The complete original stays in Rust. Agents may request a recorded diff
+/// or propose a restore, but do not receive the original as an undo token.
+pub struct Checkpoint {
+    pub path: String,
+    pub previous: Option<String>,
+    pub revision: String,
+    pub diff: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     pub settings: Settings,
+    #[serde(default)]
+    pub plan: Plan,
     pub catalog: Catalog,
-    pub previous: Option<Vec<String>>,
+    pub previous: Option<Previous>,
     // Persist only the fingerprint of the selected model destination.
     pub route: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Previous {
+    Composition(Composition),
+    Legacy(Vec<String>),
+}
+impl Previous {
+    pub fn into_composition(self) -> Composition {
+        match self {
+            Self::Composition(c) => c,
+            Self::Legacy(extensions) => Composition {
+                extensions,
+                ..Default::default()
+            },
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -95,11 +124,23 @@ impl Database {
             time INTEGER NOT NULL DEFAULT (unixepoch())
           );
           CREATE INDEX IF NOT EXISTS recent ON events(session,seq);
+          CREATE INDEX IF NOT EXISTS by_turn ON events(turn,kind);
+          CREATE TABLE IF NOT EXISTS model_turns (
+            turn TEXT PRIMARY KEY REFERENCES turns(turn),
+            session INTEGER NOT NULL REFERENCES sessions(id), route TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS by_route ON model_turns(session,route);
           CREATE TABLE IF NOT EXISTS operations (
             id TEXT PRIMARY KEY, turn TEXT NOT NULL REFERENCES turns(turn),
             op_key TEXT NOT NULL, fingerprint TEXT NOT NULL, label TEXT NOT NULL,
             receipt TEXT, UNIQUE(turn,op_key)
           );
+          CREATE TABLE IF NOT EXISTS checkpoints (
+            seq INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES sessions(id),
+            operation TEXT NOT NULL UNIQUE REFERENCES operations(id),
+            path TEXT NOT NULL, previous TEXT, revision TEXT NOT NULL, diff TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS checkpoint_session ON checkpoints(session, seq);
           PRAGMA user_version=1;",
         )?;
         // An uncommitted external effect is never replayed on startup.
@@ -176,6 +217,31 @@ impl Database {
 }
 
 impl Store {
+    pub async fn revise_plan(&self, config: &Config) -> Result<()> {
+        let session = self.session;
+        let value = serde_json::to_string(config)?;
+        let plan = config.plan.clone();
+        self.db
+            .run(move |db| {
+                let tx = db.transaction()?;
+                ensure!(
+                    tx.execute(
+                        "UPDATE sessions SET config=? WHERE id=?",
+                        params![value, session]
+                    )? == 1,
+                    "会话不存在"
+                );
+                let message = if plan.text.is_empty() {
+                    format!("已清空计划 · 第 {} 版", plan.revision)
+                } else {
+                    format!("已保存计划 · 第 {} 版\n{}", plan.revision, plan.text)
+                };
+                record(&tx, session, &id(), "plan", &message)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
     pub async fn configure(&self, config: &Config) -> Result<()> {
         let s = self.session;
         let value = serde_json::to_string(config)?;
@@ -243,8 +309,9 @@ impl Store {
         );
         self.db.run(move |db| record(db, s, &t, &k, &v)).await
     }
-    pub async fn finish(&self, turn: &str, kind: &str, text: String) -> Result<()> {
+    pub async fn finish(&self, turn: &str, kind: &str, text: String, route: &str) -> Result<()> {
         let (s, t, k) = (self.session, turn.to_string(), kind.to_string());
+        let route = route.to_string();
         self.db
             .run(move |db| {
                 let tx = db.transaction()?;
@@ -256,6 +323,14 @@ impl Store {
                     )? == 1,
                     "回合已结束"
                 );
+                // A direct slash action (including /read, /run and /phone)
+                // remains local unless it actually invoked a model. Aborted,
+                // failed and legacy turns have no automatic sharing grant.
+                if k=="assistant" && !route.is_empty() {
+                    tx.execute("INSERT INTO model_turns(turn,session,route) SELECT ?,?,?
+                        WHERE EXISTS(SELECT 1 FROM operations WHERE turn=? AND op_key GLOB 'model:*' AND receipt IS NOT NULL)",
+                        params![t,s,route,t])?;
+                }
                 tx.commit()?;
                 Ok(())
             })
@@ -280,21 +355,37 @@ impl Store {
             Ok(events)
         }).await
     }
-    pub async fn history(&self, turn: &str) -> Result<Vec<Value>> {
-        let (s, t) = (self.session, turn.to_string());
-        self.db.run(move|db|{
-            let mut stmt=db.prepare("SELECT kind,body FROM events WHERE session=? AND turn<>? AND kind IN ('user','assistant') ORDER BY seq DESC LIMIT 32")?;
-            let mut history=vec![];
-            let mut remaining=48*1024;
-            for row in stmt.query_map(params![s,t],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?{
-                let (role,content)=row?;
-                if content.len()>remaining{break;}
-                remaining-=content.len();
-                history.push(json!({"role":role,"content":content}));
-            }
-            history.reverse();
-            Ok(history)
-        }).await
+    pub async fn history(&self, route: &str) -> Result<Vec<Value>> {
+        if route.is_empty() {
+            return Ok(vec![]);
+        }
+        let (s, route) = (self.session, route.to_owned());
+        self.db
+            .run(move |db| {
+                let mut stmt = db.prepare(
+                    "SELECT u.body,a.body FROM model_turns m
+                 JOIN events u ON u.turn=m.turn AND u.kind='user'
+                 JOIN events a ON a.turn=m.turn AND a.kind='assistant'
+                 WHERE m.session=? AND m.route=? ORDER BY a.seq DESC LIMIT 16",
+                )?;
+                let mut history = Vec::new();
+                let mut remaining = 48 * 1024;
+                for row in stmt.query_map(params![s, route], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })? {
+                    let (user, assistant) = row?;
+                    let bytes = user.len() + assistant.len();
+                    if bytes > remaining {
+                        break;
+                    }
+                    remaining -= bytes;
+                    history.push(json!({"role":"assistant","content":assistant}));
+                    history.push(json!({"role":"user","content":user}));
+                }
+                history.reverse();
+                Ok(history)
+            })
+            .await
     }
     pub async fn lookup(
         &self,
@@ -352,7 +443,64 @@ impl Store {
             })
             .await
     }
-    pub async fn settle(&self, turn: &str, receipt: &Receipt, summary: String) -> Result<()> {
+    pub async fn checkpoints(&self) -> Result<Value> {
+        let session = self.session;
+        self.db
+            .run(move |db| {
+                let mut q = db.prepare(
+                    "SELECT operation,path,previous IS NOT NULL,revision
+                FROM checkpoints WHERE session=? ORDER BY seq DESC LIMIT 24",
+                )?;
+                let items = q
+                    .query_map([session], |row| {
+                        Ok(json!({
+                            "id":row.get::<_,String>(0)?,
+                            "path":row.get::<_,String>(1)?,
+                            "can_restore":row.get::<_,bool>(2)?,
+                            "revision":row.get::<_,String>(3)?,
+                        }))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(json!({"checkpoints":items}))
+            })
+            .await
+    }
+    pub async fn checkpoint(&self, prefix: &str) -> Result<Checkpoint> {
+        ensure!(
+            (12..=32).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_hexdigit()),
+            "请指定 12 至 32 位变更编号"
+        );
+        let session = self.session;
+        let prefix = prefix.to_lowercase();
+        self.db
+            .run(move |db| {
+                let mut q = db.prepare(
+                    "SELECT path,previous,revision,diff FROM checkpoints
+                WHERE session=? AND substr(operation,1,length(?))=? LIMIT 2",
+                )?;
+                let mut matches = q.query_map(params![session, prefix, prefix], |row| {
+                    Ok(Checkpoint {
+                        path: row.get(0)?,
+                        previous: row.get(1)?,
+                        revision: row.get(2)?,
+                        diff: row.get(3)?,
+                    })
+                })?;
+                let found = matches
+                    .next()
+                    .context("本会话没有此变更，或已超出保留范围")??;
+                ensure!(matches.next().is_none(), "编号不唯一，请使用完整变更编号");
+                Ok(found)
+            })
+            .await
+    }
+    pub async fn settle(
+        &self,
+        turn: &str,
+        receipt: &Receipt,
+        summary: String,
+        checkpoint: Option<Checkpoint>,
+    ) -> Result<()> {
         let (s, t, r) = (self.session, turn.to_string(), receipt.clone());
         self.db
             .run(move |db| {
@@ -364,6 +512,14 @@ impl Store {
                     )? == 1,
                     "操作未登记或已结清"
                 );
+                if r.status=="ok" && let Some(c)=checkpoint {
+                    ensure!(r.value["revision"]==c.revision && r.value["path"]==c.path,
+                        "文件回执与检查点不一致");
+                    tx.execute("INSERT INTO checkpoints(session,operation,path,previous,revision,diff) VALUES(?,?,?,?,?,?)",
+                        params![s,r.id,c.path,c.previous,c.revision,c.diff])?;
+                    tx.execute("DELETE FROM checkpoints WHERE session=? AND seq NOT IN
+                      (SELECT seq FROM checkpoints WHERE session=? ORDER BY seq DESC LIMIT 24)",params![s,s])?;
+                }
                 record(
                     &tx,
                     s,

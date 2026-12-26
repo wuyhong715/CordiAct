@@ -1,7 +1,7 @@
 use crate::{
     Core, io,
     mcp::Server,
-    store::{Config, Store},
+    store::{Config, Previous, Store},
     workspace::Workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -91,7 +91,7 @@ impl Session {
         mut config: Config,
         name: String,
     ) -> Self {
-        if config.settings.extensions.is_empty() && !config.settings.no_loop {
+        if config.settings.composition == Default::default() {
             config.catalog = core.runtime.default.clone();
         }
         Self {
@@ -196,10 +196,12 @@ impl Session {
                     s.phase.clone()
                 },
                 settings: s.config.settings.clone(),
+                plan: s.config.plan.clone(),
                 account: self.core.auth.account(who),
                 endpoint: self.core.auth.endpoint.clone(),
                 generation: s.generation.clone(),
                 catalog: s.config.catalog.clone(),
+                builtins: self.core.runtime.default.plugins.clone(),
                 installed: self.core.packages.installed(),
                 pending: s.pending.as_ref().map(|g| {
                     let mut a = g.approval.clone();
@@ -222,45 +224,78 @@ impl Session {
     async fn reconfigure(&self, s: &mut Live, command: Command) -> Result<Value> {
         s.idle()?;
         let mut next = s.config.clone();
-        let saved = next.settings.extensions.clone();
+        let saved = next.settings.composition.clone();
         let installed = self.core.packages.installed();
-        let selected = &mut next.settings.extensions;
+        let composition = &mut next.settings.composition;
+        let selected = &mut composition.extensions;
+        let builtins = &self.core.runtime.default.plugins;
         match command {
+            Command::Enable { ref package, .. } if package.starts_with("builtin:") => {
+                let plugin = &package["builtin:".len()..];
+                ensure!(builtins.iter().any(|id| id == plugin), "没有此发行插件");
+                composition.disabled.retain(|id| id != plugin);
+                if plugin == "coding" {
+                    composition.no_loop = false;
+                }
+                ensure!(
+                    composition != &saved,
+                    "该发行插件已启用。请核对依赖或替代服务"
+                );
+            }
             Command::Enable { package, trust } => {
                 ensure!(trust, "必须明确确认信任本机可执行插件");
                 let new = installed
                     .iter()
                     .find(|p| p.key() == package)
                     .context("未找到对应归档，请核对版本和摘要")?;
+                ensure!(
+                    !builtins.contains(&new.id),
+                    "扩展应使用独立 ID 并按所提供的服务替换发行插件"
+                );
                 selected.retain(|key| !installed.iter().any(|p| p.key() == *key && p.id == new.id));
                 selected.push(package);
-                next.settings.no_loop = false;
+                if new.provides.iter().any(|name| name == "loop") {
+                    composition.no_loop = false;
+                }
             }
             Command::Disable { package } => {
-                if let Some(key) = package {
+                if let Some(plugin) = package
+                    .as_deref()
+                    .and_then(|key| key.strip_prefix("builtin:"))
+                {
+                    ensure!(builtins.iter().any(|id| id == plugin), "没有此发行插件");
+                    ensure!(
+                        !composition.disabled.iter().any(|id| id == plugin),
+                        "该发行插件已停用"
+                    );
+                    composition.disabled.push(plugin.to_owned());
+                    composition.disabled.sort();
+                } else if let Some(key) = package {
                     selected.retain(|v| {
                         v != &key && !installed.iter().any(|p| p.key() == *v && p.id == key)
                     });
-                    ensure!(*selected != saved, "插件未启用");
+                    ensure!(*selected != saved.extensions, "插件未启用");
                 } else {
-                    selected.clear();
+                    *composition = Default::default();
                 }
-                next.settings.no_loop = false;
             }
             Command::Rollback { trust } => {
                 ensure!(
                     trust,
                     "将重新加载上一组合的可执行代码，请用 /rollback --trust"
                 );
-                *selected = next.previous.take().context("没有上一套组合")?;
-                next.settings.no_loop = false;
+                *composition = next
+                    .previous
+                    .take()
+                    .context("没有上一套组合")?
+                    .into_composition();
             }
-            Command::NoLoop => next.settings.no_loop = true,
+            Command::NoLoop => composition.no_loop = true,
             Command::Reload => {}
             _ => bail!("无效插件操作"),
         }
-        if *selected != saved {
-            next.previous = Some(saved);
+        if *composition != saved {
+            next.previous = Some(Previous::Composition(saved));
         }
         let generation = id();
         let runtime = &self.core.runtime;
@@ -278,6 +313,19 @@ impl Session {
         }
         s.generation = generation;
         s.config = next;
+        if s.config
+            .settings
+            .composition
+            .disabled
+            .iter()
+            .any(|id| id == "cordihost")
+        {
+            let mut mcp = self.mcp.lock().await;
+            if mcp.as_ref().is_some_and(|server| server.cordihost) {
+                *mcp = None;
+                s.mcp_names.clear();
+            }
+        }
         self.touch();
         Ok(json!({"info":"插件目录已更新"}))
     }
@@ -298,6 +346,7 @@ impl Session {
                 prompt,
                 action,
                 generation,
+                plan_revision,
             } => {
                 ensure!(
                     key.len() <= 96
@@ -315,6 +364,10 @@ impl Session {
                     return Ok(json!({"turn":turn,"duplicate":true}));
                 }
                 s.idle()?;
+                ensure!(
+                    plan_revision.as_deref().unwrap_or("0") == s.config.plan.revision,
+                    "会话计划已更新，请核对后重新提交"
+                );
                 ensure!(
                     s.generation == generation,
                     "插件目录已变化，请刷新后重新提交"
@@ -383,6 +436,25 @@ impl Session {
                 );
                 s.cancel();
             }
+            Command::SetPlan { base, text } => {
+                s.idle()?;
+                ensure!(
+                    base == s.config.plan.revision,
+                    "计划已在其他客户端更新，请重新打开后编辑"
+                );
+                let text = visible(text.trim());
+                ensure!(text.len() <= 16 * 1024, "计划内容超过 16 KiB");
+                ensure!(text != s.config.plan.text, "计划没有变化");
+                let mut next = s.config.clone();
+                next.plan.revision = base
+                    .parse::<u64>()?
+                    .checked_add(1)
+                    .context("计划版本溢出")?
+                    .to_string();
+                next.plan.text = text;
+                self.store.revise_plan(&next).await?;
+                s.config = next;
+            }
             Command::Mode { mode } => {
                 s.idle()?;
                 let mut next = s.config.clone();
@@ -446,6 +518,17 @@ impl Session {
                     trust && s.config.settings.mode == Mode::Code,
                     "启动 MCP 需要执行模式和明确的本机程序信任"
                 );
+                if program == cordiact_protocol::CORDI && args == ["mcp"] {
+                    ensure!(
+                        !s.config
+                            .settings
+                            .composition
+                            .disabled
+                            .iter()
+                            .any(|id| id == "cordihost"),
+                        "请先用 /enable builtin:cordihost 启用手机插件"
+                    );
+                }
                 let server = timeout(
                     Duration::from_secs(12),
                     Server::start(&self.workspace, &program, &args),
@@ -589,7 +672,10 @@ impl Run {
                 Err(e) => ("error", format!("{e:#}")),
             }
         };
-        let saved = s.store.finish(&self.id, kind, text).await;
+        let saved = s
+            .store
+            .finish(&self.id, kind, text, &self.config.route)
+            .await;
         let mut state = s.live.lock().await;
         state.active = None;
         state.pending = None;

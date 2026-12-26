@@ -287,6 +287,20 @@ impl Workspace {
         Change::prepare(path, Some(before), after)
     }
 
+    pub fn restore(&self, checkpoint: crate::store::Checkpoint) -> Result<Change> {
+        let text = checkpoint
+            .previous
+            .context("新建文件没有旧版本，请手动核对。不会自动删除文件")?;
+        let current = self
+            .snapshot(&checkpoint.path)?
+            .context("目标文件已移除，无法恢复")?;
+        ensure!(
+            current.revision() == checkpoint.revision,
+            "内容已变化，不能覆盖后续修改"
+        );
+        Change::prepare(checkpoint.path, Some(current), text)
+    }
+
     pub fn apply(&self, change: Change) -> Result<Value> {
         let (parts, name) = file_parts(&change.path)?;
         let dir = self
@@ -456,6 +470,14 @@ impl Workspace {
 }
 
 impl Change {
+    pub fn checkpoint(&self) -> crate::store::Checkpoint {
+        crate::store::Checkpoint {
+            path: self.path.clone(),
+            previous: self.before.as_ref().map(|v| v.text.clone()),
+            revision: crate::io::hash(self.after.as_bytes()),
+            diff: self.diff.clone(),
+        }
+    }
     pub fn base(&self) -> String {
         self.before.as_ref().map_or_else(
             || "仅新建，不覆盖已有文件".into(),
