@@ -275,6 +275,32 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
         .unwrap_or((&line[1..], ""));
     let args = args.trim();
     let command = match name {
+        "team" if view.turn.is_some() => {
+            let board = view.team.as_ref().context("团队尚未就绪")?;
+            let (verb, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+            let rest = rest.trim();
+            let signal = match verb {
+                "msg" => {
+                    let (to, text) = rest
+                        .split_once(char::is_whitespace)
+                        .context("用法 /team msg 队友或all 消息")?;
+                    TeamSignal::Msg {
+                        to: to.into(),
+                        text: text.trim().into(),
+                    }
+                }
+                "stop" => TeamSignal::Stop { name: rest.into() },
+                "cancel" => TeamSignal::Cancel {
+                    number: rest.parse().context("用法 /team cancel 任务编号")?,
+                },
+                _ => bail!("协作期间可用 /board、/team msg、/team cancel、/team stop 或 /cancel"),
+            };
+            Command::TeamSignal {
+                turn: view.turn.clone().context("回合已结束")?,
+                team: board.id.clone(),
+                signal,
+            }
+        }
         "takeover" => return Ok(view.takeover()),
         "open" => {
             let path = PathBuf::from(args);
@@ -433,6 +459,44 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_team_signals_bind_both_identifiers() {
+        let view = View {
+            turn: Some("running".into()),
+            epoch: "control".into(),
+            team: Some(TeamView {
+                id: "board".into(),
+                goal: "g".into(),
+                members: vec![],
+                tasks: vec![],
+                messages: vec![],
+            }),
+            ..Default::default()
+        };
+        let req = input(&view, "/team msg reader 检查 parser.py").unwrap();
+        let Request::Control {
+            epoch,
+            command:
+                Command::TeamSignal {
+                    turn,
+                    team,
+                    signal: TeamSignal::Msg { to, text },
+                },
+        } = req
+        else {
+            panic!("wrong command")
+        };
+        assert_eq!(
+            (epoch.as_str(), turn.as_str(), team.as_str()),
+            ("control", "running", "board")
+        );
+        assert_eq!(to, "reader");
+        assert_eq!(text, "检查 parser.py");
+        assert!(input(&view, "/team cancel x").is_err());
+        assert!(input(&view, "/team run").is_err());
+        assert!(input(&view, "/team msg reader").is_err());
+    }
 
     #[test]
     fn manual_authorization_link_lives_only_on_the_requesting_client() {

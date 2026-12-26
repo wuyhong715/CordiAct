@@ -6,6 +6,8 @@ import type {
   Plugin,
   Task,
   ExtensionManifest,
+  MemoryPage,
+  TeamBoard,
   Receipt,
   Reply,
 } from "@cordiact/sdk";
@@ -146,6 +148,9 @@ async function handle(frame: Record<string, unknown>) {
           perform: (key, operation) =>
             run<Receipt>("operation.propose", { key, operation }),
           request: (input) => run<Reply>("model.request", { input }),
+          manageMemory: () => run<MemoryPage>("memory.manage", {}),
+          stageMemory: (effect) => run<void>("memory.stage", { effect }),
+          coordinate: (op) => run<TeamBoard | null>("team.request", { op }),
           progress: (text, kind) => run<void>("turn.progress", { text, kind }),
         },
         abort.signal,

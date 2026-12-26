@@ -76,6 +76,33 @@ class Pty(unittest.TestCase):
         observer.wait(lambda v: v["plan"] == {"revision": "2", "text": "修复解析"})
         self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan", "plan"])
 
+    def test_memory_and_live_board_keys(self):
+        from collaboration import board, submit
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        setup = Client(p)
+        submit(setup, "/memory on")
+        board(setup, "new 终端核对", "add reader --plan 阅读项目", "task reader /inspect")
+        setup.close()
+        t = Terminal(p)
+        self.addCleanup(t.close)
+        monitor = Client(p, observe=True)
+        monitor.wait(lambda v: v["controller"] == "tui")
+        t.drain(.3)
+        t.send("\x1bOR")  # F3
+        t.ready("项目记忆")
+        t.send("\x1b")
+        t.drain(.25)
+        t.send("\x1bOQ")  # F2
+        t.ready("终端核对")
+        t.send("\x1b")
+        t.drain(.25)
+        t.send("/team run\r")
+        t.drain(.35)
+        monitor.wait(lambda v: not v["turn"] and v["team"]["tasks"][0]["status"] == "done")
+        self.assertIn("parser.py", monitor.view["team"]["tasks"][0]["result"])
+
     def test_approval_and_text_input(self):
         p = Project()
         self.addCleanup(p.close)

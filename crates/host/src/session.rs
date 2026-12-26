@@ -1,7 +1,8 @@
 use crate::{
     Core, io,
     mcp::Server,
-    store::{Config, Previous, Store},
+    store::{Config, Previous, Store, memory, team::Work},
+    team::{Budget, Hub},
     workspace::Workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -9,8 +10,8 @@ use cordiact_protocol::{Approval, Command, Mode, Provider, View, id, visible};
 use serde_json::{Value, json};
 use std::{
     sync::{
-        Arc, RwLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -26,8 +27,17 @@ struct Gate {
     approval: Approval,
     decision: oneshot::Sender<bool>,
 }
+#[derive(Clone)]
+struct MemoryDisplay {
+    turn: String,
+    revision: u64,
+    text: String,
+    notes: Vec<memory::Note>,
+}
 struct Active {
+    epoch: String,
     id: String,
+    team: bool,
     cancel: CancellationToken,
 }
 struct Live {
@@ -39,9 +49,13 @@ struct Live {
     config: Config,
     generation: String,
     mcp_names: Vec<String>,
+    // The last explicitly requested memory page exists only for this
+    // controller, until the next submission, handoff or change of scope.
+    memory_page: Option<MemoryDisplay>,
 }
 impl Live {
     fn transfer(&mut self, next: Option<(String, String)>) {
+        self.memory_page = None;
         self.epoch = id();
         self.controller = next;
         if let Some(gate) = &mut self.pending {
@@ -73,6 +87,8 @@ pub struct Session {
     revision: AtomicU64,
     stream: RwLock<String>,
     pub mcp: Mutex<Option<Server>>,
+    pub effects: Mutex<()>,
+    pub hub: Hub,
 }
 pub struct Run {
     pub session: Arc<Session>,
@@ -81,7 +97,12 @@ pub struct Run {
     pub cancel: CancellationToken,
     pub prompt: String,
     pub action: Option<String>,
-    generation: String,
+    pub generation: String,
+    pub member: Option<Work>,
+    pub notes: OnceLock<memory::Effect>,
+    pub reviewed: OnceLock<Vec<memory::Note>>,
+    pub budget: Arc<Budget>,
+    pub failed: AtomicBool,
 }
 impl Session {
     pub fn new(
@@ -108,11 +129,14 @@ impl Session {
                 config,
                 generation: id(),
                 mcp_names: vec![],
+                memory_page: None,
             }),
             changed: Notify::new(),
             revision: AtomicU64::new(1),
             stream: RwLock::new(String::new()),
             mcp: Mutex::new(None),
+            effects: Mutex::new(()),
+            hub: Hub::default(),
         }
     }
     pub fn touch(&self) {
@@ -167,6 +191,8 @@ impl Session {
         Ok(json!({"info":"已接管会话"}))
     }
     pub async fn snapshot(&self, who: &str, since: &str) -> Result<Value> {
+        let route;
+        let page;
         let mut view = {
             let s = self.live.lock().await;
             let worker = self.core.runtime.pid(&s.generation);
@@ -182,6 +208,12 @@ impl Session {
                 return Ok(Value::Null);
             }
             let owner = s.owner(who);
+            route = s.config.route.clone();
+            page = s
+                .memory_page
+                .as_ref()
+                .filter(|p| owner && p.revision == self.core.revision.load(Ordering::Acquire))
+                .cloned();
             View {
                 revision,
                 session: self.name.clone(),
@@ -215,9 +247,25 @@ impl Session {
                 sessions: vec![],
                 worker,
                 mcp: s.mcp_names.clone(),
+                memory: None,
+                memory_notes: vec![],
+                team: None,
             }
         };
         view.events = self.store.events(None).await?;
+        if let Some(page) = page
+            && let Some(last) = view.events.last_mut()
+            && last.turn == page.turn
+        {
+            last.text = page.text;
+            view.memory_notes = page.notes;
+        }
+        if view.allows("memory") {
+            view.memory = Some(self.store.memory_status(&route).await?);
+        }
+        if view.allows("team") {
+            view.team = self.store.board(&route, None, true).await?;
+        }
         view.sessions = self.store.sessions().await?;
         Ok(serde_json::to_value(view)?)
     }
@@ -311,6 +359,7 @@ impl Session {
             runtime.release(&mut slot).await;
             return Err(e);
         }
+        s.memory_page = None;
         s.generation = generation;
         s.config = next;
         if s.config
@@ -377,7 +426,11 @@ impl Session {
                         s.config.catalog.actions.iter().any(|v| v.id == *a),
                         "没有此动作"
                     );
-                    format!("/{a} {prompt}")
+                    if memory::management(Some(a)) {
+                        format!("/{a}")
+                    } else {
+                        format!("/{a} {prompt}")
+                    }
                 } else {
                     ensure!(
                         s.config.catalog.has_loop,
@@ -394,7 +447,11 @@ impl Session {
                     "模型目的地或账号已变化，请重新选择模型"
                 );
                 let turn = self.store.begin(key, fingerprint, display).await?;
+                s.memory_page = None;
                 s.active = Some(Active {
+                    epoch: s.epoch.clone(),
+                    team: action.as_deref() == Some("team")
+                        && matches!(prompt.split_whitespace().next(), Some("run" | "auto")),
                     id: turn.clone(),
                     cancel: cancel.clone(),
                 });
@@ -407,11 +464,27 @@ impl Session {
                     prompt,
                     action,
                     generation,
+                    member: None,
+                    notes: OnceLock::new(),
+                    reviewed: OnceLock::new(),
+                    budget: Arc::default(),
+                    failed: AtomicBool::new(false),
                 };
                 self.core.active.fetch_add(1, Ordering::AcqRel);
                 self.touch();
                 tokio::spawn(task.start());
                 return Ok(json!({"turn":turn}));
+            }
+            Command::TeamSignal { turn, team, signal } => {
+                ensure!(
+                    s.active
+                        .as_ref()
+                        .is_some_and(|a| a.team && a.id == turn && !a.cancel.is_cancelled()),
+                    "本轮团队任务已结束"
+                );
+                self.signal_team(&s.config.route, &turn, &team, signal)
+                    .await?;
+                return Ok(json!({"info":"已更新团队任务板"}));
             }
             Command::Decide { ticket, allow } => {
                 let gate = s.pending.as_ref().context("审批已失效")?;
@@ -473,6 +546,7 @@ impl Session {
                 next.settings.provider = provider;
                 next.settings.model = model;
                 next.route = route;
+                s.memory_page = None;
                 self.store.configure(&next).await?;
                 s.config = next;
             }
@@ -484,6 +558,7 @@ impl Session {
             Command::AcknowledgePlan { ticket } => self.core.auth.acknowledge(who, &ticket)?,
             Command::Logout => {
                 self.core.auth.logout()?;
+                s.memory_page = None;
                 if s.config.settings.provider == Provider::Chatgpt {
                     if s.active.is_some() {
                         s.cancel();
@@ -661,7 +736,7 @@ impl Run {
         }
         result
     }
-    async fn start(self) {
+    async fn start(mut self) {
         let s = &self.session;
         let result = self.drive().await;
         let (kind, text) = if self.cancel.is_cancelled() {
@@ -672,11 +747,48 @@ impl Run {
                 Err(e) => ("error", format!("{e:#}")),
             }
         };
+        let page = memory::management(self.action.as_deref());
+        let stored = if page {
+            if kind == "assistant" {
+                "已查看或管理本地记忆，内容仅临时显示。"
+            } else {
+                "本地记忆操作未完成。"
+            }
+        } else {
+            &text
+        };
+        let route = if self.team_verb().is_some() {
+            ""
+        } else {
+            &self.config.route
+        };
+        let notes = self.notes.take();
+        let updated = notes
+            .as_ref()
+            .is_some_and(|e| !e.learn.is_empty() || !e.proposals.is_empty());
         let saved = s
             .store
-            .finish(&self.id, kind, text, &self.config.route)
+            .finish(&self.id, kind, stored.to_owned(), route, notes)
             .await;
         let mut state = s.live.lock().await;
+        if updated {
+            s.core.revision.fetch_add(1, Ordering::AcqRel);
+        }
+        if page
+            && saved.is_ok()
+            && state.config.route == self.config.route
+            && state
+                .active
+                .as_ref()
+                .is_some_and(|a| a.epoch == state.epoch)
+        {
+            state.memory_page = Some(MemoryDisplay {
+                turn: self.id.clone(),
+                revision: s.core.revision.load(Ordering::Acquire),
+                text: visible(&text),
+                notes: self.reviewed.take().unwrap_or_default(),
+            });
+        }
         state.active = None;
         state.pending = None;
         state.phase = if saved.is_err() {

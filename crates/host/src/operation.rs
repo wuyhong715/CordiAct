@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use cordiact_protocol::{Mode, id, visible};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "lowercase")]
@@ -66,6 +66,9 @@ enum Prepared {
     Mcp(String, Value),
 }
 impl Operation {
+    pub fn read_only(&self) -> bool {
+        self.info().0 == "read"
+    }
     fn info(&self) -> (&'static str, String) {
         match self {
             Self::List { path, .. } => ("read", format!("列目录  {path}")),
@@ -287,13 +290,30 @@ impl Run {
     ) -> Result<Receipt> {
         let session = &self.session;
         let store = &session.store;
-        let key = format!("op:{key}");
+        let key = match &self.member {
+            Some(w) => format!("team:{}:{}:{key}", w.task.number, w.task.attempt),
+            None => format!("op:{key}"),
+        };
         let fingerprint = io::hash(serde_json::to_vec(&operation)?);
         if let Some(r) = store.lookup(&self.id, &key, &fingerprint).await? {
             return Ok(r);
         }
         let op = id();
         let (cap, label) = operation.info();
+        let label = self.tagged(&label);
+        // Hold the lane from preparation to the durable receipt, including
+        // the revision check. No two agents can overwrite an approval slot.
+        let _lane = if cap == "read" {
+            None
+        } else {
+            let lock = tokio::select! {
+                biased;
+                _=self.cancel.cancelled()=>bail!("排队中的操作已取消"),
+                lock=session.effects.lock()=>lock,
+            };
+            self.controller().await?;
+            Some(lock)
+        };
         ensure!(label.len() <= 2304, "操作名称过长");
         let prepared = if !worker.ext.permits(cap)
             || (cap != "read" && self.config.settings.mode == Mode::Plan)
@@ -348,8 +368,26 @@ impl Run {
         store
             .settle(&self.id, &receipt, summary(&label, &receipt), checkpoint)
             .await?;
-        session.phase("处理中").await;
-        ensure!(receipt.status != "unknown", "操作结果待核对，停止后续派发");
+        if cap != "read" || self.member.is_none() {
+            session
+                .phase(if self.member.is_some() {
+                    "团队协作中"
+                } else {
+                    "处理中"
+                })
+                .await;
+        } else {
+            session.touch();
+        }
+        if receipt.status == "denied" || (self.action.is_some() && receipt.status != "ok") {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        if receipt.status == "unknown" {
+            if self.member.is_some() {
+                session.stop().await;
+            }
+            bail!("操作结果待核对，停止后续派发")
+        }
         Ok(receipt)
     }
 
@@ -361,30 +399,47 @@ impl Run {
             self.config.settings.provider.label(),
             self.config.settings.model
         );
+        let label = self.tagged(&label);
         let hash = io::hash(serde_json::to_vec(&input)?);
         s.store
             .intent(&self.id, &format!("model:{op}"), &hash, &op, &label)
             .await?;
-        s.phase("模型推理中").await;
+        if self.member.is_none() {
+            s.phase("模型推理中").await;
+        } else {
+            s.touch();
+        }
         let request = conversation.request(
             &s.core.auth,
             &self.config.settings,
             &self.config.route,
             input,
-            |delta| s.delta(delta),
+            |delta| {
+                if self.member.is_none() {
+                    s.delta(delta)
+                }
+            },
         );
         let result = tokio::select! {
             biased;
             _=self.cancel.cancelled()=>Err(anyhow::anyhow!("传输已取消，可能已产生用量")),
             result=request=>result,
         };
-        s.clear_stream();
+        if self.member.is_none() {
+            s.clear_stream();
+        }
         match result {
             Ok((step, usage)) => {
                 let r = Receipt::new(&op, "ok", usage, None);
                 let msg = format!("模型已完成 · {} 项工具调用", r.value["calls"]);
-                s.store.settle(&self.id, &r, msg, None).await?;
-                s.phase("处理中").await;
+                s.store
+                    .settle(&self.id, &r, self.tagged(&msg), None)
+                    .await?;
+                if self.member.is_none() {
+                    s.phase("处理中").await;
+                } else {
+                    s.touch();
+                }
                 Ok(step)
             }
             Err(e) => {

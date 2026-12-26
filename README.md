@@ -2,7 +2,7 @@
 
 [CordiAct](https://github.com/wuyhong715/CordiAct) 是 [CordiHost](https://github.com/wuyhong715/CordiHost) 的官方配套开源编程 Agent，也可以在普通 Linux 上独立运行。用终端发起任务，切换到图形工作台审阅差异，再回到终端检查测试结果。两端共享同一个回合。
 
-**0.1.0-alpha.1** · [GitHub Actions 构建与验证](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) · [实现范围与限制](docs/alpha.md) · [Apache-2.0](LICENSE)
+**0.2.0-alpha.1** · [GitHub Actions 构建与验证](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) · [项目记忆与 Agent Team](docs/memory-and-teams.md) · [实现范围与限制](docs/alpha.md) · [Apache-2.0](LICENSE)
 
 Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上下文、模型适配、工具、技能与双端动作由 TypeScript 插件提供。官方循环和社区循环使用[同一套 SDK](packages/sdk/src/index.ts)，更换循环无需重编底座或客户端。原 Android 项目已迁至 [CordiPure](https://github.com/wuyhong715/CordiPure)。
 
@@ -11,6 +11,16 @@ Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上
 | [![终端中审阅 parser.py 的修改](docs/images/terminal.png)](docs/images/terminal.png) | [![工作台接管终端发起的任务，展示同一个修改](docs/images/approval.png)](docs/images/approval.png) |
 
 两端审阅相同的示例修复。终端截图来自[本地 XTerm 测试](tests/native.py)，使用离线的社区示例循环。工作台截图来自 [Linux ARM64 双端测试](https://github.com/wuyhong715/CordiAct/actions/runs/51984260790)，使用官方循环和本地模拟模型。两种循环都实际修改项目副本并运行单元测试。[查看工作台首页](docs/images/workbench.png) · [在 CordiHost 来宾内接管同一个回合](docs/cordihost.md#来宾实测)
+
+## 让新会话沿用项目经验，让队友分工协作
+
+| 项目记忆 · F3 | 团队协作 · F2 |
+| --- | --- |
+| [![核对用户偏好后再采纳](docs/images/memory.png)](docs/images/memory.png) | [![两个独立队友完成三项有依赖的任务](docs/images/team.png)](docs/images/team.png) |
+
+- `/memory on` 为本项目当前路线开启回忆和候选审核。`/remember 测试命令是 python3 -m unittest -v` 手动记一条，新会话可用 `/memory recall 检查测试` 预览。`/memory chat off` 单独停用本会话，`/forget 编号` 删除。自动回忆和学习默认关闭。
+- 选定模型后，`/team plan 分别检查解析逻辑和测试覆盖` 请负责人分工。核对后用 `/team run` 执行。队友可直接通信、认领任务、等待依赖。`/team summary` 汇总结论，`/team auto 目标` 一次完成三步。团队可能产生多次模型费用。每次改动仍需用户批准。
+- [离线组队示例、开关、存储范围和恢复](docs/memory-and-teams.md)。截图来自[原生客户端测试](tests/native.py)。从 0.1 升级前请先备份会话库，数据格式将升级到版本 2。
 
 ## 安装与运行
 

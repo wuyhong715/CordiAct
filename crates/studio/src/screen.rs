@@ -167,6 +167,12 @@ impl Studio {
                 .width(Fill),
             );
         }
+        let compact = self.height < 535.;
+        let history: Ui<'_> = if compact {
+            history.into()
+        } else {
+            scrollable(history).height(Fill).into()
+        };
         let mut nav = column![
             container(header).padding([5, 8]),
             space().height(7),
@@ -180,13 +186,15 @@ impl Studio {
                 Msg::Pane(Pane::Open)
             )
             .width(Fill),
-            scrollable(history).height(Fill),
+            history,
         ]
         .spacing(7)
         .padding([16, 13])
-        .height(Fill)
+        .height(if compact { Length::Shrink } else { Fill })
         .width(Fill);
         for (glyph, name, pane) in [
+            (Glyph::Memory, "项目记忆", Pane::Memory),
+            (Glyph::Team, "团队协作", Pane::Team),
             (Glyph::Clock, "任务记录", Pane::Details),
             (Glyph::Box, "插件管理", Pane::Plugins),
             (Glyph::Help, "帮助与命令", Pane::Help),
@@ -199,6 +207,11 @@ impl Studio {
             };
             nav = nav.push(item(glyph, name, tone, Msg::Pane(pane)).width(Fill));
         }
+        let nav: Ui<'_> = if compact {
+            scrollable(nav).height(Fill).into()
+        } else {
+            nav.into()
+        };
         container(nav)
             .width(width)
             .height(Fill)
@@ -498,6 +511,9 @@ impl Studio {
         if !v.owner {
             controls = controls.push(btn("接管会话", Tone::Primary, Msg::Takeover));
         } else if active {
+            if self.editor.text().trim().starts_with("/team ") && v.team.is_some() {
+                controls = controls.push(btn("发送", Tone::Primary, Msg::Submit));
+            }
             controls = controls.push(item(Glyph::Stop, "停止", Tone::Stop, Msg::Cancel));
         } else {
             if self.width > 920. && v.settings.provider != Provider::Chatgpt {
@@ -597,6 +613,14 @@ impl Studio {
         let v = &self.data;
         let mut body = Column::new().spacing(14).width(Fill);
         let title = match &self.pane {
+            Pane::Memory => {
+                body = body.push(self.memory_panel());
+                "项目记忆"
+            }
+            Pane::Team => {
+                body = body.push(self.team_panel());
+                "团队协作"
+            }
             Pane::Plugins => {
                 body = body
                     .push(label("当前组合", 16., INK))

@@ -105,7 +105,7 @@ fn add<'a>(rows: &mut Vec<Line<'a>>, s: &'a str, width: usize, color: Color) {
 fn detail<'a>(rows: &mut Vec<Line<'a>>, e: &'a Event, w: usize) {
     let color = match e.kind.as_str() {
         "user" => INFO,
-        "assistant" | "ok" => ACCENT,
+        "assistant" | "ok" | "memory" | "team" => ACCENT,
         "error" | "failed" | "conflict" | "denied" => BAD,
         "unknown" | "interrupted" | "plan" => WARN,
         _ => DIM,
@@ -137,6 +137,7 @@ struct App {
     draft: Draft,
     notice: String,
     page: Option<String>,
+    board: bool,
     history: Option<String>,
     offset: usize,
     step: usize,
@@ -154,6 +155,7 @@ impl App {
             draft: Draft::default(),
             notice: "连接底座…".into(),
             page: None,
+            board: false,
             history: None,
             offset: 0,
             step: 1,
@@ -183,6 +185,7 @@ impl App {
                         self.choice = None;
                         self.offset = 0;
                         self.page = None;
+                        self.board = false;
                         self.history = None;
                         self.changed = Instant::now();
                         if self.view.root != v.root || self.view.session != v.session {
@@ -199,6 +202,9 @@ impl App {
                     }
                     if self.view.account.status != v.account.status && !v.account.login_pending {
                         self.notice.clear();
+                    }
+                    if self.board {
+                        self.page = Some(v.board_info());
                     }
                     self.view = *v;
                 }
@@ -276,6 +282,7 @@ impl App {
                 self.notice = "请先在此客户端用 /login 发起登录".into();
             }
         } else if let Some(info) = self.view.info(&line) {
+            self.board = matches!(line.as_str(), "/board" | "/team");
             self.page = Some(info);
             self.history = None;
         } else if line == "/usage" {
@@ -375,10 +382,26 @@ impl App {
                 })),
                 _ => {
                     self.page = None;
+                    self.board = false;
                     self.offset = 0;
                     self.history = None;
                 }
             },
+            F(2) => {
+                self.board = true;
+                self.page = Some(self.view.board_info());
+                self.offset = 0;
+            }
+            F(3) => {
+                self.page = Some(match &self.view.memory {
+                    Some(s) => format!(
+                        "项目记忆 · 当前项目与推理路线\n{}\n\n/memory  查看记忆和来源\n/remember 内容    /forget 编号\n/memory on    /memory off\n/memory pending    /memory accept 编号\n/memory learn auto    /memory chat off\n\n启用回忆会将选中的记忆交给当前模型。",
+                        s.label()
+                    ),
+                    None => "记忆插件未启用。用 /plugins 检查当前组合。".into(),
+                });
+                self.offset = 0;
+            }
             F(1) => {
                 self.page = Some(self.view.help());
                 self.offset = 0;
@@ -489,6 +512,12 @@ impl App {
                 add(&mut rows, "/inspect    阅读项目约定", w, FG);
                 add(&mut rows, "/search     搜索代码", w, FG);
                 add(&mut rows, "/login      Continue with ChatGPT", w, FG);
+                if v.memory.is_some() {
+                    add(&mut rows, "/memory     管理项目记忆", w, FG);
+                }
+                if v.allows("team") {
+                    add(&mut rows, "/team       组建协作团队", w, FG);
+                }
                 add(&mut rows, "/help       所有命令与插件", w, FG);
             }
             for e in &v.events {
@@ -569,9 +598,19 @@ impl App {
             } else if self.offset > 0 {
                 format!("浏览记录  {counter} · Esc 回到最新")
             } else if v.turn.is_some() {
-                "Ctrl+C 停止任务".into()
+                if let Some(b) = &v.team {
+                    format!("{}   F2 任务板   Ctrl+C 停止", b.counts())
+                } else {
+                    "Ctrl+C 停止任务".into()
+                }
             } else {
-                "/help 命令   /plugins 扩展   /quit 退出".into()
+                if let Some(m) = &v.memory
+                    && m.pending > 0
+                {
+                    format!("有 {} 条待审核记忆   /memory pending    F2 团队", m.pending)
+                } else {
+                    "/help 命令   F2 团队   F3 记忆   /quit 退出".into()
+                }
             };
             f.render_widget(
                 Paragraph::new(notice).fg(if self.notice.is_empty() { DIM } else { WARN }),

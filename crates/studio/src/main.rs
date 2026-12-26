@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod collaboration;
 mod design;
 mod screen;
 use clap::Parser;
@@ -26,6 +27,8 @@ struct Args {
 #[derive(Clone, Debug, PartialEq)]
 enum Pane {
     Chat,
+    Memory,
+    Team,
     Plugins,
     Account,
     Login,
@@ -40,7 +43,7 @@ enum Pane {
 #[derive(Clone, Debug)]
 enum Msg {
     Poll,
-    Resize(f32),
+    Resize(Size),
     Edit(text_editor::Action),
     Submit,
     Fill(String),
@@ -77,6 +80,7 @@ struct Studio {
     page: usize,
     review_started: Option<std::time::Instant>,
     width: f32,
+    height: f32,
     follow: bool,
 }
 
@@ -99,6 +103,7 @@ impl Studio {
                 page: 0,
                 review_started: None,
                 width: 1000.,
+                height: 596.,
                 open: String::new(),
                 follow: true,
             },
@@ -127,6 +132,8 @@ impl Studio {
             "/account" => Some(Pane::Account),
             "/login-link" => Some(Pane::Login),
             "/plugins" => Some(Pane::Plugins),
+            "/board" => Some(Pane::Team),
+            "/team" if v.turn.is_some() => Some(Pane::Team),
             "/status" => Some(Pane::Details),
             "/help" => Some(Pane::Help),
             "/usage" => {
@@ -256,7 +263,10 @@ impl Studio {
         let v = &self.data;
         match msg {
             Msg::Poll => return self.tick(),
-            Msg::Resize(width) => self.width = width,
+            Msg::Resize(size) => {
+                self.width = size.width;
+                self.height = size.height;
+            }
             Msg::Retry => {
                 return {
                     let (mut new, task) = Self::new(self.project.clone());
@@ -286,6 +296,16 @@ impl Studio {
             Msg::Pane(pane) => {
                 if pane == Pane::Open {
                     self.open = v.root.clone();
+                }
+                if pane == Pane::Memory
+                    && v.owner
+                    && v.turn.is_none()
+                    && v.memory.as_ref().is_some_and(|m| m.saved + m.pending > 0)
+                    && v.memory_notes.is_empty()
+                    && v.allows("memory")
+                    && v.catalog.actions.iter().any(|a| a.id == "memory")
+                {
+                    self.send(Ok(v.control(v.submit("list", Some("memory".into())))));
                 }
                 let focus = match pane {
                     Pane::Open => operation::focus("workspace"),
@@ -363,8 +383,16 @@ impl Studio {
             } else {
                 Subscription::none()
             },
-            window::resize_events().map(|(_, s)| Msg::Resize(s.width)),
+            window::resize_events().map(|(_, s)| Msg::Resize(s)),
             keyboard::listen().filter_map(|e| match e {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::F2),
+                    ..
+                } => Some(Msg::Pane(Pane::Team)),
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::F3),
+                    ..
+                } => Some(Msg::Pane(Pane::Memory)),
                 keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..

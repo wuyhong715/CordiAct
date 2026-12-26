@@ -4,12 +4,12 @@
 
 ## 在独立目录中试用
 
-准备同一构建的 `cordiact-sdk-0.1.0-alpha.1.tgz` 和 `cordiact-testkit-0.1.0-alpha.1.tgz`。安装 Linux 发行物后可在下方默认路径找到，也可以直接解压 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的 `SDK-and-native-evidence-*`，将 `kit` 改为解压目录的绝对路径。系统的 `PATH` 中需有 `node`、`npm` 和 `tsc`。仅使用 Agent 的用户无需全局安装这些开发工具。
+准备同一构建的 `cordiact-sdk-0.2.0-alpha.1.tgz` 和 `cordiact-testkit-0.2.0-alpha.1.tgz`。安装 Linux 发行物后可在下方默认路径找到，也可以直接解压 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的 `SDK-and-native-evidence-*`，将 `kit` 改为解压目录的绝对路径。系统的 `PATH` 中需有 `node`、`npm` 和 `tsc`。仅使用 Agent 的用户无需全局安装这些开发工具。
 
 ```sh
 kit="$HOME/.local/opt/cordiact/current/examples"
-sdk="$kit/cordiact-sdk-0.1.0-alpha.1.tgz"
-testkit="$kit/cordiact-testkit-0.1.0-alpha.1.tgz"
+sdk="$kit/cordiact-sdk-0.2.0-alpha.1.tgz"
+testkit="$kit/cordiact-testkit-0.2.0-alpha.1.tgz"
 work="$(mktemp -d)"
 cd "$work"
 tar -xzf "$sdk" --strip-components=2 package/starter
@@ -38,8 +38,17 @@ cordiact -C "$project"
 - 同时修改 `package.json` 的 npm 名称和版本、`cordiact.json` 与入口默认导出的插件 ID。动作 ID 使用独立名称。插件和动作 ID 都以小写英文字母开头，最多 48 个字符，可含小写字母、数字、`-`、`_`。
 - 入口默认导出 `Plugin`。`activate(ctx)` 中使用 `ctx.action` 注册手动动作，`ctx.tool` 注册模型工具，`ctx.onDispose` 释放资源。两种入口共享同一个 `Turn`。动作的 `turn.prompt` 是斜杠命令之后的文本。
 - `turn.perform(key, operation)` 返回回执。每个不同的操作在回合内使用不同的键。同一键和相同参数返回已有回执。报告真实错误，批准或冲突交给底座处理。异步循环中检查 `turn.signal`。
-- 替换 `loop`、`context` 或 `model` 时，在清单和入口中同时声明 `provides` 与 `requires`，激活时用 `ctx.provide` 与 `ctx.get` 装配。可参考[完全替换编程循环的示例](https://github.com/wuyhong715/CordiAct/blob/main/examples/test-first/index.ts)和[公共类型](https://github.com/wuyhong715/CordiAct/blob/main/packages/sdk/src/index.ts)。
-- API 1 的权限包括 `read`、`write`、`command`、`model` 和 `mcp`。**所有扩展共用一个 Node 进程，底座取各外部包声明权限的交集。** 只启用本示例就会把当前组合限制为只读，暂停在线模型和命令。需要恢复原能力时先停用它。权限检查不能替代对可执行代码的审查。
+- 替换 `loop`、`context`、`model`、`memory` 或 `team` 时，在清单和入口中同时声明 `provides` 与 `requires`，激活时用 `ctx.provide` 与 `ctx.get` 装配。可参考[完全替换编程循环的示例](https://github.com/wuyhong715/CordiAct/blob/main/examples/test-first/index.ts)和[公共类型](https://github.com/wuyhong715/CordiAct/blob/main/packages/sdk/src/index.ts)。
+- API 1 的权限包括 `read`、`write`、`command`、`model`、`mcp`、`memory` 和 `team`。**同一 Agent 实例内的扩展共用一个 Node 进程，底座取各外部包声明权限的交集。** 只启用本示例就会把当前组合限制为只读，暂停在线模型和命令。需要恢复原能力时先停用它。权限检查不能替代对可执行代码的审查。
 - 运行时只导入自包含 ESM。需要依赖库时请自行打包，保留许可证与必要声明。归档必须包含 `package.json`、`cordiact.json`、`plugin.mjs` 和 `LICENSE`，不含生命周期脚本、运行时依赖或额外源码。详细约束见[当前版本说明](https://github.com/wuyhong715/CordiAct/blob/main/docs/alpha.md#社区插件)。
+
+### 为回合添加上下文或替换服务
+
+`ctx.around(async (turn, next) => next({ ...turn, history: ... }))` 可以为当前回合增加参考资料。在激活顺序中先注册的钩子先执行。调用 `next` 时保留原始工具、模式和取消信号，避免重复调用以免产生额外用量。testkit 的 `harness` 也运行这些钩子。
+
+- `memory` 服务接收显式管理动作，插件通过 `turn.manageMemory()` 执行用户原始输入。用 `ctx.around` 读取获准的 `turn.memory`，为普通回合选择参考条目。完成后用 `turn.stageMemory({ recall, learn, proposals })` 提交编号、用户原文片段和待审建议。失败或取消不会提交候选。实现见 [memory.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/src/memory.ts)。
+- `team` 服务处理 `/team` 分工。`turn.coordinate` 的请求由用户原始动作约束。队友只获得 `turn.teammate` 中的角色、目标、分配、依赖和个人历史，能读取过滤后的任务板并发送消息。每名队友拥有独立进程，同一任务内需要共享的状态请使用板上消息。实现见 [team.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/src/team.ts)。
+- 提供上述服务要在清单里声明同名能力，并注册对应斜杠动作。替换内置服务的插件需要自行实现钩子。仅依赖已有服务时，在清单与插件中声明 `requires`，再用 `ctx.get` 获取。API 1 旧扩展没有新能力时组合不会自动拿到记忆和团队内容。
+- 测试时可提供 `manageMemory`、`stageMemory`、`coordinate` 三种模拟服务。类型见 [collaboration.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/sdk/src/collaboration.ts)，例子见[回合钩子和队友消息测试](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/test/collaboration.test.ts)。
 
 这些包随构建分发。当前没有向公共 npm 注册源发布。

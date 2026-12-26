@@ -9,6 +9,7 @@ mod plugins;
 mod process;
 mod session;
 mod store;
+mod team;
 mod worker;
 mod workspace;
 

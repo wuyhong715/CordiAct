@@ -13,6 +13,8 @@ import { skills } from "./skills.ts";
 import { phone } from "./phone.ts";
 import { changes } from "./changes.ts";
 import { planning } from "./planning.ts";
+import { memory } from "./memory.ts";
+import { team } from "./team.ts";
 
 const strings = { type: "string" };
 const number = { type: "integer", minimum: 1 };
@@ -251,6 +253,7 @@ export const coding: Plugin = {
           }
         }
       }
+      if (t.teammate) throw Error("已达队友模型调用上限，请核对回执");
       return "已达本轮模型调用上限。请核对已完成的操作后再继续。";
     });
   },
@@ -264,5 +267,7 @@ export const defaults: Plugin[] = [
   planning,
   changes,
   phone,
+  memory,
+  team,
   { id: "tools", activate: installTools },
 ];

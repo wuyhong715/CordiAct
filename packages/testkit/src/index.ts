@@ -1,6 +1,8 @@
 import type {
   Action,
   Activation,
+  Around,
+  Loop,
   Operation,
   Plugin,
   Receipt,
@@ -17,6 +19,9 @@ export interface Fixtures {
   perform?: (op: Operation, key: string) => Promise<Receipt> | Receipt;
   model?: (input: Request) => Promise<Reply> | Reply;
   services?: Partial<Services>;
+  manageMemory?: Turn["manageMemory"];
+  stageMemory?: Turn["stageMemory"];
+  coordinate?: Turn["coordinate"];
 }
 /** Exercise an independently built plugin with deterministic host services.
  * No file, network, process, account or actual approval service is provided. */
@@ -24,6 +29,7 @@ export async function harness(plugin: Plugin, fixtures: Fixtures = {}) {
   const actions = new Map<string, Action>();
   const tools = new Map<string, Tool>();
   const services: Partial<Services> = { ...fixtures.services };
+  const hooks: Around[] = [];
   const cleanups: (() => void | Promise<void>)[] = [];
   const operations: { key: string; operation: Operation }[] = [];
   const progress: string[] = [];
@@ -36,6 +42,9 @@ export async function harness(plugin: Plugin, fixtures: Fixtures = {}) {
       const value = services[key];
       if (!value) throw Error(`Missing service ${key}`);
       return value;
+    },
+    around(hook) {
+      hooks.push(hook);
     },
     action(a) {
       actions.set(a.id, a);
@@ -82,6 +91,18 @@ export async function harness(plugin: Plugin, fixtures: Fixtures = {}) {
         }
       );
     },
+    async manageMemory() {
+      if (!fixtures.manageMemory) throw Error("No memory fixture");
+      return fixtures.manageMemory();
+    },
+    async stageMemory(effect) {
+      if (!fixtures.stageMemory) throw Error("No memory effect fixture");
+      await fixtures.stageMemory(effect);
+    },
+    async coordinate(op) {
+      if (!fixtures.coordinate) throw Error("No team fixture");
+      return fixtures.coordinate(op);
+    },
     async request(input) {
       if (!fixtures.model) throw Error("No model fixture");
       return fixtures.model(input);
@@ -107,7 +128,10 @@ export async function harness(plugin: Plugin, fixtures: Fixtures = {}) {
       controller.signal.throwIfAborted();
       const run = action ? actions.get(action)?.run : services.loop;
       if (!run) throw Error("No such action or loop");
-      return run(turn);
+      return hooks.reduceRight<Loop>(
+        (next, hook) => (t) => hook(t, next),
+        run,
+      )({ ...turn, action: action ?? turn.action });
     },
   };
 }

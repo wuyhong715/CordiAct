@@ -96,6 +96,8 @@ jobs:
           python3 tests/wire.py
           python3 tests/sessions.py
           python3 tests/models.py
+      - name: Long-term memory and concurrent agent teams
+        run: python3 tests/collaboration.py
       - name: Native PTY and X11 clients
         run: |
           python3 tests/terminal.py

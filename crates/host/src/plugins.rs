@@ -156,10 +156,18 @@ fn parse(data: &[u8], origin: String) -> Result<Parsed> {
     );
     list(
         &manifest.capabilities,
-        &["read", "write", "command", "model", "mcp"],
+        &["read", "write", "command", "model", "mcp", "memory", "team"],
     )?;
     for v in [&manifest.provides, &manifest.requires] {
-        list(v, &["loop", "context", "model"])?;
+        list(v, &["loop", "context", "model", "memory", "team"])?;
+    }
+    for service in ["memory", "team"] {
+        if manifest.provides.iter().any(|p| p == service) {
+            ensure!(
+                manifest.capabilities.iter().any(|c| c == service),
+                "提供 {service} 服务须声明同名能力"
+            );
+        }
     }
     let module = files.remove("plugin.mjs").context("缺少 plugin.mjs")?;
     ensure!(!module.is_empty(), "空插件");
@@ -349,6 +357,7 @@ impl Packages {
 
 pub fn validate(catalog: &Catalog) -> Result<()> {
     let reserved = [
+        "board",
         "account",
         "login",
         "logout",
@@ -401,6 +410,10 @@ pub fn validate(catalog: &Catalog) -> Result<()> {
             );
         }
     }
+    list(
+        &catalog.services,
+        &["loop", "model", "context", "memory", "team"],
+    )?;
     for v in [&catalog.plugins, &catalog.tools] {
         let mut ids = HashSet::new();
         ensure!(

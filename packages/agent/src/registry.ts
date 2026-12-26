@@ -2,6 +2,8 @@ import { Context } from "@deepseek-ai/cordis";
 import type {
   Action,
   Activation,
+  Around,
+  Loop,
   Plugin,
   Services,
   Tool,
@@ -19,6 +21,9 @@ const name = /^[a-z][a-z0-9_-]{0,47}$/;
 export interface Bridge {
   perform(key: string, operation: Operation): Promise<Receipt>;
   request(input: Request): Promise<Reply>;
+  manageMemory?: Turn["manageMemory"];
+  stageMemory?: Turn["stageMemory"];
+  coordinate?: Turn["coordinate"];
   progress(text: string, kind: "progress" | "plan"): Promise<void>;
 }
 function order(plugins: readonly Plugin[]): Plugin[] {
@@ -56,6 +61,8 @@ export class Registry {
   readonly #actions = new Map<string, Action>();
   readonly #tools = new Map<string, Tool>();
   readonly #ids: string[] = [];
+  readonly #services: Service[] = [];
+  readonly #hooks = new Set<Around>();
   static async assemble(plugins: readonly Plugin[]) {
     const registry = new Registry();
     try {
@@ -93,7 +100,25 @@ export class Registry {
         if (!p.requires?.includes(key)) throw Error(`未声明依赖：${key}`);
         return ctx.get(`cordiact:${key}`);
       },
+      around: (hook) => {
+        registering();
+        if (typeof hook !== "function" || this.#hooks.has(hook))
+          throw Error("回合钩子无效或重复");
+        this.#hooks.add(hook);
+        ctx.effect(() => () => {
+          this.#hooks.delete(hook);
+        });
+      },
       action: (a) => {
+        const service = ["memory", "remember", "forget", "memories"].includes(
+          a.id,
+        )
+          ? "memory"
+          : a.id === "team"
+            ? "team"
+            : null;
+        if (service && !p.provides?.includes(service))
+          throw Error("该动作须由对应服务提供 " + service);
         if (
           typeof a.run !== "function" ||
           !a.title?.trim() ||
@@ -107,7 +132,15 @@ export class Registry {
           typeof t.run !== "function" ||
           !t.description?.trim() ||
           t.parameters?.type !== "object" ||
-          !["read", "write", "command", "model", "mcp"].includes(t.capability)
+          ![
+            "read",
+            "write",
+            "command",
+            "model",
+            "mcp",
+            "memory",
+            "team",
+          ].includes(t.capability)
         )
           throw Error("工具定义无效");
         register(this.#tools, t.name, t);
@@ -124,10 +157,12 @@ export class Registry {
     }
     if (pending.size) throw Error(`未提供声明的服务：${[...pending]}`);
     this.#ids.push(p.id);
+    this.#services.push(...(p.provides ?? []));
   }
   catalog() {
     return {
       plugins: [...this.#ids],
+      services: [...this.#services],
       actions: [...this.#actions.values()].map(
         ({ id, title, description }) => ({ id, title, description }),
       ),
@@ -156,6 +191,18 @@ export class Registry {
       signal,
       perform: (key, op) => bridge.perform(key, op),
       request: (input) => bridge.request(input),
+      async manageMemory() {
+        if (!bridge.manageMemory) throw Error("未提供记忆管理");
+        return bridge.manageMemory();
+      },
+      async stageMemory(effect) {
+        if (!bridge.stageMemory) throw Error("未提供记忆写入");
+        await bridge.stageMemory(effect);
+      },
+      async coordinate(op) {
+        if (!bridge.coordinate) throw Error("未提供团队服务");
+        return bridge.coordinate(op);
+      },
       progress: (text, kind = "progress") => bridge.progress(text, kind),
       tools: () => [...specs(), ...task.mcp],
       async dispatch(call) {
@@ -182,7 +229,11 @@ export class Registry {
       ? this.#actions.get(task.action)?.run
       : (this.#ctx.get("cordiact:loop") as Services["loop"] | undefined);
     if (!run) throw Error("缺少循环服务或动作已停用");
-    const text = await run(turn);
+    const invoke = [...this.#hooks].reduceRight<Loop>(
+      (next, hook) => (t) => hook(t, next),
+      run,
+    );
+    const text = await invoke(turn);
     if (typeof text !== "string" || !text.trim())
       throw Error("插件没有返回文字结果");
     return text;

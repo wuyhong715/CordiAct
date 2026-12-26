@@ -1,8 +1,12 @@
 #![forbid(unsafe_code)]
 //! The client protocol is distinct from the private agent channel.
 mod client;
+mod collaboration;
 mod paths;
 pub use client::{Client, Link, Notice, input, open_browser};
+pub use collaboration::{
+    Member, MemoryNote, MemoryStatus, TaskView, TeamMessage, TeamSignal, TeamView,
+};
 pub use paths::{Paths, private_dir, sibling};
 
 use clap::{Args, ValueEnum};
@@ -92,6 +96,8 @@ pub struct Action {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Catalog {
     pub plugins: Vec<String>,
+    #[serde(default)]
+    pub services: Vec<String>,
     pub actions: Vec<Action>,
     pub tools: Vec<String>,
     #[serde(rename = "loop")]
@@ -195,6 +201,12 @@ pub struct View {
     pub sessions: Vec<String>,
     pub worker: Option<u32>,
     pub mcp: Vec<String>,
+    #[serde(default)]
+    pub memory: Option<MemoryStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_notes: Vec<MemoryNote>,
+    #[serde(default)]
+    pub team: Option<TeamView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,6 +261,11 @@ pub enum Command {
         generation: String,
         #[serde(default)]
         plan_revision: Option<String>,
+    },
+    TeamSignal {
+        turn: String,
+        team: String,
+        signal: TeamSignal,
     },
     SetPlan {
         base: String,
@@ -346,6 +363,8 @@ pub const PLAN_NOTICE: &str = "选择 ChatGPT 模型后，CordiAct 的推理请�
 pub fn event_title(kind: &str) -> &'static str {
     match kind {
         "user" => "你",
+        "team" => "团队",
+        "memory" => "项目记忆",
         "assistant" => "CordiAct",
         "progress" => "进度",
         "plan" => "计划",
@@ -370,6 +389,7 @@ impl View {
             "/cancel   停止     /takeover   接管".into(),
             "/open 绝对路径     /resume 会话名".into(),
             "/status   会话详情     /history   更早的记录".into(),
+            "/board   共享任务板     /team msg 队友 消息     /team cancel 编号".into(),
             "/plugins   插件与权限     /account   账号与模型".into(),
             "/cordihost --trust   连接 Debian 来宾内的手机工具".into(),
             "/login [账号序号]   Continue with ChatGPT".into(),
@@ -439,7 +459,7 @@ impl View {
     }
     pub fn status(&self) -> String {
         format!(
-            "项目  {}\n会话  {}\n可用会话  {}\n控制端  {}\n任务  {}\n状态  {}\n费用来源  {}\n模式  {}\nAgent  {}\nMCP  {}",
+            "项目  {}\n会话  {}\n可用会话  {}\n控制端  {}\n任务  {}\n状态  {}\n费用来源  {}\n模式  {}\nAgent  {}\nMCP  {}\n项目记忆  {}\n团队协作  {}",
             visible(&self.root),
             self.session,
             self.sessions.join(" · "),
@@ -449,7 +469,13 @@ impl View {
             self.billing(),
             self.settings.mode.label(),
             self.worker.map_or("未加载".into(), |p| format!("PID {p}")),
-            self.mcp.join(" · ")
+            self.mcp.join(" · "),
+            self.memory
+                .as_ref()
+                .map_or("未启用".into(), MemoryStatus::label),
+            self.team
+                .as_ref()
+                .map_or("暂无团队".into(), TeamView::counts)
         )
     }
     pub fn account_info(&self) -> String {
@@ -477,8 +503,25 @@ impl View {
         lines.push(format!("\n独立 API 将向以下地址发送所选上下文，并按服务商规则计费。\n{}\n/model api 模型名\n/model offline",self.endpoint));
         lines.join("\n")
     }
+    pub fn allows(&self, capability: &str) -> bool {
+        self.catalog.services.iter().any(|p| p == capability)
+            && self.settings.composition.extensions.iter().all(|k| {
+                self.installed
+                    .iter()
+                    .any(|p| p.key() == *k && p.capabilities.iter().any(|c| c == capability))
+            })
+    }
+    pub fn board_info(&self) -> String {
+        match &self.team {
+            Some(board)=>format!("团队协作  ·  /team msg 队友 消息  ·  /team show 编号\n\n{}",board.board()),
+            None if self.allows("team")=>"暂无团队。\n\n/team plan 目标    先审核模型分工\n/team new 目标    手动建队\n/team help    更多命令".into(),
+            _=>"团队插件未启用。用 /plugins 检查当前组合。".into(),
+        }
+    }
     pub fn info(&self, line: &str) -> Option<String> {
         Some(match line.trim() {
+            "/board" => self.board_info(),
+            "/team" if self.turn.is_some() => self.board_info(),
             "/status" => self.status(),
             "/account" => self.account_info(),
             "/plugins" => self.plugins(),

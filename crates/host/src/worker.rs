@@ -6,14 +6,20 @@ use crate::{
     operation::Operation,
     plugins::{self, Extensions, Packages},
     session::Run,
+    store::{memory, team::TeamOp},
 };
 use anyhow::{Context, Result, bail, ensure};
 use cordiact_protocol::{Catalog, Settings, id, visible};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    env, fs, os::fd::OwnedFd, os::unix::net::UnixStream as Pipe, path::PathBuf, process::Stdio,
-    sync::RwLock, time::Duration,
+    env, fs,
+    os::fd::OwnedFd,
+    os::unix::net::UnixStream as Pipe,
+    path::PathBuf,
+    process::Stdio,
+    sync::{RwLock, atomic::Ordering},
+    time::Duration,
 };
 use tokio::{
     io::BufReader,
@@ -83,12 +89,7 @@ impl Runtime {
     pub async fn release(&self, slot: &mut Option<Worker>) {
         *self.active.write().unwrap() = None;
         if let Some(mut previous) = slot.take() {
-            let _ = timeout(Duration::from_millis(350), async {
-                previous.notify("agent.dispose").await?;
-                previous.child.wait().await?;
-                Ok::<_, anyhow::Error>(())
-            })
-            .await;
+            previous.dispose().await;
         }
     }
     pub async fn ensure<'a>(
@@ -108,7 +109,7 @@ impl Runtime {
             let ext = packages.prepare(&settings.composition.extensions)?;
             let worker = timeout(
                 Duration::from_secs(8),
-                self.start(ext, settings, generation),
+                self.start(ext, settings, generation, false),
             )
             .await
             .context("插件启动超时")??;
@@ -118,11 +119,26 @@ impl Runtime {
         }
         slot.as_mut().context("Agent 未就绪")
     }
+    pub async fn teammate(
+        &self,
+        packages: &Packages,
+        settings: &Settings,
+        generation: &str,
+    ) -> Result<Worker> {
+        let ext = packages.prepare(&settings.composition.extensions)?;
+        timeout(
+            Duration::from_secs(8),
+            self.start(ext, settings, generation, true),
+        )
+        .await
+        .context("队友启动超时")?
+    }
     async fn start(
         &self,
         ext: Extensions,
         settings: &Settings,
         generation: &str,
+        teammate: bool,
     ) -> Result<Worker> {
         let (parent, child) = Pipe::pair()?;
         parent.set_nonblocking(true)?;
@@ -135,7 +151,11 @@ impl Runtime {
             .kill_on_drop(true)
             .process_group(0)
             .arg("--permission")
-            .arg("--max-old-space-size=160");
+            .arg(if teammate {
+                "--max-old-space-size=96"
+            } else {
+                "--max-old-space-size=160"
+            });
         for module in &ext.paths {
             let p = module.to_str().context("插件路径不是 UTF-8")?;
             ensure!(!p.contains(['*', ',']), "插件路径含权限通配符");
@@ -199,6 +219,15 @@ enum Request {
     },
     #[serde(rename = "model.request")]
     Model { turn: String, input: Value },
+    #[serde(rename = "memory.manage")]
+    Manage { turn: String },
+    #[serde(rename = "memory.stage")]
+    Stage {
+        turn: String,
+        effect: memory::Effect,
+    },
+    #[serde(rename = "team.request")]
+    Team { turn: String, op: TeamOp },
     #[serde(rename = "turn.progress")]
     Progress {
         turn: String,
@@ -207,6 +236,14 @@ enum Request {
     },
 }
 impl Worker {
+    pub async fn dispose(&mut self) {
+        let _ = timeout(Duration::from_millis(350), async {
+            self.notify("agent.dispose").await?;
+            self.child.wait().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+    }
     async fn send(&mut self, method: &str, params: Value) -> Result<String> {
         let key = id();
         io::write_frame(
@@ -231,7 +268,31 @@ impl Worker {
             "插件目录已变化，使用 /reload 重新核对"
         );
         run.controller().await?;
-        let history = session.store.history(&run.config.route).await?;
+        let management = memory::management(run.action.as_deref());
+        let enabled =
+            |id: &str| self.catalog.services.iter().any(|p| p == id) && self.ext.permits(id);
+        let can_team = enabled("team") && (run.member.is_some() || run.team_verb().is_some());
+        ensure!(
+            !management || (run.member.is_none() && enabled("memory")),
+            "记忆插件已停用或当前组合未声明 memory 能力"
+        );
+        ensure!(
+            run.team_verb().is_none() || can_team,
+            "团队插件已停用或当前组合未声明 team 能力"
+        );
+        let history = if management || run.member.is_some() || run.team_verb().is_some() {
+            vec![]
+        } else {
+            session.store.history(&run.config.route).await?
+        };
+        let memory = if enabled("memory") && run.action.is_none() && run.member.is_none() {
+            session.store.memory_context(&run.config.route).await?
+        } else {
+            None
+        };
+        let steps = run.team_model_limit().unwrap_or(STEPS);
+        let mut managed = false;
+        let mut inferences = 0;
         let mcp = if settings.mode == cordiact_protocol::Mode::Code && self.ext.permits("mcp") {
             session
                 .mcp
@@ -243,13 +304,14 @@ impl Worker {
         } else {
             vec![]
         };
-        let task = json!({"id":run.id,"prompt":run.prompt,"history":history,"mode":settings.mode,"provider":settings.provider,"model":settings.model,"action":run.action,"mcp":mcp,"maxSteps":STEPS,
-            "plan":run.config.plan,
+        let task = json!({"id":run.id,"prompt":run.prompt,"history":history,"mode":settings.mode,"provider":settings.provider,"model":settings.model,"action":run.action,"mcp":mcp,"maxSteps":steps,
+            "plan":run.config.plan,"memory":memory,"teammate":run.member,
             "capabilities":self.ext.grants});
-        session.phase("处理中").await;
+        if run.member.is_none() {
+            session.phase("处理中").await;
+        }
         let key = self.send("turn.start", task).await?;
         let mut conversation = Conversation::default();
-        let mut calls = 0;
         for _ in 0..256 {
             let mut frame = tokio::select! {
                 biased;
@@ -279,6 +341,40 @@ impl Worker {
                 serde_json::from_value(frame).context("Agent 通道不支持此请求")?;
             run.controller().await?;
             let result = match request {
+                Request::Manage { turn } => {
+                    ensure!(
+                        turn == run.id && management && !managed,
+                        "这不是用户提交的记忆管理动作"
+                    );
+                    managed = true;
+                    let page = session
+                        .store
+                        .manage_memory(
+                            &run.config.route,
+                            &run.id,
+                            run.action.as_deref().unwrap_or_default(),
+                            &run.prompt,
+                        )
+                        .await?;
+                    session.core.revision.fetch_add(1, Ordering::Release);
+                    if matches!(run.prompt.trim(), "" | "list" | "pending") {
+                        let _ = run.reviewed.set(page.records.clone());
+                    }
+                    serde_json::to_value(page)?
+                }
+                Request::Stage { turn, effect } => {
+                    ensure!(turn == run.id, "记忆回合已失效");
+                    memory
+                        .as_ref()
+                        .context("当前回合未启用记忆")?
+                        .verify(&effect)?;
+                    ensure!(run.notes.set(effect).is_ok(), "重复的记忆提议");
+                    Value::Null
+                }
+                Request::Team { turn, op } => {
+                    ensure!(turn == run.id && can_team, "只能在获准的团队回合中协作");
+                    run.team_request(op).await?
+                }
                 Request::Progress { turn, text, kind } => {
                     ensure!(
                         turn == run.id
@@ -286,7 +382,11 @@ impl Worker {
                             && text.len() <= 128 * 1024,
                         "Agent 进度无效"
                     );
-                    session.store.event(&run.id, &kind, &text).await?;
+                    ensure!(!management, "记忆管理动作不能写入进度");
+                    session
+                        .store
+                        .event(&run.id, &kind, &run.tagged(&text))
+                        .await?;
                     session.touch();
                     Value::Null
                 }
@@ -302,8 +402,12 @@ impl Worker {
                             && !key.chars().any(char::is_control),
                         "操作标识无效"
                     );
-                    calls += 1;
-                    ensure!(calls <= 96, "已达工具调用上限");
+                    ensure!(!management, "记忆管理动作不能调用项目工具");
+                    ensure!(
+                        run.team_verb().is_none() || operation.read_only(),
+                        "团队负责人仅可读取项目"
+                    );
+                    run.budget.operation()?;
                     let receipt = run.perform(self, &key, operation).await?;
                     serde_json::to_value(receipt)?
                 }
@@ -312,6 +416,12 @@ impl Worker {
                         turn == run.id && self.ext.permits("model"),
                         "当前组合未授权推理"
                     );
+                    inferences += 1;
+                    ensure!(
+                        !management && inferences <= steps,
+                        "当前动作没有剩余模型请求额度"
+                    );
+                    run.budget.model()?;
                     run.infer(&mut conversation, input).await?
                 }
             };

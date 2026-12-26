@@ -1,9 +1,18 @@
+import type {
+  MemoryPage,
+  MemoryEffect,
+  TeamRequest,
+  TeamBoard,
+  Teammate,
+} from "./collaboration.ts";
+export type * from "./collaboration.ts";
 /** Public API for CordiAct extensions. Runtime services are injected by the host. */
 export const API_VERSION = 1 as const;
 export type Json =
   string | number | boolean | null | Json[] | { [key: string]: Json };
 export type Parameters = { [name: string]: Json };
-export type Capability = "read" | "write" | "command" | "model" | "mcp";
+export type Capability =
+  "read" | "write" | "command" | "model" | "mcp" | "memory" | "team";
 export type Mode = "plan" | "code";
 export type Provider = "offline" | "api" | "chatgpt";
 
@@ -88,6 +97,8 @@ export interface Task {
   capabilities?: readonly Capability[] | null;
   action?: string;
   mcp: ToolSpec[];
+  memory?: MemoryPage | null;
+  teammate?: Teammate | null;
 }
 
 export interface Turn extends Task {
@@ -98,10 +109,21 @@ export interface Turn extends Task {
   progress(text: string, kind?: "plan" | "progress"): Promise<void>;
   tools(): readonly ToolSpec[];
   dispatch(call: Call): Promise<string>;
+  /** Executes only the current explicit user memory action. No free-form writes. */
+  manageMemory(): Promise<MemoryPage>;
+  /** One proposal per ordinary turn, committed only on successful completion. */
+  stageMemory(effect: MemoryEffect): Promise<void>;
+  /** Only the host can issue work. Teammates may query and send messages. */
+  coordinate(op: TeamRequest): Promise<TeamBoard | null>;
 }
 export type Loop = (turn: Turn) => Promise<string>;
+export type Around = (turn: Turn, next: Loop) => Promise<string>;
 export interface Services {
   loop: Loop;
+  /** Handles explicit memory actions. Retrieval policy is installed with around(). */
+  memory: Loop;
+  /** Handles the lead's /team action. Rust validates the originating command. */
+  team: Loop;
   context: (turn: Turn) => Promise<Pick<Request, "instructions" | "messages">>;
   model: (turn: Turn, input: Request) => Promise<Reply>;
 }
@@ -118,6 +140,8 @@ export interface Action {
 export interface Activation {
   provide<K extends keyof Services>(name: K, service: Services[K]): void;
   get<K extends keyof Services>(name: K): Services[K];
+  /** Wrap each turn. Call next with a derived turn to add scoped context or tools. */
+  around(hook: Around): void;
   action(action: Action): void;
   tool(tool: Tool): void;
   /** Called on deactivation, also when subsequent activation fails. */

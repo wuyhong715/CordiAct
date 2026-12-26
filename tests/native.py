@@ -63,6 +63,51 @@ def pss(pid):
 
 
 class Handoff(unittest.TestCase):
+    def test_memory_and_team_panels(self):
+        """Exercise the native controls, including ephemeral controller-only notes."""
+        from collaboration import board, submit
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        c = Client(p)
+        submit(c, "/memory on")
+        submit(c, "/remember 本项目使用 python3 -m unittest -v 运行回归测试。")
+        submit(c, "我偏好把用户可见的提示写成简体中文。")
+        board(c, "new 检查文本解析器对空行的处理", "add reader --plan 核对解析逻辑",
+              "add reviewer --plan 阅读回归测试", "task reader /read parser.py",
+              "task reviewer /search test", "task * --after=1,2 /inspect",
+              "msg all 只读核对，结论请注明来源。")
+        c.close()
+        monitor = Client(p, observe=True)
+        monitor.wait(lambda v: not v["controller"])
+        gui = Window(p)
+        self.addCleanup(gui.close)
+        shots = Path(os.environ.get("CORDIACT_SHOTS", "artifacts/screens")) / "collaboration"
+        shots.mkdir(parents=True, exist_ok=True)
+        gui.click(84, 345)
+        monitor.wait(lambda v: not v["turn"] and v["events"][-1]["text"].startswith("已查看或管理"))
+        self.assertFalse(monitor.view.get("memory_notes"))
+        time.sleep(.65)
+        capture(shots / "memory.png")
+        gui.click(282, 478)
+        monitor.wait(lambda v: not v["turn"] and v["memory"]["saved"] == 2)
+        x("key", "F2")
+        time.sleep(.6)
+        capture(shots / "plan.png")
+        gui.click(295, 224)
+        monitor.wait(lambda v: not v["turn"] and all(t["status"] == "done" for t in v["team"]["tasks"]))
+        self.assertIn("def records", monitor.view["team"]["tasks"][0]["result"])
+        gui.click(84, 389)
+        time.sleep(.55)
+        capture(shots / "team.png")
+        x("windowsize", gui.id, 546, 390)
+        time.sleep(.6)
+        capture(shots / "compact-team.png")
+        x("key", "F3")
+        time.sleep(.8)
+        capture(shots / "compact-memory.png")
+        self.assertIsNone(gui.process.poll())
+
     def test_terminal_window_review_and_results(self):
         """Drive the installed terminal emulator so captures include the PTY."""
         p = Project()

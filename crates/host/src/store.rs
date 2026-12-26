@@ -1,4 +1,6 @@
 //! A single owner serializes all commits. No executor thread blocks on SQLite.
+pub mod memory;
+pub mod team;
 use anyhow::{Context, Result, ensure};
 use cordiact_protocol::{Catalog, Composition, Event, Plan, Settings, id, visible};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -100,11 +102,11 @@ impl Database {
         };
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            version == 0 || version == 1,
+            (0..=2).contains(&version),
             "会话库版本比本程序新，请升级 CordiAct"
         );
         db.execute_batch(
-            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
         )?;
         let tx = db.transaction()?;
         tx.execute_batch(
@@ -141,8 +143,11 @@ impl Database {
             path TEXT NOT NULL, previous TEXT, revision TEXT NOT NULL, diff TEXT NOT NULL
           );
           CREATE INDEX IF NOT EXISTS checkpoint_session ON checkpoints(session, seq);
-          PRAGMA user_version=1;",
+          PRAGMA user_version=2;",
         )?;
+        tx.execute_batch(memory::SCHEMA)?;
+        tx.execute_batch(team::SCHEMA)?;
+        team::recover(&tx)?;
         // An uncommitted external effect is never replayed on startup.
         let pending=tx.prepare("SELECT o.id,o.turn,o.label,t.session FROM operations o JOIN turns t USING(turn) WHERE o.receipt IS NULL")?
             .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?)))?
@@ -309,12 +314,23 @@ impl Store {
         );
         self.db.run(move |db| record(db, s, &t, &k, &v)).await
     }
-    pub async fn finish(&self, turn: &str, kind: &str, text: String, route: &str) -> Result<()> {
+    pub async fn finish(
+        &self,
+        turn: &str,
+        kind: &str,
+        text: String,
+        route: &str,
+        notes: Option<memory::Effect>,
+    ) -> Result<()> {
+        let store = self.clone();
         let (s, t, k) = (self.session, turn.to_string(), kind.to_string());
         let route = route.to_string();
         self.db
             .run(move |db| {
                 let tx = db.transaction()?;
+                if k=="assistant" && let Some(notes)=notes {
+                    store.apply_memory(&tx,&route,&t,notes)?;
+                }
                 record(&tx, s, &t, &k, &text)?;
                 ensure!(
                     tx.execute(

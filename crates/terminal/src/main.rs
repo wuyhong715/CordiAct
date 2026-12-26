@@ -40,6 +40,11 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// 只读查看当前团队任务板、依赖、成员与最近消息
+    Team {
+        #[arg(long)]
+        json: bool,
+    },
     /// 读取最近的事件
     History {
         #[arg(long)]
@@ -160,7 +165,10 @@ fn main() -> Result<()> {
     }
     project.observe |= matches!(
         action,
-        Action::Status { .. } | Action::History { .. } | Action::Plugins { command: None }
+        Action::Team { .. }
+            | Action::Status { .. }
+            | Action::History { .. }
+            | Action::Plugins { command: None }
     );
     let (mut c, v) = Client::connect(&project, "cli")?;
     match action {
@@ -174,6 +182,13 @@ fn main() -> Result<()> {
                 v.status()
             }
         ),
+        Action::Team { json } => {
+            if json {
+                println!("{}", serde_json::to_string(&v.team)?);
+            } else {
+                println!("{}", visible(&v.board_info()));
+            }
+        }
         Action::History { json, before } => {
             let page = c.call(&Request::History { before })?;
             if json {
