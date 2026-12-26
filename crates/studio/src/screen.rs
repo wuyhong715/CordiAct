@@ -1,5 +1,5 @@
 use super::{Msg, Pane, Studio, design::*};
-use cordiact_protocol::{Approval, Event, Mode, Provider, event_title};
+use cordiact_protocol::{Approval, Event, Mode, PLAN_NOTICE, Provider, event_title};
 use iced::{
     Alignment::Center,
     Color, Fill, Font, Length, color,
@@ -62,6 +62,40 @@ impl Studio {
     pub fn screen(&self) -> Ui<'_> {
         let small = self.width < 790.;
         let reviewing = self.data.pending.is_some();
+        if !reviewing
+            && !self.closed
+            && let Some(ticket) = &self.data.account.welcome
+        {
+            let mut dialog = column![
+                icon(Glyph::Account, 30., GREEN),
+                label("已授权使用 ChatGPT 套餐", 22., INK),
+                label(&self.data.account.name, 14., GREEN),
+                label(PLAN_NOTICE, 15., INK).line_height(1.6),
+                label(self.data.account.storage(), 13., DIM)
+            ]
+            .spacing(12);
+            if !self.notice.is_empty() {
+                dialog = dialog.push(label(&self.notice, 13., AMBER));
+            }
+            dialog = dialog.push(row![
+                btn("管理用量", Tone::Light, Msg::Usage),
+                space::horizontal(),
+                btn("知道了", Tone::Primary, Msg::Welcome(ticket.clone())),
+            ]);
+            return container(
+                scrollable(
+                    container(dialog)
+                        .width(Fill)
+                        .padding(24)
+                        .style(|_| surface(WHITE, EDGE, 14.)),
+                )
+                .width(480),
+            )
+            .center(Fill)
+            .padding(16)
+            .style(|_| block(PAPER))
+            .into();
+        }
         let mut content = column![self.header(small), rule()].height(Fill);
         if !self.notice.is_empty() {
             let mut note = row![label(shortened(&self.notice, 135), 13., AMBER).width(Fill)]
@@ -421,7 +455,7 @@ impl Studio {
         let billing = if v.settings.provider == Provider::Offline {
             "离线 · 选择模型".into()
         } else {
-            shortened(&v.billing(), 32)
+            shortened(&v.billing(), if self.width < 910. { 16 } else { 29 })
         };
         let mut controls = row![
             mode(Mode::Plan, "计划"),
@@ -437,12 +471,15 @@ impl Studio {
         ]
         .align_y(Center)
         .spacing(3);
+        if v.settings.provider == Provider::Chatgpt {
+            controls = controls.push(btn("管理用量", Tone::Active, Msg::Usage).padding([7, 8]));
+        }
         if !v.owner {
             controls = controls.push(btn("接管会话", Tone::Primary, Msg::Takeover));
         } else if active {
             controls = controls.push(item(Glyph::Stop, "停止", Tone::Stop, Msg::Cancel));
         } else {
-            if self.width > 920. {
+            if self.width > 920. && v.settings.provider != Provider::Chatgpt {
                 controls = controls.push(label("Shift + Enter 换行  ", 12., DIM));
             }
             controls = controls
@@ -502,19 +539,24 @@ impl Studio {
                 .style(style(Tone::Primary))
                 .padding([9, 17])
                 .on_press_maybe(
-                    (index + 1 == p.len()).then(|| Msg::Decide(a.ticket.clone(), true)),
+                    (index + 1 == p.len() && self.review_started.is_none())
+                        .then(|| Msg::Decide(a.ticket.clone(), true)),
                 );
             controls = controls.push(yes);
         } else {
-            controls = controls.push(btn("接管并审阅", Tone::Primary, Msg::Takeover));
+            controls = controls.push(label("观察中，使用右上角的「接管」开始审阅", 13., DIM));
         }
         let pane = column![
-            row![
-                badge("操作审批", AMBER, color!(0xffefdc)),
-                label(shortened(&a.title, 58), 16., INK)
-            ]
-            .align_y(Center)
-            .spacing(10),
+            container(
+                row![
+                    badge("操作审批", AMBER, color!(0xffefdc)),
+                    label(shortened(&a.title, 58), 16., INK).width(Fill)
+                ]
+                .align_y(Center)
+                .spacing(10)
+            )
+            .width(Fill)
+            .style(|_| block(PAPER)),
             container(detail)
                 .style(|_| surface(WHITE, EDGE, 6.))
                 .padding(8)
@@ -605,6 +647,7 @@ impl Studio {
                 let account = &v.account;
                 body = body
                     .push(label(format!("费用来源  ·  {}", v.billing()), 15., INK))
+                    .push(label(account.storage(), 13., DIM))
                     .push(label(
                         "选择 ChatGPT 模型会使用已授权账号的套餐与额度。",
                         14.,
@@ -628,7 +671,16 @@ impl Studio {
                 for (index, profile) in account.profiles.iter().enumerate() {
                     body = body.push(
                         row![
-                            label(profile, 14., INK).width(Fill),
+                            label(
+                                if account.signed_in && *profile == account.name {
+                                    format!("{profile}   ·   当前账号")
+                                } else {
+                                    profile.to_owned()
+                                },
+                                14.,
+                                INK
+                            )
+                            .width(Fill),
                             btn(
                                 "重新登录",
                                 Tone::Light,

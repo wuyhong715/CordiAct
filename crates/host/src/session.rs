@@ -196,7 +196,7 @@ impl Session {
                     s.phase.clone()
                 },
                 settings: s.config.settings.clone(),
-                account: self.core.auth.account(),
+                account: self.core.auth.account(who),
                 endpoint: self.core.auth.endpoint.clone(),
                 generation: s.generation.clone(),
                 catalog: s.config.catalog.clone(),
@@ -409,6 +409,7 @@ impl Session {
                 return Ok(json!({"url":url}));
             }
             Command::LoginCancel => self.core.auth.cancel_login(who),
+            Command::AcknowledgePlan { ticket } => self.core.auth.acknowledge(who, &ticket)?,
             Command::Logout => {
                 self.core.auth.logout()?;
                 if s.config.settings.provider == Provider::Chatgpt {

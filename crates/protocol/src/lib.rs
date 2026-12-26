@@ -101,6 +101,11 @@ pub struct Catalog {
 pub struct Account {
     pub signed_in: bool,
     pub plan: bool,
+    #[serde(default)]
+    pub remember: bool,
+    /// Only the initiating client receives a handle for the first-use notice.
+    #[serde(default)]
+    pub welcome: Option<String>,
     pub name: String,
     pub profiles: Vec<String>,
     pub models: Vec<Model>,
@@ -231,6 +236,9 @@ pub enum Command {
         profile: Option<usize>,
     },
     LoginCancel,
+    AcknowledgePlan {
+        ticket: String,
+    },
     Logout,
     RefreshModels,
     Install {
@@ -295,24 +303,8 @@ impl View {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn quotes_control_codes() {
-        assert_eq!(
-            visible("中文\n\x1b]0;bad\x07\u{202e}"),
-            "中文\n\\u{1b}]0;bad\\u{7}\\u{202e}"
-        );
-    }
-    #[test]
-    fn unknown_control_fields_are_rejected() {
-        let request = r#"{"method":"session.control","params":{"epoch":"1","command":{"type":"decide","ticket":"a","allow":true,"automatic":true}}}"#;
-        assert!(serde_json::from_str::<Request>(request).is_err());
-    }
-}
-
-pub const USAGE: &str = "https://chatgpt.com/codex/settings/usage";
+pub const USAGE: &str = "https://chatgpt.com/settings/usage";
+pub const PLAN_NOTICE: &str = "选择 ChatGPT 模型后，CordiAct 的推理请求将使用此账号的 ChatGPT 套餐或可用额度。你可以在 ChatGPT 设置中查看用量和调整限制。独立 API 另行计费。";
 
 pub fn event_title(kind: &str) -> &'static str {
     match kind {
@@ -426,6 +418,7 @@ impl View {
                 a.status,
                 self.billing()
             ),
+            a.storage().into(),
             "Continue with ChatGPT   /login [序号]".into(),
             "/login-cancel   /logout   /models   /usage".into(),
         ];
@@ -449,5 +442,32 @@ impl View {
                 .unwrap_or_else(|| "没有待审操作".into()),
             _ => return None,
         })
+    }
+}
+
+impl Account {
+    pub fn storage(&self) -> &'static str {
+        if self.remember {
+            "令牌保存在此用户的本地文件，使用 cordiactd --forget 可清除。"
+        } else {
+            "令牌只保留到本次底座退出，账号注册信息会保留。"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quotes_control_codes() {
+        assert_eq!(
+            visible("中文\n\x1b]0;bad\x07\u{202e}"),
+            "中文\n\\u{1b}]0;bad\\u{7}\\u{202e}"
+        );
+    }
+    #[test]
+    fn unknown_control_fields_are_rejected() {
+        let request = r#"{"method":"session.control","params":{"epoch":"1","command":{"type":"decide","ticket":"a","allow":true,"automatic":true}}}"#;
+        assert!(serde_json::from_str::<Request>(request).is_err());
     }
 }

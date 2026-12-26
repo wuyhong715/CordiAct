@@ -420,7 +420,7 @@ async fn collect(
 impl Conversation {
     pub async fn request(
         &mut self,
-        auth: &Auth,
+        auth: &std::sync::Arc<Auth>,
         settings: &Settings,
         route: &str,
         data: Value,

@@ -179,8 +179,7 @@ impl Link {
 }
 pub fn open_browser(url: &str) -> Result<()> {
     ensure!(
-        url.starts_with("https://auth.openai.com/api/accounts/authorize?")
-            || url == "https://chatgpt.com/codex/settings/usage",
+        url.starts_with("https://auth.openai.com/api/accounts/authorize?") || url == USAGE,
         "无效的授权站点"
     );
     let mut child = Process::new("/usr/bin/xdg-open")

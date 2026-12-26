@@ -55,6 +55,8 @@ pub struct Tokens {
     pub refresh: Option<String>,
     pub expires: u64,
     pub earliest: u64,
+    #[serde(default)]
+    pub rotating: bool,
     scope: String,
 }
 impl Tokens {
@@ -101,6 +103,7 @@ impl Tokens {
             scope: scope.into(),
             expires: now() + ttl,
             earliest,
+            rotating: false,
         })
     }
 }
@@ -169,13 +172,13 @@ impl Attempt {
         })
     }
 
-    fn callback(&self, head: &str) -> Result<(String, String)> {
+    fn query(&self, head: &str) -> Result<HashMap<String, String>> {
         let mut lines = head.split("\r\n");
         let mut start = lines.next().unwrap_or_default().split(' ');
         ensure!(start.next() == Some("GET"), "回调方法错误");
         let target = start
             .next()
-            .filter(|t| t.starts_with("/auth/callback?"))
+            .filter(|t| t.starts_with("/auth/callback?") && !t.contains('#'))
             .context("回调路径错误")?;
         ensure!(
             start.next() == Some("HTTP/1.1") && start.next().is_none(),
@@ -193,14 +196,25 @@ impl Attempt {
         let url = Url::parse(&self.redirect)?.join(target)?;
         let mut q = HashMap::new();
         for (k, v) in url.query_pairs() {
-            ensure!(q.insert(k, v).is_none(), "回调参数重复");
+            ensure!(
+                q.insert(k.into_owned(), v.into_owned()).is_none(),
+                "回调参数重复"
+            );
         }
         ensure!(
             q.get("state").is_some_and(|s| s == &self.state),
             "回调不属于本次登录"
         );
+        Ok(q)
+    }
+    #[cfg(test)]
+    fn callback(&self, head: &str) -> Result<(String, String)> {
+        let q = self.query(head)?;
+        self.grant_params(q)
+    }
+    fn grant_params(&self, q: HashMap<String, String>) -> Result<(String, String)> {
         ensure!(!q.contains_key("error"), "用户未授权或登录失败");
-        let issued = q.get("client_id").map(|v| v.as_ref());
+        let issued = q.get("client_id").map(String::as_str);
         let client = if let Some(expected) = &self.selected {
             ensure!(
                 issued.is_none_or(|n| n == expected.client),
@@ -225,16 +239,23 @@ impl Attempt {
             .context("缺少授权码")?;
         Ok((client.into(), code.to_string()))
     }
-    async fn receive(&self, mut socket: TcpStream) -> Result<(String, String)> {
+    async fn receive(&self, mut socket: TcpStream) -> Result<Option<(String, String)>> {
         let mut bytes = vec![];
         let mut b = [0u8; 2048];
         while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = socket.read(&mut b).await?;
-            ensure!(n != 0 && bytes.len() + n <= 16384, "回调无效");
+            let n = socket.read(&mut b).await.unwrap_or(0);
+            if n == 0 || bytes.len() + n > 16384 {
+                return Ok(None);
+            }
             bytes.extend_from_slice(&b[..n]);
         }
-        let result = self.callback(std::str::from_utf8(&bytes)?);
-        let (status, body) = if result.is_ok() {
+        // Unrelated loopback traffic (including browser preconnects) cannot
+        // end the attempt. A denial carrying the correct state must end it.
+        let query = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|s| self.query(s).ok());
+        let result = query.map(|q| self.grant_params(q)).transpose();
+        let (status, body) = if matches!(result, Ok(Some(_))) {
             (
                 "200 OK",
                 "CordiAct received the callback. Return to the app to check sign-in.",
@@ -252,10 +273,21 @@ impl Attempt {
         let _ = socket.write_all(reply.as_bytes()).await;
         result
     }
+    async fn listen(&self) -> Result<(String, String)> {
+        for _ in 0..16 {
+            let (socket, addr) = self.listener.accept().await?;
+            ensure!(addr.ip().is_loopback(), "非本机回调");
+            if let Ok(result) = timeout(Duration::from_secs(3), self.receive(socket)).await
+                && let Some(params) = result?
+            {
+                return Ok(params);
+            }
+        }
+        bail!("无效回调过多，请重新登录")
+    }
     pub async fn finish(self, http: &Client) -> Result<Profile> {
-        let (socket, addr) = self.listener.accept().await?;
-        ensure!(addr.ip().is_loopback(), "非本机回调");
-        let (client, code) = timeout(Duration::from_secs(5), self.receive(socket)).await??;
+        let (client, code) = self.listen().await?;
+        drop(self.listener);
         let grant = exchange(
             http,
             &[
@@ -315,18 +347,56 @@ async fn discovery(http: &Client, key: &str) -> Result<Url> {
     );
     Ok(endpoint)
 }
+#[derive(Debug, PartialEq)]
+pub enum ExchangeError {
+    NotSent,
+    Revoked,
+    InvalidClient,
+    Unknown,
+}
+impl std::fmt::Display for ExchangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotSent => "无法连接授权服务，未发送请求",
+            Self::Revoked => "授权已失效，请重新登录",
+            Self::InvalidClient => "客户端注册无效，请核对账号注册信息",
+            Self::Unknown => "授权结果未确认，未自动重试",
+        })
+    }
+}
+impl std::error::Error for ExchangeError {}
+fn exchange_error(body: &Value) -> ExchangeError {
+    let error = &body["error"];
+    match error.as_str().or_else(|| error["code"].as_str()) {
+        Some(
+            "invalid_grant"
+            | "invalid_refresh_token"
+            | "token_expired"
+            | "refresh_token_expired"
+            | "refresh_token_invalidated"
+            | "refresh_token_reused",
+        ) => ExchangeError::Revoked,
+        Some("invalid_client") => ExchangeError::InvalidClient,
+        _ => ExchangeError::Unknown,
+    }
+}
 async fn exchange(http: &Client, form: &[(&str, &str)]) -> Result<Value> {
-    let response = http
-        .post(TOKEN)
-        .form(form)
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("授权请求未确认，未重试"))?;
-    ensure!(
-        response.status().as_u16() == 200,
-        "授权失败 (HTTP {})，请重新登录",
-        response.status().as_u16()
-    );
+    let mut response = http.post(TOKEN).form(form).send().await.map_err(|e| {
+        if e.is_connect() {
+            ExchangeError::NotSent
+        } else {
+            ExchangeError::Unknown
+        }
+    })?;
+    if response.status().as_u16() != 200 {
+        let mut data = Vec::new();
+        while let Ok(Some(chunk)) = response.chunk().await {
+            ensure!(data.len() + chunk.len() <= 16384, ExchangeError::Unknown);
+            data.extend_from_slice(&chunk);
+        }
+        let code = exchange_error(&serde_json::from_slice(&data).unwrap_or(Value::Null));
+        return Err(code.into());
+    }
     io::json(response).await
 }
 pub async fn refresh(http: &Client, client: &str, old: &Tokens) -> Result<Tokens> {
@@ -426,6 +496,55 @@ mod tests {
         assert!(!Tokens::from_grant(&grant, None)?.plan());
         grant["scope"] = "openid chatgpt.tokens.use.direct".into();
         assert!(Tokens::from_grant(&grant, None)?.plan());
+        Ok(())
+    }
+    #[test]
+    fn refresh_failures_are_classified_without_returning_server_text() {
+        use serde_json::json;
+        assert_eq!(
+            exchange_error(&json!({"error":"invalid_grant"})),
+            ExchangeError::Revoked
+        );
+        assert_eq!(
+            exchange_error(&json!({"error":{"code":"refresh_token_reused"}})),
+            ExchangeError::Revoked
+        );
+        assert_eq!(
+            exchange_error(&json!({"error":"invalid_client"})),
+            ExchangeError::InvalidClient
+        );
+        assert_eq!(
+            exchange_error(&json!({"message":"unavailable"})),
+            ExchangeError::Unknown
+        );
+    }
+    #[tokio::test]
+    async fn browser_preconnect_and_unrelated_loopback_requests_are_ignored() -> Result<()> {
+        let attempt = Attempt::start("urn:uuid:test", None).await?;
+        let address = attempt.listener.local_addr()?;
+        let client = async {
+            drop(TcpStream::connect(address).await?);
+            for (message, status) in [
+                (
+                    request(&attempt, "").replace(&attempt.state, "other"),
+                    "400",
+                ),
+                (request(&attempt, "&client_id=issued"), "200"),
+            ] {
+                let mut socket = TcpStream::connect(address).await?;
+                socket.write_all(message.as_bytes()).await?;
+                let mut body = String::new();
+                socket.read_to_string(&mut body).await?;
+                assert!(body.starts_with(&format!("HTTP/1.1 {status}")));
+                assert!(!body.contains(&attempt.state));
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (pair, ()) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(attempt.listen(), client)
+        })
+        .await??;
+        assert_eq!(pair.0, "issued");
         Ok(())
     }
 }

@@ -45,6 +45,8 @@ enum Msg {
     Pane(Pane),
     Cancel,
     Takeover,
+    Arm,
+    Welcome(String),
     Decide(String, bool),
     Mode(Mode),
     Usage,
@@ -69,6 +71,7 @@ struct Studio {
     open: String,
     history: Vec<Event>,
     page: usize,
+    review_started: Option<std::time::Instant>,
     width: f32,
     follow: bool,
 }
@@ -90,6 +93,7 @@ impl Studio {
                 pane: Pane::Chat,
                 history: vec![],
                 page: 0,
+                review_started: None,
                 width: 1000.,
                 open: String::new(),
                 follow: true,
@@ -129,10 +133,12 @@ impl Studio {
             return Task::none();
         }
         self.editor = text_editor::Content::new();
-        if !matches!(
-            line.trim(),
-            "/models" | "/login" | "/logout" | "/login-cancel" | "/history"
-        ) {
+        if !line.trim().starts_with("/login ")
+            && !matches!(
+                line.trim(),
+                "/models" | "/login" | "/logout" | "/login-cancel" | "/history"
+            )
+        {
             self.pane = Pane::Chat;
         }
         self.follow = true;
@@ -161,6 +167,11 @@ impl Studio {
                     };
                     if ticket(active) != ticket(&view) {
                         self.page = 0;
+                        self.review_started = view
+                            .pending
+                            .as_ref()
+                            .filter(|_| view.owner)
+                            .map(|_| std::time::Instant::now());
                         self.pane = Pane::Chat;
                         self.follow = true;
                         tasks.push(operation::snap_to(
@@ -170,6 +181,9 @@ impl Studio {
                         if view.pending.is_none() {
                             tasks.push(operation::focus("prompt"));
                         }
+                    }
+                    if active.account.welcome != view.account.welcome {
+                        self.pane = Pane::Account;
                     }
                     if self.follow && self.pane == Pane::Chat && view.pending.is_none() {
                         tasks.push(operation::snap_to_end("chat"));
@@ -249,8 +263,25 @@ impl Studio {
             Msg::Takeover => self.send(Ok(v.takeover())),
             Msg::Mode(mode) => self.send(Ok(v.control(Command::Mode { mode }))),
             Msg::Cancel => self.send(v.cancel().map(|c| v.control(c))),
+            Msg::Welcome(ticket) => {
+                if v.account.welcome.as_ref() == Some(&ticket) {
+                    self.send(Ok(v.control(Command::AcknowledgePlan { ticket })));
+                }
+            }
+            Msg::Arm => {
+                if self
+                    .review_started
+                    .is_some_and(|since| since.elapsed() >= std::time::Duration::from_millis(420))
+                {
+                    self.review_started = None;
+                }
+            }
             Msg::Decide(ticket, allow) => {
-                if v.pending.as_ref().is_some_and(|p| p.ticket == ticket) && v.owner {
+                if v.pending.as_ref().is_some_and(|p| p.ticket == ticket)
+                    && v.owner
+                    && (!allow || self.review_started.is_none())
+                {
+                    self.review_started = Some(std::time::Instant::now());
                     self.send(Ok(v.control(Command::Decide { ticket, allow })));
                 }
             }
@@ -281,6 +312,11 @@ impl Studio {
     }
     fn subscriptions(&self) -> Subscription<Msg> {
         Subscription::batch([
+            if self.review_started.is_some() {
+                iced::time::every(std::time::Duration::from_millis(120)).map(|_| Msg::Arm)
+            } else {
+                Subscription::none()
+            },
             window::resize_events().map(|(_, s)| Msg::Resize(s.width)),
             keyboard::listen().filter_map(|e| match e {
                 keyboard::Event::KeyPressed {

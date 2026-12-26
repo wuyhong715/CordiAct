@@ -42,9 +42,12 @@ struct Args {
     /// 仅使用内存会话库，不会跨运行时重启恢复任务
     #[arg(long)]
     memory: bool,
-    /// 将账号令牌写入属主可读的本地文件。仅在信任的系统用户下使用
-    #[arg(long)]
+    /// 今后将令牌写入属主可读的本地文件。仅在信任的系统用户下使用
+    #[arg(long, conflicts_with = "forget")]
     remember: bool,
+    /// 清除本地令牌并恢复为仅在内存中保存。远端撤销请先在客户端使用 /logout
+    #[arg(long)]
+    forget: bool,
     /// 没有客户端和活动任务时保留的秒数，0 表示常驻
     #[arg(long, default_value_t = 120)]
     idle_seconds: u64,
@@ -198,7 +201,7 @@ async fn main() -> Result<()> {
         fs::remove_file(&paths.socket)?;
     }
     let core = Arc::new(Core {
-        auth: auth::Auth::open(&paths.state, args.remember)?,
+        auth: auth::Auth::open(&paths.state, args.remember, args.forget)?,
         packages: plugins::Packages::open(&paths.state)?,
         runtime: worker::Runtime::find()?,
         active: AtomicUsize::new(0),

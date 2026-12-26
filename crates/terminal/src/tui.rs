@@ -1,6 +1,7 @@
 use anyhow::Result;
 use cordiact_protocol::{
-    Event, Link, Notice, Project, Request, USAGE, View, event_title, input, open_browser, visible,
+    Command, Event, Link, Notice, PLAN_NOTICE, Project, Provider, Request, USAGE, View,
+    event_title, input, open_browser, visible,
 };
 use crossterm::{
     event::{
@@ -175,6 +176,7 @@ impl App {
                             .map(|a| (a.operation.clone(), a.ticket.clone()))
                     };
                     if ticket(&self.view) != ticket(&v)
+                        || self.view.account.welcome != v.account.welcome
                         || self.view.session != v.session
                         || self.view.root != v.root
                     {
@@ -185,7 +187,11 @@ impl App {
                         self.changed = Instant::now();
                         if self.view.root != v.root || self.view.session != v.session {
                             self.notice.clear();
+                            self.draft = Draft::default();
                         }
+                    }
+                    if self.view.account.status != v.account.status {
+                        self.notice.clear();
                     }
                     self.view = *v;
                 }
@@ -261,7 +267,9 @@ impl App {
         false
     }
     fn move_page(&mut self, down: bool, n: usize) {
-        let from_top = self.view.pending.is_some() || self.page.is_some();
+        let from_top = self.view.pending.is_some()
+            || self.page.is_some()
+            || self.view.account.welcome.is_some();
         if down == from_top {
             self.offset = (self.offset + n).min(self.limit);
         } else {
@@ -313,6 +321,26 @@ impl App {
                     _ => {}
                 }
             }
+            _ if self.view.account.welcome.is_some() => match key.code {
+                Char('n' | ' ') => self.move_page(true, self.step),
+                Char('p') => self.move_page(false, self.step),
+                Char('u') => {
+                    if open_browser(USAGE).is_err() {
+                        self.notice = USAGE.into();
+                    }
+                }
+                Enter
+                    if self.can_review
+                        && self.offset == self.limit
+                        && self.changed.elapsed() >= Duration::from_millis(220) =>
+                {
+                    if let Some(ticket) = self.view.account.welcome.clone() {
+                        self.send(Ok(self.view.control(Command::AcknowledgePlan { ticket })));
+                        self.notice.clear();
+                    }
+                }
+                _ => {}
+            },
             _ if self.page.is_some() => match key.code {
                 Char(' ') | Char('n') => self.move_page(true, self.step),
                 Char('p') => self.move_page(false, self.step),
@@ -357,7 +385,7 @@ impl App {
         false
     }
     fn paste(&mut self, text: &str) {
-        if self.view.pending.is_some() {
+        if self.view.pending.is_some() || self.view.account.welcome.is_some() {
             self.choice = None;
             return;
         }
@@ -414,6 +442,15 @@ impl App {
                 };
                 add(&mut rows, l, w, color);
             }
+        } else if v.account.welcome.is_some() {
+            from_top = true;
+            add(&mut rows, "已授权使用 ChatGPT 套餐", w, ACCENT);
+            add(&mut rows, &v.account.name, w, INFO);
+            rows.push(Line::raw(""));
+            add(&mut rows, PLAN_NOTICE, w, FG);
+            rows.push(Line::raw(""));
+            add(&mut rows, v.account.storage(), w, DIM);
+            add(&mut rows, &self.notice, w, WARN);
         } else if let Some(page) = &self.page {
             from_top = true;
             add(&mut rows, page, w, FG);
@@ -477,6 +514,14 @@ impl App {
                 .fg(DIM),
                 line(h - 1),
             );
+        } else if v.account.welcome.is_some() {
+            f.render_widget(
+                Paragraph::new("u 管理用量   n 下页  p 上页").fg(DIM),
+                line(h - 2),
+            );
+            if self.offset == self.limit {
+                f.render_widget(Paragraph::new("Enter 知道了").fg(ACCENT), line(h - 1));
+            }
         } else if self.page.is_some() {
             let hint = if self.history.is_some() {
                 "h 更早"
@@ -538,7 +583,13 @@ impl App {
                 v.billing().fg(INFO),
             ]);
             f.render_widget(Paragraph::new(status), line(h - 2));
-            let hint = if v.turn.is_some() {
+            let hint = if v.settings.provider == Provider::Chatgpt {
+                if v.turn.is_some() {
+                    "Ctrl+C 停止   /usage 管理用量"
+                } else {
+                    "Enter 发送   /usage 管理用量"
+                }
+            } else if v.turn.is_some() {
                 "Ctrl+C 停止"
             } else {
                 "Enter 发送  Ctrl+J 换行"
