@@ -29,7 +29,7 @@ def run(*args):
 
 def notices(root):
     dst = root / "share/licenses"
-    dst.mkdir(parents=True)
+    dst.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(NODE / "LICENSE", dst / "Node.txt")
     packages = json.loads((STAGE / "dependencies.json").read_text())
     packages.append({"name": "node", "version": run(NODE / "bin/node", "-v"),
