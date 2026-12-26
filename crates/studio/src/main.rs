@@ -377,6 +377,20 @@ impl Studio {
         self.screen()
     }
 }
+// A live X server alone is insufficient: winit expects these libraries
+// and can panic on a minimal desktop before the first window is created.
+fn check_libraries() -> Result<(), &'static str> {
+    use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
+    Xlib::open().map_err(|_| "libX11.so.6")?;
+    Xcursor::open().map_err(|_| "libXcursor.so.1")?;
+    Xlib_xcb::open().map_err(|_| "libX11-xcb.so.1")?;
+    XInput2::open().map_err(|_| "libXi.so.6")?;
+    xkbcommon_dl::xkbcommon_option().ok_or("libxkbcommon.so.0")?;
+    xkbcommon_dl::xkbcommon_compose_option().ok_or("libxkbcommon.so.0")?;
+    xkbcommon_dl::x11::xkbcommon_x11_option().ok_or("libxkbcommon-x11.so.0")?;
+    Ok(())
+}
+
 fn display_available() -> bool {
     // DISPLAY may already be set in the guest while its desktop is off.
     use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
@@ -404,6 +418,13 @@ fn main() -> iced::Result {
             "无法连接 X11。请先在 CordiHost 打开桌面，或检查 DISPLAY 和 X11 授权。终端可直接运行 cordiact -C 项目目录。"
         );
         std::process::exit(1);
+    }
+    if let Err(library) = check_libraries() {
+        if check_display {
+            println!("{library}");
+        }
+        eprintln!("无法加载 {library} 或其依赖。请核对 X11 系统库和完整安装包。仍可使用终端。");
+        std::process::exit(3);
     }
     if check_display {
         return Ok(());

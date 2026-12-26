@@ -13,3 +13,5 @@ cordiact-protocol.workspace = true
 clap.workspace = true
 iced = { version = "0.14", default-features = false, features = ["x11", "canvas", "tiny-skia", "advanced-shaping", "tokio", "advanced"] }
 x11rb = "0.13.2"
+x11-dl = "2.21"
+xkbcommon-dl = { version = "0.4", features = ["x11"] }

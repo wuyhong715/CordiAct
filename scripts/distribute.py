@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 
 from install import digest, PROGRAMS
+from xkb import LIBRARIES, STAGE
 
 ROOT = Path(__file__).resolve().parents[1]
 MACHINE = platform.machine()
@@ -30,7 +31,7 @@ def notices(root):
     dst = root / "share/licenses"
     dst.mkdir(parents=True)
     shutil.copyfile(NODE / "LICENSE", dst / "Node.txt")
-    packages = []
+    packages = json.loads((STAGE / "dependencies.json").read_text())
     packages.append({"name": "node", "version": run(NODE / "bin/node", "-v"),
                      "license": "MIT and bundled third-party notices", "source": "https://nodejs.org"})
     meta = json.loads((ROOT / "dist/agent.meta.json").read_text())
@@ -84,6 +85,9 @@ def build(root):
 
     for name in PROGRAMS:
         copy(BIN / name, f"bin/{name}", True)
+    for package, soname in LIBRARIES.items():
+        copy(STAGE / soname, f"lib/cordiact/x11/{soname}")
+        copy(STAGE / f"{package}.txt", f"share/licenses/debian/{package}.txt")
     copy(NODE / "bin/node", "lib/cordiact/node", True)
     for file in ["agent.mjs", "catalog.json", "agent.mjs.LEGAL.txt"]:
         src = ROOT / "dist" / file

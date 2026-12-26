@@ -6,7 +6,7 @@ use std::{
     env::consts::{ARCH, OS},
     os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
 };
 
 fn executable(path: &str) -> bool {
@@ -15,8 +15,8 @@ fn executable(path: &str) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-fn probe(program: &str, flag: &str) -> Option<Vec<u8>> {
-    let child = Command::new(sibling(program).ok()?)
+fn probe(program: &str, flag: &str) -> Option<Output> {
+    Command::new(sibling(program).ok()?)
         .current_dir("/")
         .arg(flag)
         .env_remove("CORDIACT_API_KEY")
@@ -26,15 +26,20 @@ fn probe(program: &str, flag: &str) -> Option<Vec<u8>> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
-    child.status.success().then_some(child.stdout)
+        .ok()
 }
 
 pub fn check(as_json: bool) -> Result<()> {
     let agent = probe("cordiactd", "--probe")
-        .and_then(|payload| serde_json::from_slice::<Value>(&payload).ok())
+        .filter(|child| child.status.success())
+        .and_then(|child| serde_json::from_slice::<Value>(&child.stdout).ok())
         .filter(|report| report["node_major"] == 26 && report["plugins"].is_u64());
-    let display = probe("cordiact-gui", "--check-display").is_some();
+    let gui = probe("cordiact-gui", "--check-display");
+    let display = gui.as_ref().is_some_and(|child| child.status.success());
+    let missing = gui
+        .filter(|child| child.status.code() == Some(3))
+        .and_then(|child| String::from_utf8(child.stdout).ok())
+        .map(|name| cordiact_protocol::visible(name.trim()));
     let phone = executable(CORDI);
     let opener = executable("/usr/bin/xdg-open");
     let version = env!("CARGO_PKG_VERSION");
@@ -43,7 +48,7 @@ pub fn check(as_json: bool) -> Result<()> {
             "{}",
             json!({
                 "version":version,"os":OS,"arch":ARCH,"ok":agent.is_some(),
-                "agent":agent,"x11":display,"cordi":phone,"xdg_open":opener
+                "agent":agent,"x11":display,"x11_missing_library":missing,"cordi":phone,"xdg_open":opener
             })
         );
     } else {
@@ -54,14 +59,13 @@ pub fn check(as_json: bool) -> Result<()> {
                 report["plugins"], report["actions"], report["tools"]
             );
         }
-        println!(
-            "工作台    {}",
-            if display {
-                "已连接 X11"
-            } else {
-                "X11 不可用。可继续使用终端，或在 CordiHost 中先打开桌面。"
-            }
-        );
+        if let Some(library) = missing {
+            println!("工作台    无法加载 {library} 或其依赖。请核对 X11 系统库和完整安装包。");
+        } else if display {
+            println!("工作台    已连接 X11");
+        } else {
+            println!("工作台    X11 不可用。可继续使用终端，或在 CordiHost 中先打开桌面。");
+        }
         println!(
             "手机工具  {}",
             if phone {

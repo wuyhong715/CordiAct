@@ -6,12 +6,12 @@
 
 ## 运行环境
 
-安装后运行 `cordiact doctor` 或 `cordiact doctor --json`。它在临时目录中启动发行 Agent 核对插件目录，测试 X11 连接，检查 `cordi` 和 `xdg-open` 入口。它不打开账号存储、会话库或项目插件，也不发送模型请求。退出码表示底座和 Agent 是否可以握手。图形、手机和浏览器入口是可选项。入口存在仍需另行检验宿主权限与浏览器回调。
+安装后运行 `cordiact doctor` 或 `cordiact doctor --json`。它在临时目录中启动发行 Agent 核对插件目录，测试 X11 连接与工作台依赖，检查 `cordi` 和 `xdg-open` 入口。它不打开账号存储、会话库或项目插件，也不发送模型请求。退出码表示底座和 Agent 是否可以握手。图形、手机和浏览器入口是可选项。入口存在仍需另行检验宿主权限与浏览器回调。
 
 - 面向 glibc Linux x86_64 和 aarch64。Rust 程序在 Debian 12（glibc 2.36）内构建。同一份安装包在 Debian 12 和 Ubuntu 24.04 验证。精简系统请确保装有 `libgcc-s1 libstdc++6 libatomic1`。CordiHost 使用 Debian 13 ARM64 来宾。Android 本机 Bionic 终端不适用。
 - 发行物自带 Node.js 26.15.1、ESM 和三个原生程序。安装器使用 Python 3.11+ 标准库。默认安装位置为 `~/.local/opt/cordiact`，入口在 `~/.local/bin`。`python3 install.py --prefix 绝对路径` 可另选位置。使用同一前缀加 `--remove` 可卸载安装器管理的版本。请先停止旧底座再换版本。
 - `--check` 只验证分卷与重组结果，不会运行包内程序。正式安装会逐个校验文件，在临时目录中检查三个程序和 Node 的版本，并让底座与内置 Agent 握手。检查失败则保留原版本和启动入口。若出现 `GLIBC_` 版本错误，用 `getconf GNU_LIBC_VERSION` 核对运行环境。
-- 图形工作台使用 X11 与 tiny-skia 软件渲染。Debian 系统可安装 `libx11-6 libx11-xcb1 libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 fonts-dejavu-core fonts-wqy-microhei`。在线推理需要系统根证书和可用的网络或 HTTPS 代理。`xdg-open` 和同一网络环境的浏览器用于打开授权页面。
+- 图形工作台使用 X11 与 tiny-skia 软件渲染。安装包自带 `libxkbcommon.so.0`、`libxkbcommon-x11.so.0` 和 `libxcb-xkb.so.1`，只由工作台从私有目录加载。Debian 桌面还需 `libx11-6 libx11-xcb1 libxi6 libxcursor1 libxrandr2 xkb-data fonts-dejavu-core fonts-wqy-microhei`。从源码运行时另外安装 `libxkbcommon-x11-0`。若 X11 可连接但缺少动态库，`cordiact doctor --json` 会在 `x11_missing_library` 中给出库名。在线推理需要系统根证书和可用的网络或 HTTPS 代理。`xdg-open` 和同一网络环境的浏览器用于打开授权页面。
 - 运行时按需拉起。没有客户端或任务时默认 120 秒后退出。调试时先在前台运行 `cordiactd --idle-seconds 0`。测试存储用 `--memory`，会话仅保留在此进程。套接字与状态在 `$XDG_STATE_HOME/cordiact` 或 `~/.local/state/cordiact`。可在启动前用 `CORDIACT_HOME` 指向新的绝对路径，目录必须由本人独占。
 - 安装包的 SHA-256 用于发现传输错误。校验值与归档来自同一下载时仍需核对发布来源、提交和工作流身份。
 
@@ -81,6 +81,6 @@ cordiactd --idle-seconds 0
 
 ## 验收范围
 
-[工作流](../.github/workflows/verify.yml) 对两种 Linux 架构分别执行锁定依赖构建、Rust 测试和 Clippy、TS 类型检查和 Vitest、离线真实发包、故障恢复、模拟模型、多步编程、stdio MCP、窄屏 PTY、Xvfb 双向接管、离线分卷安装及卸载。产物包含可核对的提交号、依赖清单和许可证。具体通过状态见对应提交的 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml)。
+[工作流](../.github/workflows/verify.yml) 对两种 Linux 架构分别执行锁定依赖构建、Rust 测试和 Clippy、TS 类型检查和 Vitest、离线真实发包、故障恢复、模拟模型、多步编程、stdio MCP、窄屏 PTY、Xvfb 双向接管、离线分卷安装及卸载。产物包含可核对的提交号、依赖清单和许可证。随包的 Debian 键盘库由构建容器的 APT 安装，原版版权声明见 `share/licenses/debian`。具体通过状态见对应提交的 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml)。
 
 当前仍待独立验证或后续实现的项目包括真实 SiWC 账号、生产模型兼容性、远端注册源实包、CordiHost 真机与低内存来宾、输入法候选框、ACP、Wasm、Git 变更归属和生成式协议类型。架构文档中的性能指标仍是验收目标。

@@ -25,7 +25,7 @@ cordiact doctor
 cordiact -C /path/to/project
 ```
 
-独立的桌面入口是 `cordiact-gui -C /path/to/project`，也可以从 Linux 应用菜单启动。两端都能自动启动同一用户的底座。安装器在切换版本前会验证程序能否启动，并检查底座与 Agent 的握手。完整安装自带 Node.js 26 和编译后的 Agent。离线安装不需要 Rust、npm、pnpm 或模型账号。桌面需要 X11、字体和相应的系统库，详见[平台说明](docs/alpha.md#运行环境)。
+独立的桌面入口是 `cordiact-gui -C /path/to/project`，也可以从 Linux 应用菜单启动。两端都能自动启动同一用户的底座。安装器在切换版本前会验证程序能否启动，并检查底座与 Agent 的握手。完整安装自带 Node.js 26 和编译后的 Agent。离线安装不需要 Rust、npm、pnpm 或模型账号。安装包也包含 CordiHost 精简桌面缺少的三个 XKB 键盘库。桌面需要 X11、字体和相应的系统库，详见[平台说明](docs/alpha.md#运行环境)。
 
 ## 在 CordiHost 里连接手机
 
@@ -81,7 +81,7 @@ SiWC 实现使用[开源客户端官方直连流程](https://developers.openai.c
 
 ## 从源码开发
 
-Linux 上使用 Rust 1.101.0、Node.js 26.15.1、pnpm 11.28.5、Python 3.11+、C/C++ 工具链、CMake 和 pkg-config。`scripts/node.sh 目标目录` 可按架构下载并校验官方 Node 发行物。若使用自定义工具目录，先将其 `bin` 加入 `PATH`。
+Linux 上使用 Rust 1.101.0、Node.js 26.15.1、pnpm 11.28.5、Python 3.11+、C/C++ 工具链、CMake 和 pkg-config。从源码启动图形工作台要准备[桌面运行库](docs/alpha.md#运行环境)，包括 Debian 的 `libxkbcommon-x11-0`。`scripts/node.sh 目标目录` 可按架构下载并校验官方 Node 发行物。若使用自定义工具目录，先将其 `bin` 加入 `PATH`。
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts

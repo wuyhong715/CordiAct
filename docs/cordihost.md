@@ -6,7 +6,11 @@
 
 CordiAct 运行在 Debian 来宾。安装包提供 Rust 底座、终端、X11 工作台、Node.js 与预构建 Agent。普通 Linux 电脑不需要 CordiHost。Android Bionic 终端无法直接运行该 glibc 包。
 
-[新版宿主](https://github.com/wuyhong715/CordiHost/blob/5753caa17769dc37c81ff83dace8ed4f7d3b16d7/README.md)提供公网、仅 HTTPS 或离线三种模式。新版来宾支持流式传输大文件，能够直接导入整个 Actions ZIP。在 `~/Share` 的独立目录中用 `unzip` 解开后按[安装指南](../README.md#安装与运行)操作。保留旧来宾的用户仍可在手机上解压，逐个传入小于 32 MiB 的分卷和清单。增大旧虚拟盘不会升级盘内程序。
+[新版宿主](https://github.com/wuyhong715/CordiHost/blob/5753caa17769dc37c81ff83dace8ed4f7d3b16d7/README.md)提供公网、仅 HTTPS 或离线三种模式。新版来宾支持流式传输大文件，能够直接导入整个 Actions ZIP。在 `~/Share` 中用 `python3 -m zipfile -e 安装包.zip CordiAct` 解开，进入 `CordiAct` 目录后按[安装指南](../README.md#安装与运行)操作。保留旧来宾的用户仍可在手机上解压，逐个传入小于 32 MiB 的分卷和清单。增大旧虚拟盘不会升级盘内程序。
+
+### 终端和桌面
+
+先在 Debian 终端中运行 `cordiact doctor`。点宿主右上角的显示器图标启动桌面，回到终端后再次诊断。看到「已连接 X11」即可在同一项目运行 `cordiact-gui -C .`。当前宿主的桌面输入栏支持英文，终端支持 UTF-8。需要中文输入时，可以从终端发起任务，再到图形工作台接管和审批。桌面关闭不会改变文件访问授权。
 
 ### 手机工具
 
@@ -21,7 +25,7 @@ CordiAct 运行在 Debian 来宾。安装包提供 Rust 底座、终端、X11 �
 
 ### 验证边界
 
-[ARM64 工作流](../.github/workflows/verify.yml)在原生 ARM64 Linux 运行器构建发行物。额外的 Debian 13 容器以 `cordi` 用户在 1536 MiB 内存限制和断网状态下安装并执行。X11 测试环境显式安装了输入、窗口系统和自动化工具等依赖，详见[测试镜像](../tests/guest.Dockerfile)。测试使用固定提交的[上游命令行程序](https://github.com/wuyhong715/CordiHost/blob/00af627661d144baef4deb321a66621de5a0c10f/guest/cli/cordi.c)，通过本地套接字与[模拟 Android 端](../tests/guest_bridge.py)通信。上游客户端不打入 CordiAct 安装包。容器结果不能证明 Android 权限、真实 AVF、手机输入或 SiWC 浏览器回调已经通过。
+[ARM64 工作流](../.github/workflows/verify.yml)在原生 ARM64 Linux 运行器构建发行物。额外的 Debian 13 容器以 `cordi` 用户在 1536 MiB 内存限制和断网状态下安装并执行。[测试镜像](../tests/guest.Dockerfile)保留 X11、字体与自动化工具，不预装 `libxkbcommon0`、`libxkbcommon-x11-0` 与 `libxcb-xkb1`。测试核对实际工作台进程从安装目录加载了这三个库，并用缺库的临时副本检查诊断提示。测试使用固定提交的[上游命令行程序](https://github.com/wuyhong715/CordiHost/blob/00af627661d144baef4deb321a66621de5a0c10f/guest/cli/cordi.c)，通过本地套接字与[模拟 Android 端](../tests/guest_bridge.py)通信。上游客户端不打入 CordiAct 安装包。容器结果不能证明 Android 权限、真实 AVF、手机输入或 SiWC 浏览器回调已经通过。
 
 新版的手动回环映射用于网页预览，手机上其他应用也可能连接。CordiAct 不会把它自动用作登录通道，也不会用手机分享工具转发 OAuth 链接。当前默认登录仍需要能到达底座回环地址的浏览器。
 

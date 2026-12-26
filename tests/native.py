@@ -3,6 +3,7 @@ import hashlib
 from http.server import ThreadingHTTPServer
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import threading
@@ -116,6 +117,30 @@ class Handoff(unittest.TestCase):
             [BIN / "cordiact", "doctor", "--json"], text=True, timeout=20, env=p.env))
         self.assertTrue(data["ok"])
         self.assertTrue(data["x11"])
+        self.assertIsNone(data["x11_missing_library"])
+        self.assertFalse(p.state.exists())
+        if os.environ.get("CORDIACT_MEASURE_GUEST") == "1":
+            self.check_missing_keyboard_library(p)
+
+    def check_missing_keyboard_library(self, p):
+        # Probe a disposable incomplete copy, leaving the installed package intact.
+        source = (BIN / "cordiact-gui").resolve().parents[1]
+        copy = p.root / "incomplete"
+        shutil.copytree(source / "bin", copy / "bin")
+        modules = copy / "lib/cordiact"
+        (modules / "x11").mkdir(parents=True)
+        for name in ("node", "agent.mjs", "catalog.json", "x11/libxkbcommon.so.0"):
+            (modules / name).symlink_to(source / "lib/cordiact" / name)
+        gui = subprocess.run([copy / "bin/cordiact-gui", "-C", p.ws], env=p.env, timeout=12,
+                             text=True, capture_output=True)
+        self.assertEqual(gui.returncode, 3)
+        self.assertIn("libxkbcommon-x11.so.0", gui.stderr)
+        self.assertNotIn("panicked", gui.stderr)
+        doctor = json.loads(subprocess.check_output(
+            [copy / "bin/cordiact", "doctor", "--json"], text=True, timeout=20, env=p.env))
+        self.assertTrue(doctor["ok"])
+        self.assertFalse(doctor["x11"])
+        self.assertEqual(doctor["x11_missing_library"], "libxkbcommon-x11.so.0")
         self.assertFalse(p.state.exists())
 
     def test_edit_rejected_plan_without_retyping(self):
@@ -227,6 +252,11 @@ class Handoff(unittest.TestCase):
         terminal.drain(1)
         capture(shots / f"result-{sender}.png")
         if os.environ.get("CORDIACT_MEASURE_GUEST") == "1":
+            private = (BIN / "cordiact-gui").resolve().parents[1] / "lib/cordiact/x11"
+            maps = Path(f"/proc/{gui.process.pid}/maps").read_text().splitlines()
+            for soname in ("libxkbcommon-x11.so.0", "libxkbcommon.so.0", "libxcb-xkb.so.1"):
+                self.assertTrue(any(line.endswith(str(private / soname)) for line in maps), soname)
+            print("The workbench loaded all three keyboard libraries from the verified package.")
             # An observation for regression tracking. This does not measure AVF.
             def measure(pids):
                 terminal.drain(30)

@@ -88,6 +88,19 @@ class Offline(unittest.TestCase):
             subprocess.run(command, check=True)
             desktop = prefix / "share/applications/cordiact.desktop"
             self.assertIn(str(prefix), desktop.read_text())
+            release = prefix / "opt/cordiact/current"
+            notices = release / "share/licenses"
+            dependencies = json.loads((notices / "dependencies.json").read_text())
+            versions = {d["name"]: d["version"] for d in dependencies}
+            for name, lib in (("libxkbcommon0", "libxkbcommon.so.0"),
+                              ("libxkbcommon-x11-0", "libxkbcommon-x11.so.0"),
+                              ("libxcb-xkb1", "libxcb-xkb.so.1")):
+                self.assertTrue(versions[name])
+                self.assertTrue((notices / "debian" / (name + ".txt")).is_file())
+                binary = (release / "lib/cordiact/x11" / lib).read_bytes()
+                self.assertEqual(binary[:4], b"\x7fELF")
+                self.assertEqual(int.from_bytes(binary[18:20], "little"),
+                                 {"aarch64": 183, "x86_64": 62}[platform.machine()])
             state = root / "home"
             env = dict(HOME=str(root), CORDIACT_HOME=str(state), PATH=str(root / "empty"), LANG="C.UTF-8")
             workspace = root / "sample"

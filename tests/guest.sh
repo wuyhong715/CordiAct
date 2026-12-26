@@ -9,6 +9,10 @@ if command -v node || command -v npm; then
   echo 'Guest fixture must not have a system Node installation.'
   exit 1
 fi
+# The guest desktop has X11 and xkb-data but no xkbcommon shared objects.
+for soname in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+  test ! -e "/usr/lib/aarch64-linux-gnu/$soname"
+done
 cd /volumes
 sha256sum --check SHA256SUMS
 python3 install.py --check

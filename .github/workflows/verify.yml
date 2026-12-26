@@ -85,6 +85,7 @@ jobs:
               mkdir -p "$HOME/.cargo"
               ln -s /registry "$HOME/.cargo/registry"
               getconf GNU_LIBC_VERSION
+              python3 scripts/xkb.py
               rustc -vV
               cargo clippy --release --frozen --workspace --all-targets -- -D warnings
               cargo test --release --frozen --workspace
