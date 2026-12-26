@@ -72,6 +72,7 @@ class Handoff(unittest.TestCase):
         c = Client(p)
         submit(c, "/memory on")
         submit(c, "/remember 本项目使用 python3 -m unittest -v 运行回归测试。")
+        submit(c, "/memory unpin 1")
         submit(c, "我偏好把用户可见的提示写成简体中文。")
         board(c, "new 检查文本解析器对空行的处理", "add reader --plan 核对解析逻辑",
               "add reviewer --plan 阅读回归测试", "task reader /read parser.py",
@@ -87,10 +88,22 @@ class Handoff(unittest.TestCase):
         gui.click(84, 345)
         monitor.wait(lambda v: not v["turn"] and v["events"][-1]["text"].startswith("已查看或管理"))
         self.assertFalse(monitor.view.get("memory_notes"))
-        time.sleep(.65)
+        time.sleep(1.8)
         capture(shots / "memory.png")
-        gui.click(282, 478)
-        monitor.wait(lambda v: not v["turn"] and v["memory"]["saved"] == 2)
+        self.assertEqual(monitor.view["memory"]["saved"], 2)
+        self.assertIsNone(monitor.view["pending"])
+        # Pin an automatically generated entry from the controller-only page.
+        previous = monitor.view["events"][-1]["seq"]
+        gui.click(281, 545)
+        monitor.wait(lambda v: not v["turn"] and v["events"][-1]["seq"] != previous)
+        import sqlite3
+        with sqlite3.connect(p.state / "sessions.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT pinned FROM memories WHERE origin='user'").fetchone(), (1,))
+        x("key", "F3")
+        time.sleep(1.6)
+        gui.click(486, 248)
+        monitor.wait(lambda v: not v["turn"] and v["memory"]["learn"] == "off")
+        self.assertTrue(monitor.view["memory"]["enabled"])
         x("key", "F2")
         time.sleep(.6)
         capture(shots / "plan.png")

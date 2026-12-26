@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod auth;
 mod io;
+mod learning;
 mod mcp;
 mod model;
 mod oauth;
@@ -59,6 +60,7 @@ pub struct Core {
     auth: Arc<auth::Auth>,
     packages: plugins::Packages,
     runtime: worker::Runtime,
+    learning: learning::Learning,
     active: AtomicUsize,
     revision: AtomicU64,
 }
@@ -231,6 +233,7 @@ async fn main() -> Result<()> {
         auth: auth::Auth::open(&paths.state, args.remember, args.forget)?,
         packages: plugins::Packages::open(&paths.state)?,
         runtime: worker::Runtime::find()?,
+        learning: learning::Learning::default(),
         active: AtomicUsize::new(0),
         revision: AtomicU64::new(0),
     });

@@ -1,11 +1,11 @@
-/** A filtered snapshot. Unreviewed notes are only returned by manageMemory(). */
+/** Project and route scoped data. Normal turns receive only active records. */
 export interface MemoryNote {
   id: number;
   text: string;
   source: string;
   turn: string;
-  origin: "manual" | "user" | "model";
-  pending: boolean;
+  sources: string[];
+  origin: "manual" | "user" | "model" | "legacy";
   pinned: boolean;
   changed: number;
   used: number;
@@ -14,22 +14,57 @@ export interface MemoryNote {
 export interface MemoryPage {
   status: {
     enabled: boolean;
-    learn: "off" | "review" | "auto";
+    learn: "off" | "auto";
     chat: "default" | "read" | "off";
     saved: number;
-    pending: number;
+    model: string;
+    running: number;
+    /** Outcome of the most recently queued eligible turn, never its text. */
+    last:
+      | ""
+      | "local"
+      | "model"
+      | "fallback"
+      | "empty"
+      | "excluded"
+      | "interrupted"
+      | "cancelled"
+      | "queued"
+      | "extract"
+      | "merge";
+    calls: number;
+    updates: number;
   };
   records: MemoryNote[];
   message: string;
 }
 export interface MemoryEffect {
-  /** At most six IDs from the supplied page, up to 3072 bytes in total. */
   recall: number[];
-  /** Literal user text. The host rechecks the source before saving. */
+  /** A literal subset of the user prompt for the offline fallback. */
   learn: string[];
-  /** Model-derived suggestions always go to review. */
-  proposals: string[];
+  /** The host may queue extraction only for opted-in, eligible successful turns. */
+  generate: boolean;
 }
+export interface MemoryJob {
+  source: { turn: string; user: string; answer: string };
+  records: MemoryNote[];
+}
+export type GenerateMemory = (
+  phase: "extract" | "merge",
+  instructions: string,
+  content: string,
+) => Promise<string>;
+export interface MemoryWrite {
+  text: string;
+  /** IDs of unlocked generated records being consolidated. Empty to insert. */
+  replaces: number[];
+  /** Verbatim supporting quotes from the redacted source. */
+  evidence: string[];
+}
+export type MemoryService = (
+  job: MemoryJob,
+  generate: GenerateMemory,
+) => Promise<{ writes: MemoryWrite[] }>;
 
 export interface Member {
   name: string;

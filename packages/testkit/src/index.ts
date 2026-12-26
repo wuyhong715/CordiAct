@@ -3,6 +3,8 @@ import type {
   Activation,
   Around,
   Loop,
+  MemoryJob,
+  GenerateMemory,
   Operation,
   Plugin,
   Receipt,
@@ -124,6 +126,24 @@ export async function harness(plugin: Plugin, fixtures: Fixtures = {}) {
     operations,
     progress,
     dispose,
+    /** Exercise an independent memory worker with a scripted model. */
+    async distill(job: MemoryJob, model: GenerateMemory) {
+      controller.signal.throwIfAborted();
+      if (!services.memory) throw Error("No memory service");
+      let calls = 0;
+      const result = await services.memory(
+        job,
+        (phase, instructions, content) => {
+          controller.signal.throwIfAborted();
+          if (phase !== (["extract", "merge"] as const)[calls++])
+            throw Error("Unexpected memory phase");
+          return model(phase, instructions, content);
+        },
+      );
+      if (!calls || (calls !== 2 && result.writes.length))
+        throw Error("Incomplete memory job");
+      return result;
+    },
     async run(action?: string) {
       controller.signal.throwIfAborted();
       const run = action ? actions.get(action)?.run : services.loop;

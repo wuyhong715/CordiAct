@@ -7,6 +7,7 @@ import type {
   Task,
   ExtensionManifest,
   MemoryPage,
+  MemoryJob,
   TeamBoard,
   Receipt,
   Reply,
@@ -121,6 +122,29 @@ async function handle(frame: Record<string, unknown>) {
     if (frame.method === "agent.initialize") {
       const result = await initialize(frame.params as Init);
       send({ jsonrpc: "2.0", id, result });
+      return;
+    }
+    if (frame.method === "memory.compile" && registry && !current) {
+      const job = frame.params as MemoryJob;
+      const abort = (current = new AbortController());
+      try {
+        const result = await registry.distill(
+          job,
+          (phase, instructions, content) => {
+            abort.signal.throwIfAborted();
+            if (current !== abort) throw Error("记忆任务已经结束");
+            return request<string>("memory.generate", {
+              turn: job.source.turn,
+              phase,
+              instructions,
+              content,
+            });
+          },
+        );
+        send({ jsonrpc: "2.0", id, result });
+      } finally {
+        current = undefined;
+      }
       return;
     }
     if (frame.method !== "turn.start" || !registry || current)

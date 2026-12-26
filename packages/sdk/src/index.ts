@@ -1,5 +1,6 @@
 import type {
   MemoryPage,
+  MemoryService,
   MemoryEffect,
   TeamRequest,
   TeamBoard,
@@ -120,8 +121,8 @@ export type Loop = (turn: Turn) => Promise<string>;
 export type Around = (turn: Turn, next: Loop) => Promise<string>;
 export interface Services {
   loop: Loop;
-  /** Handles explicit memory actions. Retrieval policy is installed with around(). */
-  memory: Loop;
+  /** Separate post-turn extraction + consolidation. No Turn or operation access. */
+  memory: MemoryService;
   /** Handles the lead's /team action. Rust validates the originating command. */
   team: Loop;
   context: (turn: Turn) => Promise<Pick<Request, "instructions" | "messages">>;

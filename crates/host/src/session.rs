@@ -100,7 +100,7 @@ pub struct Run {
     pub generation: String,
     pub member: Option<Work>,
     pub notes: OnceLock<memory::Effect>,
-    pub reviewed: OnceLock<Vec<memory::Note>>,
+    pub listed_notes: OnceLock<Vec<memory::Note>>,
     pub budget: Arc<Budget>,
     pub failed: AtomicBool,
 }
@@ -360,6 +360,7 @@ impl Session {
             return Err(e);
         }
         s.memory_page = None;
+        self.cancel_learning();
         s.generation = generation;
         s.config = next;
         if s.config
@@ -456,6 +457,8 @@ impl Session {
                     cancel: cancel.clone(),
                 });
                 s.phase = "排队中".into();
+                let auto_team = action.as_deref() == Some("team")
+                    && prompt.split_whitespace().next() == Some("auto");
                 let task = Run {
                     session: Arc::clone(self),
                     config: s.config.clone(),
@@ -466,8 +469,8 @@ impl Session {
                     generation,
                     member: None,
                     notes: OnceLock::new(),
-                    reviewed: OnceLock::new(),
-                    budget: Arc::default(),
+                    listed_notes: OnceLock::new(),
+                    budget: Arc::new(Budget::new(auto_team)),
                     failed: AtomicBool::new(false),
                 };
                 self.core.active.fetch_add(1, Ordering::AcqRel);
@@ -545,6 +548,7 @@ impl Session {
                 let mut next = s.config.clone();
                 next.settings.provider = provider;
                 next.settings.model = model;
+                self.cancel_learning();
                 next.route = route;
                 s.memory_page = None;
                 self.store.configure(&next).await?;
@@ -557,6 +561,7 @@ impl Session {
             Command::LoginCancel => self.core.auth.cancel_login(who),
             Command::AcknowledgePlan { ticket } => self.core.auth.acknowledge(who, &ticket)?,
             Command::Logout => {
+                self.cancel_learning();
                 self.core.auth.logout()?;
                 s.memory_page = None;
                 if s.config.settings.provider == Provider::Chatgpt {
@@ -647,6 +652,7 @@ impl Session {
 
     pub async fn stop(&self) {
         let mut s = self.live.lock().await;
+        self.cancel_learning();
         s.cancel();
         self.touch();
     }
@@ -763,19 +769,21 @@ impl Run {
             &self.config.route
         };
         let notes = self.notes.take();
-        let updated = notes
-            .as_ref()
-            .is_some_and(|e| !e.learn.is_empty() || !e.proposals.is_empty());
+        let updated = notes.as_ref().is_some_and(|e| e.generate);
         let saved = s
             .store
             .finish(&self.id, kind, stored.to_owned(), route, notes)
             .await;
         let mut state = s.live.lock().await;
+        let failed = saved.is_err();
+        if let Ok(Some(job)) = saved {
+            s.enqueue_learning(job, self.config.clone(), self.cancel.child_token());
+        }
         if updated {
             s.core.revision.fetch_add(1, Ordering::AcqRel);
         }
         if page
-            && saved.is_ok()
+            && !failed
             && state.config.route == self.config.route
             && state
                 .active
@@ -786,12 +794,12 @@ impl Run {
                 turn: self.id.clone(),
                 revision: s.core.revision.load(Ordering::Acquire),
                 text: visible(&text),
-                notes: self.reviewed.take().unwrap_or_default(),
+                notes: self.listed_notes.take().unwrap_or_default(),
             });
         }
         state.active = None;
         state.pending = None;
-        state.phase = if saved.is_err() {
+        state.phase = if failed {
             "回执写入失败，请检查磁盘"
         } else {
             match kind {

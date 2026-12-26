@@ -52,90 +52,78 @@ impl Studio {
         }
         let idle = v.owner && v.turn.is_none();
         let mut body = Column::new().width(Fill).spacing(14);
-        let mut status=column![
+        let offline = v.settings.provider == cordiact_protocol::Provider::Offline;
+        let model = match m.model.as_str() {
+            "current" if offline => "未选模型，使用本地提取".to_owned(),
+            "current" => "跟随当前模型".to_string(),
+            "local" => "仅本地".to_string(),
+            name => line(name, 32),
+        };
+        let mut status = column![
             row![icon(Glyph::Memory,21.,GREEN),label(m.label(),15.,GREEN)].spacing(9).align_y(Center),
-            label(format!("同一项目与推理路线共享  ·  {}",v.billing()),14.,INK),
-            label("回忆会把选中的条目交给当前模型。自动学习只收录用户原文，模型建议始终待审。不要记录密钥。",13.,DIM).line_height(1.5),
+            label(format!("当前项目与推理路线共享  ·  {}  ·  {model}",v.billing()),14.,INK),
+            label(if offline {
+                "本地提取只保留用户原文中的明确偏好和项目约定，自动保存。切换到在线模型后使用独立的记忆。"
+            }else{
+                "回忆会将选中条目提供给当前模型。自动生成直接保存，每轮最多额外请求两次，可能计费。"
+            },13.,DIM).line_height(1.5),
         ];
         if idle {
-            let use_label = if m.enabled {
-                "关闭回忆"
-            } else {
-                "开启回忆"
+            let active = m.enabled || m.learn == "auto";
+            let choice = |name: &str, selected: bool, cmd: &str| {
+                btn(
+                    name,
+                    if selected { Tone::Active } else { Tone::Quiet },
+                    send(cmd),
+                )
             };
-            let use_cmd = if m.enabled {
-                "/memory use off"
-            } else {
-                "/memory use on"
-            };
-            status = status.push(
-                row![
-                    btn(use_label, Tone::Light, send(use_cmd)),
-                    btn(
-                        "先审核",
-                        if m.learn == "review" {
-                            Tone::Active
+            status = status
+                .push(
+                    row![
+                        if active {
+                            btn("关闭记忆", Tone::Light, send("/memory off"))
                         } else {
-                            Tone::Light
+                            btn("开启记忆", Tone::Primary, send("/memory on"))
                         },
-                        send("/memory learn review")
-                    ),
-                    btn(
-                        "自动学习",
+                        if m.enabled {
+                            btn("关闭回忆", Tone::Light, send("/memory use off"))
+                        } else {
+                            btn("开启回忆", Tone::Light, send("/memory use on"))
+                        },
                         if m.learn == "auto" {
-                            Tone::Active
+                            btn("暂停自动生成", Tone::Light, send("/memory learn off"))
                         } else {
-                            Tone::Light
+                            btn("开启自动生成", Tone::Light, send("/memory learn on"))
                         },
-                        send("/memory learn auto")
-                    ),
-                    btn(
-                        "停止学习",
-                        if m.learn == "off" {
-                            Tone::Active
+                    ]
+                    .spacing(6),
+                )
+                .push(
+                    row![
+                        label("生成方式", 13., DIM),
+                        choice("当前模型", m.model == "current", "/memory model current"),
+                        choice("仅本地", m.model == "local", "/memory model local"),
+                        if offline {
+                            btn("选择模型", Tone::Quiet, Msg::Pane(Pane::Account))
                         } else {
-                            Tone::Light
+                            btn("指定模型", Tone::Quiet, fill("/memory model "))
                         },
-                        send("/memory learn off")
-                    ),
-                ]
-                .spacing(6),
-            );
-            status = status.push(
-                row![
-                    label("本会话", 13., DIM),
-                    btn(
-                        "跟随项目",
-                        if m.chat == "default" {
-                            Tone::Active
-                        } else {
-                            Tone::Quiet
-                        },
-                        send("/memory chat default")
-                    ),
-                    btn(
-                        "仅回忆",
-                        if m.chat == "read" {
-                            Tone::Active
-                        } else {
-                            Tone::Quiet
-                        },
-                        send("/memory chat read")
-                    ),
-                    btn(
-                        "停用",
-                        if m.chat == "off" {
-                            Tone::Active
-                        } else {
-                            Tone::Quiet
-                        },
-                        send("/memory chat off")
-                    ),
-                ]
-                .spacing(5)
-                .align_y(Center),
-            );
+                    ]
+                    .spacing(5)
+                    .align_y(Center),
+                )
+                .push(
+                    row![
+                        label("本会话", 13., DIM),
+                        choice("跟随项目", m.chat == "default", "/memory chat default"),
+                        choice("仅回忆", m.chat == "read", "/memory chat read"),
+                        choice("停用", m.chat == "off", "/memory chat off"),
+                    ]
+                    .spacing(5)
+                    .align_y(Center),
+                );
         }
+        status = status.push(label(m.activity(), 13., DIM));
         body = body.push(card(status));
         if !idle {
             return body
@@ -160,7 +148,7 @@ impl Studio {
             .spacing(7),
         );
         if v.memory_notes.is_empty() {
-            let hint = if m.saved + m.pending == 0 {
+            let hint = if m.saved == 0 {
                 "这里还没有记忆。可先记下本项目的测试命令或交流偏好。"
             } else {
                 "点「全部记录」重新读取当前范围的记忆。"
@@ -169,54 +157,35 @@ impl Studio {
         }
         for n in &v.memory_notes {
             let source = match n.origin.as_str() {
-                "model" => "模型建议",
-                "user" => "用户原文",
+                "model" => "模型生成",
+                "user" => "本地提取",
+                "legacy" => "旧版草稿，不参与回忆",
                 _ => "手动",
             };
-            let (tag, color) = if n.pending {
-                ("待审核", AMBER)
-            } else if n.pinned {
+            let (tag, color) = if n.pinned {
                 ("已置顶", GREEN)
             } else {
                 ("已保存", DIM)
             };
-            let mut actions = if n.pending {
-                row![
-                    btn(
-                        "采纳",
-                        Tone::Primary,
-                        send(format!("/memory accept {}", n.id))
-                    ),
-                    btn(
-                        "拒绝",
-                        Tone::Light,
-                        send(format!("/memory reject {}", n.id))
-                    )
-                ]
-            } else {
-                row![
-                    btn(
-                        if n.pinned { "取消置顶" } else { "置顶" },
-                        Tone::Light,
-                        send(format!(
-                            "/memory {} {}",
-                            if n.pinned { "unpin" } else { "pin" },
-                            n.id
-                        ))
-                    ),
-                    btn("遗忘", Tone::Quiet, fill(format!("/forget {}", n.id)))
-                ]
-            };
+            let mut actions = row![];
+            if n.origin != "legacy" {
+                actions = actions.push(btn(
+                    if n.pinned { "取消置顶" } else { "置顶" },
+                    Tone::Light,
+                    send(format!(
+                        "/memory {} {}",
+                        if n.pinned { "unpin" } else { "pin" },
+                        n.id
+                    )),
+                ));
+            }
             actions = actions
                 .push(btn(
-                    if n.pending {
-                        "修改后保存"
-                    } else {
-                        "编辑"
-                    },
+                    "编辑",
                     Tone::Quiet,
                     fill(format!("/memory edit {} {}", n.id, n.text)),
                 ))
+                .push(btn("遗忘", Tone::Quiet, fill(format!("/forget {}", n.id))))
                 .push(space::horizontal())
                 .push(btn(
                     "来源",

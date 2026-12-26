@@ -395,8 +395,9 @@ impl App {
             F(3) => {
                 self.page = Some(match &self.view.memory {
                     Some(s) => format!(
-                        "项目记忆 · 当前项目与推理路线\n{}\n\n/memory  查看记忆和来源\n/remember 内容    /forget 编号\n/memory on    /memory off\n/memory pending    /memory accept 编号\n/memory learn auto    /memory chat off\n\n启用回忆会将选中的记忆交给当前模型。",
-                        s.label()
+                        "项目记忆 · 当前项目与推理路线\n{}\n\n/memory  查看记忆和来源\n/remember 内容    /forget 编号\n/memory on    /memory off\n/memory use on|off    /memory learn on|off\n/memory model current|local|模型名\n/memory chat default|read|off\n\n{}\n回忆会把选中条目交给当前模型。自动生成每轮最多额外请求两次，可能计费。未选模型时本地提取。",
+                        s.label(),
+                        s.activity()
                     ),
                     None => "记忆插件未启用。用 /plugins 检查当前组合。".into(),
                 });
@@ -605,9 +606,9 @@ impl App {
                 }
             } else {
                 if let Some(m) = &v.memory
-                    && m.pending > 0
+                    && m.running > 0
                 {
-                    format!("有 {} 条待审核记忆   /memory pending    F2 团队", m.pending)
+                    format!("正在整理 {} 个回合的记忆   F3 记忆   F2 团队", m.running)
                 } else {
                     "/help 命令   F2 团队   F3 记忆   /quit 退出".into()
                 }

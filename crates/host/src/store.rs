@@ -102,7 +102,7 @@ impl Database {
         };
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            (0..=2).contains(&version),
+            (0..=3).contains(&version),
             "会话库版本比本程序新，请升级 CordiAct"
         );
         db.execute_batch(
@@ -143,9 +143,27 @@ impl Database {
             path TEXT NOT NULL, previous TEXT, revision TEXT NOT NULL, diff TEXT NOT NULL
           );
           CREATE INDEX IF NOT EXISTS checkpoint_session ON checkpoints(session, seq);
-          PRAGMA user_version=2;",
+          PRAGMA user_version=3;",
         )?;
+        if version == 2 {
+            // The preview used a review queue and had no model-backed learning.
+            // Preserve old candidates for inspection without injecting them or
+            // turning a local preference into authorization for paid requests.
+            tx.execute_batch(
+                "UPDATE memories SET origin='legacy' WHERE pending=1;
+                ALTER TABLE memories DROP COLUMN pending;
+                ALTER TABLE memory_policy ADD COLUMN model TEXT NOT NULL DEFAULT 'current';
+                ALTER TABLE memory_policy ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+                UPDATE memory_policy SET learn='off';",
+            )?;
+        }
         tx.execute_batch(memory::SCHEMA)?;
+        if version == 2 {
+            tx.execute(
+                "INSERT INTO memory_sources(note, turn) SELECT id, turn FROM memories",
+                [],
+            )?;
+        }
         tx.execute_batch(team::SCHEMA)?;
         team::recover(&tx)?;
         // An uncommitted external effect is never replayed on startup.
@@ -321,16 +339,16 @@ impl Store {
         text: String,
         route: &str,
         notes: Option<memory::Effect>,
-    ) -> Result<()> {
+    ) -> Result<Option<memory::Job>> {
         let store = self.clone();
         let (s, t, k) = (self.session, turn.to_string(), kind.to_string());
         let route = route.to_string();
         self.db
             .run(move |db| {
                 let tx = db.transaction()?;
-                if k=="assistant" && let Some(notes)=notes {
-                    store.apply_memory(&tx,&route,&t,notes)?;
-                }
+                let job=if k=="assistant" && let Some(notes)=notes {
+                    store.apply_memory(&tx,&route,&t,&text,notes)?
+                }else{None};
                 record(&tx, s, &t, &k, &text)?;
                 ensure!(
                     tx.execute(
@@ -348,7 +366,7 @@ impl Store {
                         params![t,s,route,t])?;
                 }
                 tx.commit()?;
-                Ok(())
+                Ok(job)
             })
             .await
     }

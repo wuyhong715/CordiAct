@@ -10,11 +10,12 @@ pub struct MemoryNote {
     pub source: String,
     pub turn: String,
     pub origin: String,
-    pub pending: bool,
     pub pinned: bool,
     pub changed: i64,
     pub hits: i64,
     pub used: i64,
+    #[serde(default)]
+    pub sources: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -23,7 +24,11 @@ pub struct MemoryStatus {
     pub learn: String,
     pub chat: String,
     pub saved: usize,
-    pub pending: usize,
+    pub model: String,
+    pub running: usize,
+    pub last: String,
+    pub calls: u32,
+    pub updates: u32,
 }
 
 impl MemoryStatus {
@@ -35,15 +40,28 @@ impl MemoryStatus {
         } else {
             "不回忆"
         };
-        let learn = match (self.chat.as_str(), self.learn.as_str()) {
-            ("default", "review") => "先审核",
-            ("default", "auto") => "自动学习",
-            _ => "不学习",
+        let learn = if self.chat == "default" && self.learn == "auto" {
+            "自动生成"
+        } else {
+            "不生成"
         };
-        format!(
-            "{state} · {learn} · 已存 {} · 待审 {}",
-            self.saved, self.pending
-        )
+        format!("{state} · {learn} · 已存 {} 条", self.saved)
+    }
+    pub fn activity(&self) -> String {
+        if self.running > 0 {
+            return format!("正在整理记忆 · {} 个回合", self.running);
+        }
+        let tag = match self.last.as_str() {
+            "model" => "已抽取并合并",
+            "empty" => "没有新记忆",
+            "local" => "本地提取",
+            "fallback" => "模型不可用，已降级为本地提取",
+            "interrupted" => "上次整理已中断",
+            "cancelled" => "已取消整理",
+            "excluded" => "已跳过含外部工具或敏感内容的回合",
+            _ => return "尚无生成记录".into(),
+        };
+        format!("{tag} · {} 次请求 · 更新 {} 条", self.calls, self.updates)
     }
 }
 

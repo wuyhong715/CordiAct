@@ -1,5 +1,5 @@
-//! One live plugin composition at a time. The pool lock is also the fair,
-//! cancellation-aware task queue for the memory-constrained guest.
+//! One foreground plugin composition at a time. Bounded team and memory
+//! workers are isolated and never wait for the foreground pool lock.
 use crate::{
     io,
     model::{Conversation, STEPS},
@@ -119,7 +119,7 @@ impl Runtime {
         }
         slot.as_mut().context("Agent 未就绪")
     }
-    pub async fn teammate(
+    pub async fn isolated(
         &self,
         packages: &Packages,
         settings: &Settings,
@@ -131,7 +131,7 @@ impl Runtime {
             self.start(ext, settings, generation, true),
         )
         .await
-        .context("队友启动超时")?
+        .context("独立 Agent 启动超时")?
     }
     async fn start(
         &self,
@@ -260,6 +260,79 @@ impl Worker {
         )
         .await
     }
+    pub async fn distill(
+        &mut self,
+        session: &crate::session::Session,
+        job: &memory::Job,
+        settings: &Settings,
+        notes: &[memory::Note],
+    ) -> Result<memory::Distilled> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Generate {
+            turn: String,
+            phase: String,
+            instructions: String,
+            content: String,
+        }
+        let key = self
+            .send("memory.compile", json!({"source":job,"records":notes}))
+            .await?;
+        let mut calls = 0;
+        loop {
+            let mut frame =
+                timeout(Duration::from_secs(10), io::read_frame(&mut self.io)).await??;
+            if frame.get("method").is_none() {
+                let output = response(frame, &key)?;
+                ensure!(
+                    calls > 0
+                        && (calls == 2
+                            || output["writes"].as_array().is_some_and(|a| a.is_empty())),
+                    "记忆提交缺少抽取或合并步骤"
+                );
+                return Ok(serde_json::from_value(output)?);
+            }
+            ensure!(
+                frame["method"] == "memory.generate" && calls < 2,
+                "记忆进程只能抽取和合并"
+            );
+            let request_id = frame["id"]
+                .as_str()
+                .context("缺少记忆请求编号")?
+                .to_string();
+            let g: Generate = serde_json::from_value(frame["params"].take())?;
+            let phase = if calls == 0 { "extract" } else { "merge" };
+            ensure!(
+                g.turn == job.turn
+                    && g.phase == phase
+                    && g.instructions.len() <= 8192
+                    && g.content.len() <= 160 * 1024,
+                "记忆请求顺序或内容无效"
+            );
+            session.store.generating(&job.turn, phase).await?;
+            calls += 1;
+            let input = json!({"instructions":g.instructions,"messages":[{"role":"user","content":g.content}],"tools":[]});
+            let (step, _) = timeout(
+                Duration::from_secs(28),
+                Conversation::default().request(
+                    &session.core.auth,
+                    settings,
+                    &job.route,
+                    input,
+                    |_| {},
+                ),
+            )
+            .await??;
+            let text = step["text"].as_str().context("记忆模型没有返回文字")?;
+            ensure!(text.len() <= 32 * 1024, "记忆模型输出过长");
+            io::write_frame(
+                self.io.get_mut(),
+                &json!({"jsonrpc":"2.0","id":request_id,"result":text}),
+            )
+            .await?;
+        }
+    }
+
     pub async fn execute(&mut self, run: &Run) -> Result<String> {
         let session = &run.session;
         let settings = &run.config.settings;
@@ -293,6 +366,8 @@ impl Worker {
         let steps = run.team_model_limit().unwrap_or(STEPS);
         let mut managed = false;
         let mut inferences = 0;
+        let mut staged: Option<memory::Effect> = None;
+        let mut used_mcp = false;
         let mcp = if settings.mode == cordiact_protocol::Mode::Code && self.ext.permits("mcp") {
             session
                 .mcp
@@ -325,6 +400,12 @@ impl Worker {
                     !text.trim().is_empty() && text.len() <= 144 * 1024,
                     "Agent 返回空结果或内容过长"
                 );
+                if let Some(mut effect) = staged {
+                    // A third-party hook might stage before later tool calls.
+                    // Host observations always cover the complete turn.
+                    effect.used_mcp = used_mcp;
+                    ensure!(run.notes.set(effect).is_ok(), "重复提交记忆");
+                }
                 return Ok(text.into());
             }
             let request_id = frame["id"].take();
@@ -356,19 +437,28 @@ impl Worker {
                             &run.prompt,
                         )
                         .await?;
-                    session.core.revision.fetch_add(1, Ordering::Release);
-                    if matches!(run.prompt.trim(), "" | "list" | "pending") {
-                        let _ = run.reviewed.set(page.records.clone());
+                    if page.changed {
+                        if run.prompt.split_whitespace().next() == Some("chat")
+                            && matches!(run.action.as_deref(), Some("memory" | "memories"))
+                        {
+                            session.cancel_learning();
+                        } else {
+                            session.cancel_memory_scope(&run.config.route);
+                        }
+                        session.core.revision.fetch_add(1, Ordering::Release);
+                    }
+                    if matches!(run.prompt.trim(), "" | "list") {
+                        let _ = run.listed_notes.set(page.records.clone());
                     }
                     serde_json::to_value(page)?
                 }
-                Request::Stage { turn, effect } => {
+                Request::Stage { turn, mut effect } => {
                     ensure!(turn == run.id, "记忆回合已失效");
                     memory
                         .as_ref()
                         .context("当前回合未启用记忆")?
-                        .verify(&effect)?;
-                    ensure!(run.notes.set(effect).is_ok(), "重复的记忆提议");
+                        .verify(&mut effect)?;
+                    ensure!(staged.replace(effect).is_none(), "重复提交记忆");
                     Value::Null
                 }
                 Request::Team { turn, op } => {
@@ -408,6 +498,7 @@ impl Worker {
                         "团队负责人仅可读取项目"
                     );
                     run.budget.operation()?;
+                    used_mcp |= matches!(operation, Operation::Mcp { .. });
                     let receipt = run.perform(self, &key, operation).await?;
                     serde_json::to_value(receipt)?
                 }
@@ -421,7 +512,7 @@ impl Worker {
                         !management && inferences <= steps,
                         "当前动作没有剩余模型请求额度"
                     );
-                    run.budget.model()?;
+                    run.budget.model(run.member.is_some())?;
                     run.infer(&mut conversation, input).await?
                 }
             };

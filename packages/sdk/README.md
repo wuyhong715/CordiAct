@@ -4,12 +4,12 @@
 
 ## 在独立目录中试用
 
-准备同一构建的 `cordiact-sdk-0.2.0-alpha.1.tgz` 和 `cordiact-testkit-0.2.0-alpha.1.tgz`。安装 Linux 发行物后可在下方默认路径找到，也可以直接解压 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的 `SDK-and-native-evidence-*`，将 `kit` 改为解压目录的绝对路径。系统的 `PATH` 中需有 `node`、`npm` 和 `tsc`。仅使用 Agent 的用户无需全局安装这些开发工具。
+准备同一构建的 `cordiact-sdk-0.2.0-alpha.2.tgz` 和 `cordiact-testkit-0.2.0-alpha.2.tgz`。安装 Linux 发行物后可在下方默认路径找到，也可以直接解压 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的 `SDK-and-native-evidence-*`，将 `kit` 改为解压目录的绝对路径。系统的 `PATH` 中需有 `node`、`npm` 和 `tsc`。仅使用 Agent 的用户无需全局安装这些开发工具。
 
 ```sh
 kit="$HOME/.local/opt/cordiact/current/examples"
-sdk="$kit/cordiact-sdk-0.2.0-alpha.1.tgz"
-testkit="$kit/cordiact-testkit-0.2.0-alpha.1.tgz"
+sdk="$kit/cordiact-sdk-0.2.0-alpha.2.tgz"
+testkit="$kit/cordiact-testkit-0.2.0-alpha.2.tgz"
 work="$(mktemp -d)"
 cd "$work"
 tar -xzf "$sdk" --strip-components=2 package/starter
@@ -46,7 +46,9 @@ cordiact -C "$project"
 
 `ctx.around(async (turn, next) => next({ ...turn, history: ... }))` 可以为当前回合增加参考资料。在激活顺序中先注册的钩子先执行。调用 `next` 时保留原始工具、模式和取消信号，避免重复调用以免产生额外用量。testkit 的 `harness` 也运行这些钩子。
 
-- `memory` 服务接收显式管理动作，插件通过 `turn.manageMemory()` 执行用户原始输入。用 `ctx.around` 读取获准的 `turn.memory`，为普通回合选择参考条目。完成后用 `turn.stageMemory({ recall, learn, proposals })` 提交编号、用户原文片段和待审建议。失败或取消不会提交候选。实现见 [memory.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/src/memory.ts)。
+- `memory` 插件用 `ctx.around` 读取获准的 `turn.memory`，选出参考条目。普通回合结束时，用 `turn.stageMemory({ recall, learn, generate })` 提交回忆编号、本地降级用的用户原文片段以及是否请求自动生成。即使没有原文片段，也可以请求模型抽取。用户的管理动作通过 `turn.manageMemory()` 单独执行。见 [memory.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/src/memory.ts)。
+- `ctx.provide("memory", async (job, generate) => …)` 在独立进程中接收 `job.source` 和 `job.records`。按顺序用 `generate("extract", instructions, content)` 和 `generate("merge", instructions, content)` 请求模型。没有新事实时可以在抽取后直接返回 `{ writes: [] }`。每条写入包含 `text`、要合并的自动记录编号 `replaces` 和本轮原文依据 `evidence`。只能合并已经提供且未置顶的自动记录。底座负责复核和自动提交。用 Testkit 的 `h.distill(job, generate)` 离线测试。见 [distill.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/src/distill.ts)。
+- 从 `0.2.0-alpha.1` 迁移时，将旧的管理函数注册为动作，单独实现 `MemoryService`。`MemoryEffect` 的 `proposals` 已移除。使用同一构建发布的 SDK、测试夹具及底座。
 - `team` 服务处理 `/team` 分工。`turn.coordinate` 的请求由用户原始动作约束。队友只获得 `turn.teammate` 中的角色、目标、分配、依赖和个人历史，能读取过滤后的任务板并发送消息。每名队友拥有独立进程，同一任务内需要共享的状态请使用板上消息。实现见 [team.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/src/team.ts)。
 - 提供上述服务要在清单里声明同名能力，并注册对应斜杠动作。替换内置服务的插件需要自行实现钩子。仅依赖已有服务时，在清单与插件中声明 `requires`，再用 `ctx.get` 获取。API 1 旧扩展没有新能力时组合不会自动拿到记忆和团队内容。
 - 测试时可提供 `manageMemory`、`stageMemory`、`coordinate` 三种模拟服务。类型见 [collaboration.ts](https://github.com/wuyhong715/CordiAct/blob/main/packages/sdk/src/collaboration.ts)，例子见[回合钩子和队友消息测试](https://github.com/wuyhong715/CordiAct/blob/main/packages/agent/test/collaboration.test.ts)。

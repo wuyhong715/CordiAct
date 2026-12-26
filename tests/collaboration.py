@@ -46,6 +46,10 @@ class Local(unittest.TestCase):
     def test_memory_controls_redaction_restart_and_isolation(self):
         c = self.c
         self.assertFalse(c.view["memory"]["enabled"])
+        self.assertEqual(c.view["memory"]["learn"], "off")
+        submit(c, "我偏好在关闭时不记录任何信息。")
+        self.assertEqual(c.view["memory"]["saved"], 0)
+        self.assertNotIn("pending", c.view["memory"])
         private = "版本号取自本地约定 蓝鹊"
         submit(c, "/remember " + private)
         self.assertIn(private, submit(c, "/memories"))
@@ -57,10 +61,13 @@ class Local(unittest.TestCase):
         self.assertEqual(c.view["memory"]["saved"], 1)
         submit(c, "/memory on")
         submit(c, "我偏好用简体中文回答。")
-        self.assertEqual(c.view["memory"]["pending"], 1)
-        self.assertNotIn("简体中文", submit(c, "/memory recall 中文"))
-        self.assertIn("简体中文", submit(c, "/memory pending"))
-        submit(c, "/memory accept 2")
+        self.assertEqual(c.view["memory"]["saved"], 2)
+        self.assertIsNone(c.view["pending"])
+        self.assertEqual(c.view["memory"]["last"], "local")
+        self.assertEqual(c.view["memory"]["calls"], 0)
+        self.assertIn("简体中文", submit(c, "/memory recall 中文"))
+        self.assertIn("本地提取", submit(c, "/memory show 2"))
+        submit(c, "/memory learn review", "error")
         self.p.stop()
         self.p.run()
         other = Client(self.p, session="next")
@@ -98,7 +105,7 @@ class Local(unittest.TestCase):
         self.p.stop()
         file = self.p.state / "sessions.sqlite3"
         with sqlite3.connect(file) as db:
-            for name in ["teams", "memory_policy", "memory_chat", "memories", "forgotten"]:
+            for name in ["teams", "memory_runs", "memory_sources", "memory_policy", "memory_chat", "memories", "forgotten"]:
                 db.execute("DROP TABLE " + name)
             old = json.loads(db.execute("SELECT config FROM sessions").fetchone()[0])
             old["catalog"].pop("services")
@@ -117,8 +124,36 @@ class Local(unittest.TestCase):
         submit(c, "/memory on")
         submit(c, "/remember 老项目中的第一条记忆")
         with sqlite3.connect(file) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_upgrade_version_two_never_enables_paid_learning_or_injects_a_draft(self):
+        c = self.c
+        submit(c, "/memory on")
+        submit(c, "/remember 显式记下的版本约定")
+        submit(c, "我偏好保留蓝色草稿。")
+        self.p.stop()
+        file = self.p.state / "sessions.sqlite3"
+        with sqlite3.connect(file) as db:
+            db.executescript("""
+            DROP TABLE memory_sources;
+            DROP TABLE memory_runs;
+            ALTER TABLE memory_policy DROP COLUMN model;
+            ALTER TABLE memory_policy DROP COLUMN revision;
+            ALTER TABLE memories ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+            UPDATE memories SET pending=1 WHERE id=2;
+            UPDATE memory_policy SET learn='review';
+            PRAGMA user_version=2;
+            """)
+        self.p.run()
+        c = Client(self.p)
+        self.assertEqual(c.view["memory"]["learn"], "off")
+        self.assertTrue(c.view["memory"]["enabled"])
+        self.assertIn("显式记下", submit(c, "/memory recall 项目"))
+        self.assertNotIn("蓝色", submit(c, "/memory recall 蓝色"))
+        self.assertIn("旧版草稿", submit(c, "/memory show 2"))
+        submit(c, "/memory edit 2 蓝色标注仅用于草稿")
+        self.assertIn("蓝色标注", submit(c, "/memory recall 草稿"))
 
     def test_service_replacement_cannot_acquire_new_authority(self):
         c = self.c
@@ -126,7 +161,7 @@ class Local(unittest.TestCase):
         code = """
         export default {id:"custom",provides:["memory"],activate(ctx) {
           const run = async t => "custom count " + (await t.manageMemory()).status.saved;
-          ctx.provide("memory",run);
+          ctx.provide("memory",async () => ({writes:[]}));
           ctx.action({id:"memory",title:"Count",description:"custom",run});
         }}
         """
@@ -152,7 +187,7 @@ class Local(unittest.TestCase):
                 c.start("on", name)
         submit(c, "我偏好仅在授权后记录内容。")
         c.control("disable", package=None)
-        self.assertEqual(c.snapshot()["memory"]["pending"], 0)
+        self.assertEqual(c.snapshot()["memory"]["saved"], 0)
         enable(c, self.p.package(plugin("return 'ok'"), capabilities=("read",)))
         self.assertIn("memory", submit(c, "/remember 扩展未声明这项权限", "error"))
         self.assertIn("team", submit(c, "/team new 不可创建", "error"))
@@ -271,7 +306,8 @@ class Online(unittest.TestCase):
         self.assertIn("清风机房", wire(self.requests[-1]))
         self.assertNotIn("清风机房", wire(self.requests[-1][2]["messages"][0]))
         self.assertNotIn("suggest_memory", wire(self.requests[-1]))
-        self.assertEqual(c.view["memory"]["pending"], 0)
+        self.assertEqual(c.view["memory"]["saved"], 1)
+        self.assertEqual(c.view["memory"]["last"], "")
         c.control("model", provider="offline", model="")
         self.assertEqual(c.snapshot()["memory"]["saved"], 0)
         submit(c, "/memory on")
@@ -291,21 +327,229 @@ class Online(unittest.TestCase):
         self.assertNotIn("清风机房", wire(self.requests[-1]))
         self.assertEqual(len(self.requests), 5)
 
-    def test_review_and_mcp_exclusion_and_failure(self):
+    def settled(self):
+        v = self.c.wait(lambda v: not v["turn"] and not v["memory"]["running"])
+        self.assertIsNone(v["pending"])
+        return v["memory"]
+
+    def test_automatic_model_extraction_merge_recall_and_sources(self):
+        c = self.c
+        self.reply = lambda *_: models.text("first answer")
+        submit(c, "disabled-turn-must-stay-out")
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.settled()["last"], "")
+        submit(c, "/memory on")
+        submit(c, "/memory model small-model")
+        submit(c, "/remember 需要维护手写的清单")
+        self.assertEqual(len(self.requests), 1)
+
+        def reply(req, n):
+            system = req["messages"][0]["content"]
+            if system.startswith("CordiAct memory extraction"):
+                source = json.loads(req["messages"][1]["content"])
+                return models.text(wire(dict(facts=[dict(text="文件放在蓝鹊目录", evidence=source["user"])])))
+            if system.startswith("CordiAct memory consolidation"):
+                existing = json.loads(req["messages"][1]["content"])["existing"]
+                ids = [item["id"] for item in existing if not item["locked"]]
+                writes = ([dict(text="蓝鹊目录包含所有测试和用例", replaces=ids, facts=[1])] if ids else
+                          [dict(text="项目测试文件在蓝鹊目录", replaces=[], facts=[1]),
+                           dict(text="蓝鹊目录还保留用例", replaces=[], facts=[1])])
+                return models.text(wire(dict(writes=writes)))
+            return models.text("已确认测试目录。\nAPI_KEY = not-for-memory")
+
+        self.reply = reply
+        # Neither message matches the local fallback. The model is the primary path.
+        submit(c, "测试与用例都放在蓝鹊目录。")
+        first = c.view["events"][-1]["turn"]
+        state = self.settled()
+        self.assertEqual((state["last"], state["calls"], state["updates"], state["saved"]), ("model", 2, 2, 3))
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual([r[2]["model"] for r in self.requests[1:]], ["test-model", "small-model", "small-model"])
+        for _, _, req in self.requests[2:]:
+            self.assertEqual(len(req["messages"]), 2)
+            self.assertNotIn("tools", req)
+            for marker in ("disabled-turn", "not-for-memory", "first answer", "API_KEY"):
+                self.assertNotIn(marker, wire(req))
+        self.assertNotIn("手写的清单", wire(self.requests[2]))
+        self.assertIn("手写的清单", wire(self.requests[3]))
+        submit(c, "蓝鹊目录包含所有测试和用例。")
+        second = c.view["events"][-1]["turn"]
+        state = self.settled()
+        self.assertEqual((state["last"], state["calls"], state["updates"], state["saved"]), ("model", 2, 1, 2))
+        self.assertEqual(len(self.requests), 7)
+        self.assertIn("模型生成", submit(c, "/memory show 2"))
+        info = submit(c, "/memory show 2")
+        self.assertIn(first, info)
+        self.assertIn(second, info)
+        self.assertIn("手写的清单", submit(c, "/memory show 1"))
+        self.assertNotIn("蓝鹊目录", submit(c, "/memory show 3"))
+        other = Client(self.p, session="reader")
+        other.control("model", provider="api", model="test-model")
+        submit(other, "/memory chat read")
+        submit(other, "蓝鹊目录中有什么？")
+        self.assertIn("蓝鹊目录包含所有测试和用例", wire(self.requests[-1]))
+        self.assertNotIn("disabled-turn", wire(self.requests[-1]))
+        self.assertNotIn("CordiAct memory extraction", wire(self.requests[-1]))
+        self.assertEqual(len(self.requests), 8)
+        self.assertIn("#2", wire(other.view["events"]))
+        with sqlite3.connect(self.p.state / "sessions.sqlite3") as db:
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_empty_result_failure_and_explicit_local(self):
         c = self.c
         submit(c, "/memory on")
-        submit(c, "/memory learn auto")
-        self.reply = lambda req, n: models.tool("m", "suggest_memory", text="项目约定使用蓝色标签") if n == 1 else models.text("已反馈")
-        submit(c, "我偏好先做小范围测试。")
-        self.assertEqual(c.view["memory"]["pending"], 1)
-        self.assertEqual(c.view["memory"]["saved"], 1)
-        self.assertIn("蓝色标签", submit(c, "/memory pending"))
-        submit(c, "解释蓝色标签的规则")
-        self.assertNotIn("项目约定使用蓝色标签", wire(self.requests[-1]))
-        self.assertIn("先做小范围测试", wire(self.requests[-1]))
+        self.reply = lambda req, n: models.text('{"facts":[]}') if n == 2 else models.text("answered")
+        submit(c, "我偏好模型判断是否值得保存。")
+        state = self.settled()
+        self.assertEqual((state["last"], state["calls"], state["saved"]), ("empty", 1, 0))
+        self.assertEqual(len(self.requests), 2)
+        for i, bad in enumerate([401, models.text("invalid JSON"), models.text(wire({
+            "facts": [dict(text="imagined", evidence="not in the source")]
+        }))]):
+            self.reply = lambda req, n: bad if "memory extraction" in wire(req) else models.text("answered")
+            self.assertEqual(submit(c, f"我偏好本地输出格式 {i}。"), "answered")
+            state = self.settled()
+            self.assertEqual((state["last"], state["calls"], state["saved"]), ("fallback", 1, i + 1))
+        self.assertNotIn("imagined", submit(c, "/memory list"))
+        submit(c, "/memory model local")
+        submit(c, "我偏好仅在本机整理。")
+        state = self.settled()
+        self.assertEqual((state["last"], state["calls"], state["saved"]), ("local", 0, 4))
+        self.assertEqual(len(self.requests), 9)
+        submit(c, "/memory off")
+        submit(c, "我偏好不再记录其他内容。")
+        # Same-chat messages are normal model history even with memory off.
+        self.assertNotIn("Local project memories", wire(self.requests[-1]))
+        other = Client(self.p, session="no-recall")
+        other.control("model", provider="api", model="test-model")
+        submit(other, "继续")
+        self.assertNotIn("仅在本机整理", wire(self.requests[-1]))
+        self.assertEqual(self.settled()["saved"], 4)
+        self.assertEqual(len(self.requests), 11)
+
+    def test_clear_while_generating_does_not_block_chat_or_resurrect_notes(self):
+        c = self.c
+        submit(c, "/memory on")
+        submit(c, "/remember 以前的指引")
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def reply(req, n):
+            if "memory extraction" in wire(req):
+                return models.text(wire(dict(facts=[dict(text="多写示例", evidence="多写示例")])))
+            if "memory consolidation" in wire(req):
+                started.set()
+                release.wait(10)
+                return models.text(wire(dict(writes=[dict(text="多写示例", replaces=[], facts=[1])])))
+            return models.text("foreground ready")
+
+        self.reply = reply
+        self.assertEqual(submit(c, "我偏好多写示例。"), "foreground ready")
+        self.assertTrue(started.wait(5))
+        self.assertEqual(c.snapshot()["memory"]["running"], 1)
+        self.assertEqual(submit(c, "我偏好多写示例和注释。"), "foreground ready")
+        self.assertEqual(c.view["memory"]["running"], 2)
+        submit(c, "/memory clear --confirm")
+        release.set()
+        state = self.settled()
+        self.assertEqual((state["last"], state["saved"]), ("cancelled", 0))
+        self.assertEqual(len(self.requests), 4)
+        self.p.stop()
+        self.p.run()
+        self.assertEqual(Client(self.p).view["memory"]["saved"], 0)
+
+    def test_host_rechecks_model_evidence_and_protected_ids_for_replacement_services(self):
+        c = self.c
+        submit(c, "/memory on")
+        submit(c, "/remember 唯一手写条目")
+        submit(c, "/memory unpin 1")
+        self.reply = lambda *_: models.text("ok")
+        submit(c, "/memory model local")
+        submit(c, "我偏好保留标签和原始编号。")
+        submit(c, "/memory pin 2")
+        submit(c, "/memory model current")
+        code = """
+        export default {id:"custom",provides:["memory"],activate(ctx) {
+          ctx.around(async (turn,next)=>{
+            const answer = await next(turn);
+            if(turn.memory) await turn.stageMemory({generate:true,learn:[],recall:[]});
+            return answer;
+          });
+          ctx.provide("memory",async ({source},generate)=>{
+            await generate("extract","extract",source.user);
+            await generate("merge","merge",source.user);
+            const write=(text,replaces,evidence=[source.user])=>({text,replaces,evidence});
+            return {writes:[
+              write("overwrite manual",[1]),write("overwrite pinned",[2]),
+              write("no supporting quote",[],["unrelated"]),write("outside scope",[999]),
+              write("API_KEY = hidden",[]),write("核对保留条目",[])
+            ]};
+          });
+        }}
+        """
+        enable(c, self.p.package(code, plugin_id="custom", provides=("memory",),
+                                 capabilities=("read", "memory", "model")))
+        submit(c, "核对保留条目")
+        state = self.settled()
+        self.assertEqual((state["last"], state["updates"], state["saved"]), ("model", 1, 3))
+        c.control("disable", package="custom")
+        c.snapshot()
+        notes = submit(c, "/memory list")
+        self.assertIn("唯一手写条目", notes)
+        self.assertIn("保留标签和原始编号", notes)
+        self.assertIn("核对保留条目", notes)
+        self.assertNotIn("overwrite", notes)
+
+    def test_generation_without_recall_never_sends_existing_notes(self):
+        c = self.c
+        submit(c, "/remember 不允许发送的私人记录")
+        submit(c, "/memory learn on")
+        replies = [models.text("测试通过"),
+                   models.text(wire(dict(facts=[dict(text="运行测试", evidence="运行测试")]))),
+                   models.text(wire(dict(writes=[dict(text="运行测试", replaces=[], facts=[1])])))]
+        self.reply = lambda req, n: replies[n-1]
+        submit(c, "运行测试")
+        self.assertEqual(self.settled()["saved"], 2)
+        self.assertEqual(len(self.requests), 3)
+        self.assertNotIn("私人记录", wire(self.requests))
+        self.assertEqual(json.loads(self.requests[-1][2]["messages"][1]["content"])["existing"], [])
+
+    def test_crashed_extraction_is_interrupted_and_never_replayed(self):
+        c = self.c
+        submit(c, "/memory on")
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def reply(req, n):
+            if n > 1:
+                started.set()
+                release.wait(10)
+                return models.text('{"facts":[]}')
+            return models.text("foreground ready")
+
+        self.reply = reply
+        submit(c, "我偏好保持最小依赖。")
+        self.assertTrue(started.wait(5))
+        self.p.stop(kill=True)
+        release.set()
+        self.p.run()
+        c = Client(self.p)
+        state = c.view["memory"]
+        self.assertEqual((state["last"], state["running"], state["saved"]), ("interrupted", 0, 0))
+        self.assertIn("中断", submit(c, "/memory status"))
+        self.assertEqual(len(self.requests), 2)
+
+    def test_mcp_exclusion_failure_and_sensitive_input(self):
+        c = self.c
+        submit(c, "/memory on")
+        self.reply = lambda *_: models.text("收到")
+        submit(c, "我偏好使用 API_KEY = example。")
+        self.assertEqual(self.settled()["last"], "excluded")
+        self.assertEqual(len(self.requests), 1)
         self.reply = lambda *_: 401
         submit(c, "我偏好失败时不落库。", "error")
-        self.assertEqual(c.view["memory"]["saved"], 1)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(c.view["memory"]["saved"], 0)
         c.control("mode", mode="code")
         import sys
         from pathlib import Path
@@ -316,7 +560,9 @@ class Online(unittest.TestCase):
         c.pending()
         c.decide()
         self.assertEqual(c.ended()["text"], "done")
-        self.assertEqual(c.view["memory"]["saved"], 1)
+        self.assertEqual(self.settled()["last"], "excluded")
+        self.assertEqual(c.view["memory"]["saved"], 0)
+        self.assertEqual(len(self.requests), 4)
 
     def test_auto_lead_overlap_unblock_synthesis_and_private_history(self):
         c = self.c

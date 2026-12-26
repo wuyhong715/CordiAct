@@ -300,7 +300,7 @@ impl Studio {
                 if pane == Pane::Memory
                     && v.owner
                     && v.turn.is_none()
-                    && v.memory.as_ref().is_some_and(|m| m.saved + m.pending > 0)
+                    && v.memory.as_ref().is_some_and(|m| m.saved > 0)
                     && v.memory_notes.is_empty()
                     && v.allows("memory")
                     && v.catalog.actions.iter().any(|a| a.id == "memory")

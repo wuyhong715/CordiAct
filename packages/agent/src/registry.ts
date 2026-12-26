@@ -1,6 +1,8 @@
 import { Context } from "@deepseek-ai/cordis";
 import type {
   Action,
+  MemoryJob,
+  GenerateMemory,
   Activation,
   Around,
   Loop,
@@ -169,6 +171,12 @@ export class Registry {
       tools: [...this.#tools.keys()],
       loop: Boolean(this.#ctx.get("cordiact:loop")),
     };
+  }
+  async distill(job: MemoryJob, generate: GenerateMemory) {
+    const service = this.#ctx.get("cordiact:memory") as
+      Services["memory"] | undefined;
+    if (!service) throw Error("没有记忆生成服务");
+    return service(job, generate);
   }
   async run(task: Task, bridge: Bridge, signal: AbortSignal) {
     const allowed = new Map(

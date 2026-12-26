@@ -26,14 +26,26 @@ pub const CHILD_STEPS: usize = 8;
 #[derive(Default)]
 pub struct Budget {
     models: AtomicUsize,
+    reserve_summary: bool,
     operations: AtomicUsize,
     ran: AtomicBool,
 }
 impl Budget {
-    pub fn model(&self) -> Result<()> {
+    pub fn new(reserve_summary: bool) -> Self {
+        Self {
+            reserve_summary,
+            ..Self::default()
+        }
+    }
+    pub fn model(&self, teammate: bool) -> Result<()> {
+        // A rejected request must not consume the lead's final summary.
+        let limit = 24 - usize::from(teammate && self.reserve_summary);
         ensure!(
-            self.models.fetch_add(1, Ordering::Relaxed) < 24,
-            "已达本次团队 24 次模型请求上限"
+            self.models
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < limit)
+                    .then_some(n + 1))
+                .is_ok(),
+            "已用完本轮可分配的模型请求额度"
         );
         Ok(())
     }
@@ -229,7 +241,7 @@ impl Run {
                     generation: self.generation.clone(),
                     member: Some(work),
                     notes: OnceLock::new(),
-                    reviewed: OnceLock::new(),
+                    listed_notes: OnceLock::new(),
                     budget: Arc::clone(&self.budget),
                     failed: AtomicBool::new(false),
                 };
@@ -300,10 +312,29 @@ impl Run {
         let core = &self.session.core;
         let mut worker = core
             .runtime
-            .teammate(&core.packages, &self.config.settings, &self.generation)
+            .isolated(&core.packages, &self.config.settings, &self.generation)
             .await?;
         let answer = worker.execute(self).await;
         worker.dispose().await;
         answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Budget;
+    #[test]
+    fn auto_reserves_the_last_request_for_the_lead() {
+        for auto in [false, true] {
+            let budget = Budget::new(auto);
+            budget.model(false).unwrap();
+            for _ in 0..22 {
+                budget.model(true).unwrap();
+            }
+            assert_eq!(budget.model(true).is_err(), auto);
+            assert!(budget.model(true).is_err());
+            assert_eq!(budget.model(false).is_ok(), auto);
+            assert!(budget.model(false).is_err());
+        }
     }
 }

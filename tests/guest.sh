@@ -35,7 +35,7 @@ cordiactd --version
 cordiact doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["cordi"] and not d["x11"]; print(d)'
 python3 /suite/tests/guest_bridge.py
 python3 /suite/tests/terminal.py
-python3 /suite/tests/collaboration.py Local
+python3 /suite/tests/collaboration.py
 CORDIACT_MEASURE_GUEST=1 xvfb-run -a -s '-screen 0 1024x640x24' \
   python3 /suite/tests/native.py Handoff.test_doctor_finds_display_and_skips_user_state \
   Handoff.test_terminal_window_review_and_results Handoff.test_official_terminal_initiates \
