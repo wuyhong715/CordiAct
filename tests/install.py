@@ -1,18 +1,74 @@
 """Exercise the exact volumes uploaded to Actions, with no system Node on PATH."""
+from hashlib import sha256
 from pathlib import Path
+import io
 import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
 ARTIFACT = Path(__file__).resolve().parents[1] / "artifacts" / ("linux-" + platform.machine())
 
 
+def broken_upgrade(directory):
+    """Hashes are valid, but the new host cannot start the bundled Agent."""
+    directory.mkdir()
+    shutil.copyfile(ARTIFACT / "install.py", directory / "install.py")
+    manifest = json.loads((ARTIFACT / "manifest.json").read_text())
+    files = {name: b"" for name in (
+        "lib/cordiact/agent.mjs", "lib/cordiact/catalog.json", "share/cordiact.svg",
+        "share/cordiact.desktop", "LICENSE")}
+    for name in ("cordiact", "cordiactd", "cordiact-gui"):
+        files["bin/" + name] = (
+            f'#!/bin/sh\nif [ "$1" = "--probe" ]; then echo probe-failed >&2; exit 1; fi\n'
+            f'echo {name} {manifest["version"]}\n').encode()
+    files["lib/cordiact/node"] = f'#!/bin/sh\necho {manifest["node"]}\n'.encode()
+    part = directory / f'cordiact-{manifest["machine"]}.tar.xz.part00'
+    with tarfile.open(part, "w:xz") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    digest = sha256(part.read_bytes()).hexdigest()
+    size = part.stat().st_size
+    manifest.update(sha256=digest, bytes=size, parts=[dict(name=part.name, bytes=size, sha256=digest)],
+                    files={k: sha256(v).hexdigest() for k, v in files.items()})
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+
+
 class Offline(unittest.TestCase):
+    def test_failed_handshake_preserves_previous_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / "prefix"
+            current = prefix / "opt/cordiact/current"
+            previous = current.parent / "linux-0000000000000000"
+            previous.mkdir(parents=True)
+            (previous / ".installed-by-cordiact").write_text("previous")
+            current.symlink_to(previous)
+            entry = prefix / "bin/cordiact"
+            entry.parent.mkdir()
+            entry.symlink_to(current / "bin/cordiact")
+            package = root / "candidate"
+            broken_upgrade(package)
+            command = [sys.executable, package / "install.py", "--prefix", prefix]
+            subprocess.run(command + ["--check"], check=True)
+            self.assertNotEqual(subprocess.run(command + ["--check", "--remove"],
+                                              capture_output=True).returncode, 0)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("probe-failed", result.stderr)
+            self.assertIn("未切换安装版本", result.stderr)
+            self.assertEqual(current.readlink(), previous)
+            self.assertEqual(entry.readlink(), current / "bin/cordiact")
+            self.assertEqual(set(current.parent.iterdir()), {previous, current})
+            self.assertEqual((previous / ".installed-by-cordiact").read_text(), "previous")
+
     def test_install_update_and_remove(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

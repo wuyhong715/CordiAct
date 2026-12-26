@@ -59,8 +59,8 @@ jobs:
           path: |
             ~/.cargo/registry
             target/release
-          key: linux-${{ matrix.machine }}-1.101.0-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: linux-${{ matrix.machine }}-1.101.0-
+          key: linux-bookworm-${{ matrix.machine }}-1.101.0-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: linux-bookworm-${{ matrix.machine }}-1.101.0-
       - name: TypeScript and a repository-external plugin
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
@@ -69,12 +69,27 @@ jobs:
           pnpm build
           pnpm test
           pnpm run pack:example
-      - name: Rust format, lint, tests and release binaries
+      - name: Rust format, lint, tests and release binaries on Debian 12
         run: |
           cargo fmt --all --check
-          cargo clippy --release --locked --workspace --all-targets -- -D warnings
-          cargo test --release --locked --workspace
-          cargo build --release --locked --workspace
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+          docker build -t cordiact-bookworm - < tests/bookworm.Dockerfile
+          mkdir -p target
+          docker run --rm --init --network none --user "$(id -u):$(id -g)" \
+            --cap-drop ALL --security-opt=no-new-privileges \
+            -e CARGO_BUILD_JOBS -e CARGO_TERM_COLOR \
+            -v "$(rustc --print sysroot):/opt/rust:ro" \
+            -v "$HOME/.cargo/registry:/registry" \
+            -v "$PWD:/suite:ro" -v "$PWD/target:/suite/target" \
+            cordiact-bookworm bash -euc '
+              mkdir -p "$HOME/.cargo"
+              ln -s /registry "$HOME/.cargo/registry"
+              getconf GNU_LIBC_VERSION
+              rustc -vV
+              cargo clippy --release --frozen --workspace --all-targets -- -D warnings
+              cargo test --release --frozen --workspace
+              cargo build --release --frozen --workspace
+            '
       - name: Agent, approvals, interruption, API streaming and local MCP
         run: |
           python3 tests/wire.py
@@ -88,6 +103,12 @@ jobs:
         run: |
           python3 scripts/distribute.py
           python3 tests/install.py
+      - name: Install and run the same offline package on Debian 12
+        run: |
+          docker run --rm --init --network none --user "$(id -u):$(id -g)" \
+            --cap-drop ALL --security-opt=no-new-privileges \
+            -v "$PWD/tests:/suite/tests:ro" -v "$PWD/artifacts:/suite/artifacts:ro" \
+            cordiact-bookworm python3 tests/install.py
       - name: Test installed package and upstream cordi in Debian 13 with no network
         if: matrix.machine == 'aarch64'
         env:

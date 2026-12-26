@@ -138,8 +138,9 @@ def main():
     (OUTPUT / "manifest.json").write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
     shutil.copyfile(ROOT / "scripts/install.py", OUTPUT / "install.py")
     (OUTPUT / "INSTALL.txt").write_text(
-        "CordiAct for Linux\n"
+        "CordiAct for Linux · Debian 12 (glibc 2.36) · Python 3.11+\n"
         "将所有分卷、manifest.json 和 install.py 放在同一目录，先核对下载来源和 SHA256SUMS。\n"
+        "正式安装前将校验程序版本和内置 Agent 启动状态，失败时保留原有版本。\n"
         "sha256sum -c SHA256SUMS\npython3 install.py --check\npython3 install.py\n"
         "~/.local/bin/cordiact doctor\n"
         "~/.local/bin/cordiact -C /path/to/project\n~/.local/bin/cordiact-gui -C /path/to/project\n"

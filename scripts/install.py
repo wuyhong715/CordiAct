@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import subprocess
 import tarfile
 import tempfile
 
@@ -68,6 +69,26 @@ def extract(info, archive, target):
     check(seen == set(info["files"]) and REQUIRED <= seen, "安装内容不完整")
 
 
+def probe(target, info):
+    # Only run verified, bundled executables. Do not inherit account settings,
+    # display or development overrides, and never probe during --check.
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    programs = [("bin/" + name, name + " " + info["version"]) for name in PROGRAMS]
+    programs.append(("lib/cordiact/node", info["node"]))
+    try:
+        for program, expected in programs:
+            version = subprocess.check_output(
+                [target / program, "--version"], cwd="/", env=env,
+                stdin=subprocess.DEVNULL, timeout=15, text=True)
+            check(version.strip() == expected, f"版本不匹配 {program}，未切换安装版本")
+        subprocess.run([target / "bin/cordiactd", "--probe"], cwd="/", env=env, timeout=20,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(
+            f"启动检查失败，未切换安装版本。请检查 glibc、libstdc++、libatomic 和执行权限。\n{error}"
+        ) from None
+
+
 def link(path, source):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as staging:
@@ -83,8 +104,9 @@ def is_link_to(path, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, default=Path.home() / ".local")
-    parser.add_argument("--check", action="store_true", help="仅校验分卷和重组结果")
-    parser.add_argument("--remove", action="store_true", help="移除本安装器管理的文件，保留会话、账号和项目")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="仅校验分卷和重组结果")
+    mode.add_argument("--remove", action="store_true", help="移除本安装器管理的文件，保留会话、账号和项目")
     args = parser.parse_args()
     prefix = args.prefix.expanduser().resolve()
     check(all(c not in str(prefix) for c in '\n\r"`$\\%'), "安装路径含桌面启动器不支持的字符")
@@ -120,6 +142,7 @@ def main():
         reconstruct(info, archive)
         staging = Path(work) / "unpacked"
         extract(info, archive, staging)
+        probe(staging, info)
         desktop = staging / "share/cordiact.desktop"
         desktop.write_text(desktop.read_text().replace("@PREFIX@", str(prefix)))
         (staging / ".installed-by-cordiact").write_text(info["commit"] + "\n")
@@ -131,7 +154,9 @@ def main():
             for source in staging.rglob("*"):
                 if source.is_file():
                     installed = release / source.relative_to(staging)
-                    check(installed.is_file() and not installed.is_symlink() and digest(source) == digest(installed),
+                    check(installed.is_file() and not installed.is_symlink()
+                          and (not os.access(source, os.X_OK) or os.access(installed, os.X_OK))
+                          and digest(source) == digest(installed),
                           f"原安装内容已变化 {installed}")
         link(current, release)
         for path, source in links.items():

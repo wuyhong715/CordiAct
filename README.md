@@ -14,7 +14,7 @@ Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上
 
 ## 安装与运行
 
-在 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 选择成功的提交，下载匹配机器的 `CordiAct-linux-x86_64` 或 `CordiAct-linux-aarch64` 产物。CordiHost 的 Debian ARM64 来宾选择 `aarch64`。解开产物 ZIP，把 `install.py`、`manifest.json`、`SHA256SUMS`、`INSTALL.txt` 和全部分卷放在**同一目录**。先确认来源可信，在该目录运行以下命令。
+在 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 选择成功的提交，下载匹配机器的 `CordiAct-linux-x86_64` 或 `CordiAct-linux-aarch64` 产物。CordiHost 的 Debian ARM64 来宾选择 `aarch64`。两种架构的构建基线都是 Debian 12（glibc 2.36），安装需要 Python 3.11+。解开产物 ZIP，把 `install.py`、`manifest.json`、`SHA256SUMS`、`INSTALL.txt` 和全部分卷放在**同一目录**。先确认来源可信，在该目录运行以下命令。
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -25,7 +25,7 @@ cordiact doctor
 cordiact -C /path/to/project
 ```
 
-独立的桌面入口是 `cordiact-gui -C /path/to/project`，也可以从 Linux 应用菜单启动。两端都能自动启动同一用户的底座。完整安装自带 Node.js 26 和编译后的 Agent。离线安装不需要 Rust、npm、pnpm 或模型账号。桌面需要 X11、字体和相应的系统库，详见[平台说明](docs/alpha.md#运行环境)。
+独立的桌面入口是 `cordiact-gui -C /path/to/project`，也可以从 Linux 应用菜单启动。两端都能自动启动同一用户的底座。安装器在切换版本前会验证程序能否启动，并检查底座与 Agent 的握手。完整安装自带 Node.js 26 和编译后的 Agent。离线安装不需要 Rust、npm、pnpm 或模型账号。桌面需要 X11、字体和相应的系统库，详见[平台说明](docs/alpha.md#运行环境)。
 
 ## 在 CordiHost 里连接手机
 

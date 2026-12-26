@@ -8,8 +8,9 @@
 
 安装后运行 `cordiact doctor` 或 `cordiact doctor --json`。它在临时目录中启动发行 Agent 核对插件目录，测试 X11 连接，检查 `cordi` 和 `xdg-open` 入口。它不打开账号存储、会话库或项目插件，也不发送模型请求。退出码表示底座和 Agent 是否可以握手。图形、手机和浏览器入口是可选项。入口存在仍需另行检验宿主权限与浏览器回调。
 
-- 面向 glibc Linux x86_64 和 aarch64。构建环境是 Ubuntu 24.04。CordiHost 使用 Debian 13 ARM64 来宾。Android 本机 Bionic 终端不适用。
+- 面向 glibc Linux x86_64 和 aarch64。Rust 程序在 Debian 12（glibc 2.36）内构建。同一份安装包在 Debian 12 和 Ubuntu 24.04 验证。精简系统请确保装有 `libgcc-s1 libstdc++6 libatomic1`。CordiHost 使用 Debian 13 ARM64 来宾。Android 本机 Bionic 终端不适用。
 - 发行物自带 Node.js 26.15.1、ESM 和三个原生程序。安装器使用 Python 3.11+ 标准库。默认安装位置为 `~/.local/opt/cordiact`，入口在 `~/.local/bin`。`python3 install.py --prefix 绝对路径` 可另选位置。使用同一前缀加 `--remove` 可卸载安装器管理的版本。请先停止旧底座再换版本。
+- `--check` 只验证分卷与重组结果，不会运行包内程序。正式安装会逐个校验文件，在临时目录中检查三个程序和 Node 的版本，并让底座与内置 Agent 握手。检查失败则保留原版本和启动入口。若出现 `GLIBC_` 版本错误，用 `getconf GNU_LIBC_VERSION` 核对运行环境。
 - 图形工作台使用 X11 与 tiny-skia 软件渲染。Debian 系统可安装 `libx11-6 libx11-xcb1 libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 fonts-dejavu-core fonts-wqy-microhei`。在线推理需要系统根证书和可用的网络或 HTTPS 代理。`xdg-open` 和同一网络环境的浏览器用于打开授权页面。
 - 运行时按需拉起。没有客户端或任务时默认 120 秒后退出。调试时先在前台运行 `cordiactd --idle-seconds 0`。测试存储用 `--memory`，会话仅保留在此进程。套接字与状态在 `$XDG_STATE_HOME/cordiact` 或 `~/.local/state/cordiact`。可在启动前用 `CORDIACT_HOME` 指向新的绝对路径，目录必须由本人独占。
 - 安装包的 SHA-256 用于发现传输错误。校验值与归档来自同一下载时仍需核对发布来源、提交和工作流身份。

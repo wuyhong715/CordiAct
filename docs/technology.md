@@ -14,7 +14,7 @@
 
 | 层次 | 选择 | 具体用途和成本 |
 | --- | --- | --- |
-| 工程与平台 | Rust stable、Edition 2024、Cargo workspace | 构建底座、终端和 GUI。先交付 [Linux ARM64 GNU](https://doc.rust-lang.org/rustc/platform-support/aarch64-unknown-linux-gnu.html) 与 Linux x86_64 GNU，构建环境与 Debian 13 的 glibc 基线对齐 |
+| 工程与平台 | Rust stable、Edition 2024、Cargo workspace | 构建底座、终端和 GUI。先交付 [Linux ARM64 GNU](https://doc.rust-lang.org/rustc/platform-support/aarch64-unknown-linux-gnu.html) 与 Linux x86_64 GNU，在 Debian 12 中链接，以兼容 Debian 12 和 CordiHost 的 Debian 13 来宾 |
 | 异步执行 | Tokio 1、tokio-util、有界消息队列 | 每个会话按序处理命令。模型流、工具输出和客户端连接异步运行。阻塞文件操作、SQL 和高成本差异计算离开交互事件循环。[取消与关闭](https://tokio.rs/tokio/topics/shutdown)贯穿任务树 |
 | Agent 与社区插件 | TypeScript 严格模式、[Node.js 26 LTS](https://nodejs.org/en/about/previous-releases)、[ES 模块](https://nodejs.org/api/packages.html) | 用 TS 开发循环、上下文、模型适配与工具逻辑。发行时运行预构建 JS。两端共享按需启动的 Agent 进程 |
 | TS 工程 | [pnpm workspace](https://pnpm.io/workspaces)、[TypeScript 模块检查](https://www.typescriptlang.org/docs/handbook/modules/reference.html)、[esbuild](https://esbuild.github.io/api/)、[Vitest](https://vitest.dev/guide/) | 用 tsc 独立做严格类型检查和声明生成，esbuild 打包 ESM，Vitest 测试纯 TS 逻辑。只在开发和发布环境需要 |
