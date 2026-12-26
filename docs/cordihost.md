@@ -25,7 +25,7 @@ CordiAct 运行在 Debian 来宾。安装包提供 Rust 底座、终端、X11 �
 
 ### 验证边界
 
-[ARM64 工作流](../.github/workflows/verify.yml)在原生 ARM64 Linux 运行器构建发行物。额外的 Debian 13 容器以 `cordi` 用户在 1536 MiB 内存限制和断网状态下安装并执行。[测试镜像](../tests/guest.Dockerfile)保留 X11、字体与自动化工具，不预装 `libxkbcommon0`、`libxkbcommon-x11-0` 与 `libxcb-xkb1`。测试核对实际工作台进程从安装目录加载了这三个库，并用缺库的临时副本检查诊断提示。测试使用固定提交的[上游命令行程序](https://github.com/wuyhong715/CordiHost/blob/00af627661d144baef4deb321a66621de5a0c10f/guest/cli/cordi.c)，通过本地套接字与[模拟 Android 端](../tests/guest_bridge.py)通信。上游客户端不打入 CordiAct 安装包。容器结果不能证明 Android 权限、真实 AVF、手机输入或 SiWC 浏览器回调已经通过。
+[ARM64 工作流](../.github/workflows/verify.yml)在原生 ARM64 Linux 运行器构建发行物。额外的 Debian 13 容器以 `cordi` 用户在 1536 MiB 内存限制和断网状态下安装并执行。[测试镜像](../tests/guest.Dockerfile)保留 X11、字体与自动化工具。Debian 13 的 `xdotool` 依赖 `libxkbcommon0`，这份库仅对自动化工具可见。工作台的系统搜索路径中没有 `libxkbcommon.so.0`、`libxkbcommon-x11.so.0` 与 `libxcb-xkb.so.1`。测试核对实际工作台进程从安装目录加载了这三个库，并用缺库的临时副本检查诊断提示。测试使用固定提交的[上游命令行程序](https://github.com/wuyhong715/CordiHost/blob/00af627661d144baef4deb321a66621de5a0c10f/guest/cli/cordi.c)，通过本地套接字与[模拟 Android 端](../tests/guest_bridge.py)通信。上游客户端不打入 CordiAct 安装包。容器结果不能证明 Android 权限、真实 AVF、手机输入或 SiWC 浏览器回调已经通过。
 
 新版的手动回环映射用于网页预览，手机上其他应用也可能连接。CordiAct 不会把它自动用作登录通道，也不会用手机分享工具转发 OAuth 链接。当前默认登录仍需要能到达底座回环地址的浏览器。
 

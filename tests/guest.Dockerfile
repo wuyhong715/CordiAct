@@ -7,6 +7,12 @@ RUN apt-get -o Acquire::Retries=3 update && \
     rm -rf /var/lib/apt/lists/* && \
     useradd -m -u 1000 -s /bin/bash cordi && \
     install -d -o cordi -g cordi -m 0700 /run/user/1000 /home/cordi/Share
+# Debian 13's libxdo3 pulls in libxkbcommon0 exclusively for the test driver.
+# Keep it available to xdotool, outside the application's loader search path.
+RUN mkdir -p /opt/xdotool/lib && \
+    mv /usr/lib/aarch64-linux-gnu/libxkbcommon.so.0* /opt/xdotool/lib/ && \
+    printf '%s\n' '#!/bin/sh' 'exec env LD_LIBRARY_PATH=/opt/xdotool/lib /usr/bin/xdotool "$@"' \
+      > /usr/local/bin/xdotool && chmod 755 /usr/local/bin/xdotool
 USER cordi
 ENV HOME=/home/cordi LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/1000 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /home/cordi

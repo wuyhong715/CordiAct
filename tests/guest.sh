@@ -9,9 +9,15 @@ if command -v node || command -v npm; then
   echo 'Guest fixture must not have a system Node installation.'
   exit 1
 fi
-# The guest desktop has X11 and xkb-data but no xkbcommon shared objects.
+# Only the xdotool wrapper can see the extra test dependency.
+test "$(command -v xdotool)" = /usr/local/bin/xdotool
+test -e /opt/xdotool/lib/libxkbcommon.so.0
+test -z "${LD_LIBRARY_PATH:-}"
 for soname in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
-  test ! -e "/usr/lib/aarch64-linux-gnu/$soname"
+  if test -e "/usr/lib/aarch64-linux-gnu/$soname"; then
+    echo "Unexpected system keyboard library $soname"
+    exit 1
+  fi
 done
 cd /volumes
 sha256sum --check SHA256SUMS
