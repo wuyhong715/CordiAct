@@ -10,7 +10,7 @@ Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上
 | --- | --- |
 | [![终端中审阅 parser.py 的修改](docs/images/terminal.png)](docs/images/terminal.png) | [![工作台接管终端发起的任务，展示同一个修改](docs/images/approval.png)](docs/images/approval.png) |
 
-两端审阅相同的示例修复。终端截图来自[本地 XTerm 测试](tests/native.py)，使用离线的社区示例循环。工作台截图来自 [Linux ARM64 双端测试](https://github.com/wuyhong715/CordiAct/actions/runs/51984260790)，使用官方循环和本地模拟模型。两种循环都实际修改项目副本并运行单元测试。[查看工作台首页](docs/images/workbench.png)
+两端审阅相同的示例修复。终端截图来自[本地 XTerm 测试](tests/native.py)，使用离线的社区示例循环。工作台截图来自 [Linux ARM64 双端测试](https://github.com/wuyhong715/CordiAct/actions/runs/51984260790)，使用官方循环和本地模拟模型。两种循环都实际修改项目副本并运行单元测试。[查看工作台首页](docs/images/workbench.png) · [在 CordiHost 来宾内接管同一个回合](docs/cordihost.md#来宾实测)
 
 ## 安装与运行
 

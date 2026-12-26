@@ -391,34 +391,57 @@ fn check_libraries() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn display_available() -> bool {
+fn display_size() -> Option<Size> {
     // DISPLAY may already be set in the guest while its desktop is off.
-    use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
-    let Ok(display) = parse_display(None) else {
-        return false;
-    };
+    use x11rb::{connection::Connection, reexports::x11rb_protocol::parse_display::parse_display};
+    let display = parse_display(None).ok()?;
     // The TCP fallback uses port 6000 + display number.
     if display.display > u16::MAX - 6000 {
-        return false;
+        return None;
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(x11rb::connect(None).is_ok());
+        if let Ok((connection, index)) = x11rb::connect(None)
+            && let Some(screen) = connection.setup().roots.get(index)
+        {
+            let _ = tx.send(Size::new(
+                f32::from(screen.width_in_pixels),
+                f32::from(screen.height_in_pixels),
+            ));
+        }
     });
-    rx.recv_timeout(std::time::Duration::from_secs(3))
-        .unwrap_or(false)
+    rx.recv_timeout(std::time::Duration::from_secs(3)).ok()
 }
+
+fn window_settings(screen: Size) -> window::Settings {
+    let size = Size::new(1000_f32.min(screen.width), 596_f32.min(screen.height));
+    // IceWM reserves space for both its title bar and taskbar. Let the
+    // window manager place and maximize compact windows within its work area.
+    let compact = screen.width - size.width < 32. || screen.height - size.height < 96.;
+    window::Settings {
+        size,
+        min_size: Some(Size::new(534., 380.)),
+        maximized: compact,
+        position: if compact {
+            window::Position::Default
+        } else {
+            window::Position::Centered
+        },
+        ..Default::default()
+    }
+}
+
 fn main() -> iced::Result {
     let Args {
         project,
         check_display,
     } = Args::parse();
-    if !display_available() {
+    let Some(screen) = display_size() else {
         eprintln!(
             "无法连接 X11。请先在 CordiHost 打开桌面，或检查 DISPLAY 和 X11 授权。终端可直接运行 cordiact -C 项目目录。"
         );
         std::process::exit(1);
-    }
+    };
     if let Err(library) = check_libraries() {
         if check_display {
             println!("{library}");
@@ -436,12 +459,7 @@ fn main() -> iced::Result {
     )
     .title("CordiAct")
     .theme(|_: &Studio| Theme::Light)
-    .window(window::Settings {
-        size: Size::new(1000., 596.),
-        min_size: Some(Size::new(534., 380.)),
-        position: window::Position::Centered,
-        ..Default::default()
-    })
+    .window(window_settings(screen))
     .subscription(Studio::subscriptions)
     .antialiasing(true)
     .run()

@@ -99,8 +99,9 @@ def build(root):
         copy(ROOT / file, file)
     for path in (ROOT / "docs").glob("*.md"):
         copy(path, "docs/" + path.name)
-    for path in (ROOT / "docs/images").glob("*.png"):
-        copy(path, "docs/images/" + path.name)
+    for path in (ROOT / "docs/images").iterdir():
+        if path.suffix in (".png", ".jpg"):
+            copy(path, "docs/images/" + path.name)
     copy(ROOT / "packages/sdk/README.md", "packages/sdk/README.md")
     for path in (ROOT / "examples/blank-lines").glob("*.py"):
         copy(path, "examples/blank-lines/" + path.name)

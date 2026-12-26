@@ -81,6 +81,6 @@ cordiactd --idle-seconds 0
 
 ## 验收范围
 
-[工作流](../.github/workflows/verify.yml) 对两种 Linux 架构分别执行锁定依赖构建、Rust 测试和 Clippy、TS 类型检查和 Vitest、离线真实发包、故障恢复、模拟模型、多步编程、stdio MCP、窄屏 PTY、Xvfb 双向接管、离线分卷安装及卸载。产物包含可核对的提交号、依赖清单和许可证。随包的 Debian 键盘库由构建容器的 APT 安装，原版版权声明见 `share/licenses/debian`。具体通过状态见对应提交的 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml)。
+[工作流](../.github/workflows/verify.yml) 对两种 Linux 架构分别执行锁定依赖构建、Rust 测试和 Clippy、TS 类型检查和 Vitest、离线真实发包、故障恢复、模拟模型、多步编程、stdio MCP、窄屏 PTY、Xvfb 双向接管、离线分卷安装及卸载。[IceWM 测试](../tests/desktop.py)还会启动带任务栏的 1024 × 640 桌面，对照可用区域检查整个工作台窗口，点击底部的「批准一次」并核对命令结果。产物包含可核对的提交号、依赖清单和许可证。随包的 Debian 键盘库由构建容器的 APT 安装，原版版权声明见 `share/licenses/debian`。具体通过状态见对应提交的 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml)。
 
 当前仍待独立验证或后续实现的项目包括真实 SiWC 账号、生产模型兼容性、远端注册源实包、CordiHost 真机与低内存来宾、输入法候选框、ACP、Wasm、Git 变更归属和生成式协议类型。架构文档中的性能指标仍是验收目标。

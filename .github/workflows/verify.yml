@@ -41,7 +41,7 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.machine }}"
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y xvfb xterm xauth xdotool x11-apps fonts-dejavu-core fonts-wqy-microhei libxkbcommon-x11-0 libxi6 libx11-xcb1 libxcursor1 libxrandr2
+          sudo apt-get install --no-install-recommends -y xvfb xterm xauth xdotool x11-apps x11-utils icewm fonts-dejavu-core fonts-wqy-microhei libxkbcommon-x11-0 libxi6 libx11-xcb1 libxcursor1 libxrandr2
       - name: Prepare Node and Rust
         run: |
           bash scripts/node.sh "$CORDIACT_NODE_DIR"
@@ -100,6 +100,7 @@ jobs:
         run: |
           python3 tests/terminal.py
           xvfb-run -a -s "-screen 0 1024x640x24" python3 tests/native.py
+          xvfb-run -a -s "-screen 0 1024x640x24" python3 tests/desktop.py
       - name: Package and validate the offline distribution
         run: |
           python3 scripts/distribute.py
@@ -113,7 +114,7 @@ jobs:
       - name: Test installed package and upstream cordi in Debian 13 with no network
         if: matrix.machine == 'aarch64'
         env:
-          CORDIHOST_COMMIT: 00af627661d144baef4deb321a66621de5a0c10f
+          CORDIHOST_COMMIT: 82559008aab79d7808d1ab4bc0ef7d8249c8ec5c
         run: |
           # Only the public upstream CLI is compiled in CI. No Android code
           # or third-party client is included in the CordiAct distribution.

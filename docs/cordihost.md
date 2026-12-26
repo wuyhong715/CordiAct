@@ -1,16 +1,18 @@
 # 与 CordiHost 并行开发的接口约定
 
-[返回首页](../README.md) · [当前发行说明](alpha.md) · [CordiHost 公开接口](https://github.com/wuyhong715/CordiHost/tree/00af627661d144baef4deb321a66621de5a0c10f)
+[返回首页](../README.md) · [当前发行说明](alpha.md) · [CordiHost 公开接口](https://github.com/wuyhong715/CordiHost/tree/82559008aab79d7808d1ab4bc0ef7d8249c8ec5c)
 
 ## 当前配套方式
 
 CordiAct 运行在 Debian 来宾。安装包提供 Rust 底座、终端、X11 工作台、Node.js 与预构建 Agent。普通 Linux 电脑不需要 CordiHost。Android Bionic 终端无法直接运行该 glibc 包。
 
-[新版宿主](https://github.com/wuyhong715/CordiHost/blob/5753caa17769dc37c81ff83dace8ed4f7d3b16d7/README.md)提供公网、仅 HTTPS 或离线三种模式。新版来宾支持流式传输大文件，能够直接导入整个 Actions ZIP。在 `~/Share` 中用 `python3 -m zipfile -e 安装包.zip CordiAct` 解开，进入 `CordiAct` 目录后按[安装指南](../README.md#安装与运行)操作。保留旧来宾的用户仍可在手机上解压，逐个传入小于 32 MiB 的分卷和清单。增大旧虚拟盘不会升级盘内程序。
+[新版宿主](https://github.com/wuyhong715/CordiHost/blob/82559008aab79d7808d1ab4bc0ef7d8249c8ec5c/README.md)提供公网、仅 HTTPS 或离线三种模式。新版来宾支持流式传输大文件，能够直接导入整个 Actions ZIP。在 `~/Share` 中用 `python3 -m zipfile -e 安装包.zip CordiAct` 解开，进入 `CordiAct` 目录后按[安装指南](../README.md#安装与运行)操作。保留旧来宾的用户仍可在手机上解压，逐个传入小于 32 MiB 的分卷和清单。增大旧虚拟盘不会升级盘内程序。
 
 ### 终端和桌面
 
 先在 Debian 终端中运行 `cordiact doctor`。点宿主右上角的显示器图标启动桌面，回到终端后再次诊断。看到「已连接 X11」即可在同一项目运行 `cordiact-gui -C .`。当前宿主的桌面输入栏支持英文，终端支持 UTF-8。需要中文输入时，可以从终端发起任务，再到图形工作台接管和审批。桌面关闭不会改变文件访问授权。
+
+宿主终端和桌面里的 XTerm 是两个独立的 shell。新开的终端找不到命令时，再运行 `export PATH="$HOME/.local/bin:$PATH"`，也可以用 `~/.local/bin/cordiact` 或 `~/.local/bin/cordiact-gui`。安装器不会改写 shell 配置。工作台在小屏上把窗口位置交给窗口管理器，并请求最大化，给标题栏和任务栏留出空间。
 
 ### 手机工具
 
@@ -23,9 +25,19 @@ CordiAct 运行在 Debian 来宾。安装包提供 Rust 底座、终端、X11 �
 
 [TypeScript 插件](../packages/agent/src/phone.ts)复用公开 MCP 能力。[Rust 客户端](../crates/host/src/mcp.rs)仅在指定的来宾程序、参数和服务器信息都匹配时保留 `android_*` 名称。其他本地 MCP 服务使用隔离的别名。CordiAct 不直接访问 Android 管理接口、虚拟机控制台或宿主私有套接字。
 
+### 来宾实测
+
+下面两张图来自同一次离线修复。点开可核对工作区、文件基础版本和待审差异。工作台接管后，Agent 进程、回合标识和操作编号保持不变。批准修改并复验后，新增的空行回归测试和原有用例都通过。
+
+| 来宾 XTerm 等待审批 | 来宾 IceWM 工作台接管 |
+| --- | --- |
+| [![终端中的 parser.py 差异](images/guest-terminal.jpg)](images/guest-terminal.jpg) | [![工作台中的相同差异](images/guest-approval.jpg)](images/guest-approval.jpg) |
+
+使用 QEMU、768 MiB 内存、断网快照和 [CordiHost 8255900 的内核与 Debian 13 根盘](https://github.com/wuyhong715/CordiHost/actions/runs/51988173642/job/160740000433)。[CordiAct 9a295c1](https://github.com/wuyhong715/CordiAct/actions/runs/51991023776) 的 ARM64 包通过 `share-v2` 导入，工作台从安装目录加载三个 XKB 库。图中窗口已手动最大化。编程循环为随包的 `test-first` 离线示例。另用真实来宾的 `cordi mcp` 发送一次经过审批的 `/phone status`，Android 端由本地测试程序应答。
+
 ### 验证边界
 
-[ARM64 工作流](../.github/workflows/verify.yml)在原生 ARM64 Linux 运行器构建发行物。额外的 Debian 13 容器以 `cordi` 用户在 1536 MiB 内存限制和断网状态下安装并执行。[测试镜像](../tests/guest.Dockerfile)保留 X11、字体与自动化工具。Debian 13 的 `xdotool` 依赖 `libxkbcommon0`，这份库仅对自动化工具可见。工作台的系统搜索路径中没有 `libxkbcommon.so.0`、`libxkbcommon-x11.so.0` 与 `libxcb-xkb.so.1`。测试核对实际工作台进程从安装目录加载了这三个库，并用缺库的临时副本检查诊断提示。测试使用固定提交的[上游命令行程序](https://github.com/wuyhong715/CordiHost/blob/00af627661d144baef4deb321a66621de5a0c10f/guest/cli/cordi.c)，通过本地套接字与[模拟 Android 端](../tests/guest_bridge.py)通信。上游客户端不打入 CordiAct 安装包。容器结果不能证明 Android 权限、真实 AVF、手机输入或 SiWC 浏览器回调已经通过。
+[ARM64 工作流](../.github/workflows/verify.yml)在原生 ARM64 Linux 运行器构建发行物。额外的 Debian 13 容器以 `cordi` 用户在 1536 MiB 内存限制和断网状态下安装并执行。[测试镜像](../tests/guest.Dockerfile)保留 X11、字体与自动化工具。Debian 13 的 `xdotool` 依赖 `libxkbcommon0`，这份库仅对自动化工具可见。工作台的系统搜索路径中没有 `libxkbcommon.so.0`、`libxkbcommon-x11.so.0` 与 `libxcb-xkb.so.1`。测试核对实际工作台进程从安装目录加载了这三个库，并用缺库的临时副本检查诊断提示。测试使用固定提交的[上游命令行程序](https://github.com/wuyhong715/CordiHost/blob/82559008aab79d7808d1ab4bc0ef7d8249c8ec5c/guest/cli/cordi.c)，通过本地套接字与[模拟 Android 端](../tests/guest_bridge.py)通信。上游客户端不打入 CordiAct 安装包。容器结果不能证明 Android 权限、真实 AVF、手机输入或 SiWC 浏览器回调已经通过。
 
 新版的手动回环映射用于网页预览，手机上其他应用也可能连接。CordiAct 不会把它自动用作登录通道，也不会用手机分享工具转发 OAuth 链接。当前默认登录仍需要能到达底座回环地址的浏览器。
 
