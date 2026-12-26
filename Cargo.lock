@@ -532,6 +532,7 @@ dependencies = [
  "clap",
  "cordiact-protocol",
  "iced",
+ "x11rb",
 ]
 
 [[package]]

@@ -4,5 +4,6 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "files": ["dist", "LICENSE"]
+  "files": ["dist", "LICENSE", "starter/package.json", "starter/cordiact.json",
+            "starter/tsconfig.json", "starter/plugin.mts", "starter/check.mjs", "starter/LICENSE"]
 }

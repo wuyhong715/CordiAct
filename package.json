@@ -9,7 +9,7 @@
     "build": "tsc --project packages/sdk && tsc --project packages/testkit && node scripts/build.mjs",
     "pack:example": "node scripts/external.mjs",
     "test": "vitest run --maxWorkers=1",
-    "format": "prettier --write 'packages/**/*.ts' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore"
+    "format": "prettier --write 'packages/**/*.ts' 'packages/sdk/starter/*.{mts,mjs}' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

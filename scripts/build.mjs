@@ -38,6 +38,7 @@ await writeFile(
 await registry.dispose();
 for (const folder of [
   "packages/sdk",
+  "packages/sdk/starter",
   "packages/testkit",
   "examples/test-first",
 ]) {

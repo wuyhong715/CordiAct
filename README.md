@@ -19,6 +19,7 @@ sha256sum -c SHA256SUMS
 python3 install.py --check
 python3 install.py
 export PATH="$HOME/.local/bin:$PATH"
+cordiact doctor
 cordiact -C /path/to/project
 ```
 
@@ -71,6 +72,10 @@ cordiact -C "$example"
 | 插件 | `/install /绝对路径/包.tgz`、`/plugins`、`/enable --trust 包标识`、`/disable builtin:skills`、`/enable builtin:skills`、`/disable`、`/rollback --trust`。详见[外部包开发](docs/alpha.md#社区插件) |
 
 SiWC 实现使用[开源客户端官方直连流程](https://developers.openai.com/siwc/token-sharing-open-source)。公开 CI 使用本地替身，真实账号、套餐推理与手机端浏览器回调需单独验收。命令和第三方进程可能访问项目以外的文件与网络。请使用独立、可信的用户环境。
+
+## 用 TypeScript 开发插件
+
+[跟着 SDK 示例添加一个动作](packages/sdk/README.md)。下载发行物或 Actions 里的 `SDK-and-native-evidence-*` 即可取得 SDK、测试工具和 `/markers` 模板。只需 Node、npm 和 TypeScript 就能在仓库外编写、离线测试并打包。默认模板只声明读取权限，会收紧整个组合的权限。
 
 ## 从源码开发
 

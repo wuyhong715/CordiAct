@@ -708,6 +708,13 @@ impl Studio {
                 if !account.status.is_empty() {
                     body = body.push(label(&account.status, 14., GREEN));
                 }
+                if self.link.login_link().is_some() {
+                    body = body.push(btn(
+                        "查看本次授权链接",
+                        Tone::Active,
+                        Msg::Pane(Pane::Login),
+                    ));
+                }
                 body = body.push(
                     row![
                         btn(
@@ -856,6 +863,18 @@ impl Studio {
                     body = body.push(self.event(e));
                 }
                 "历史记录"
+            }
+            Pane::Login => {
+                if let Some(url) = self.link.login_link() {
+                    body = body
+                        .push(label("在与底座同机的浏览器中打开。仅供本次登录，请勿分享。复制的链接可能保留在系统剪贴板历史中。",14.,AMBER))
+                        .push(btn("复制授权链接", Tone::Light, Msg::CopyLogin))
+                        .push(code(url));
+                } else {
+                    body = body.push(label("请先在此客户端发起登录。", 14., DIM));
+                }
+                body = body.push(btn("返回账号与模型", Tone::Quiet, Msg::Pane(Pane::Account)));
+                "授权链接"
             }
             Pane::Text(s) => {
                 body = body.push(btn("复制内容", Tone::Light, Msg::Copy(s.clone())));

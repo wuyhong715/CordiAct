@@ -13,3 +13,5 @@ __pycache__/
 /examples/test-first/plugin.mjs*
 /examples/test-first/LICENSE
 /packages/*/LICENSE
+/packages/sdk/starter/LICENSE
+/packages/sdk/starter/plugin.mjs

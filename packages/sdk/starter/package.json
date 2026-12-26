@@ -1,0 +1,9 @@
+{
+  "name": "cordiact-example-markers",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "cordiact": "cordiact.json",
+  "files": ["plugin.mjs", "cordiact.json", "LICENSE"]
+}

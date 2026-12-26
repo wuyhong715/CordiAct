@@ -101,6 +101,9 @@ pub struct Catalog {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Account {
     pub signed_in: bool,
+    /// Only the client which initiated the still-active login sees this flag.
+    #[serde(default)]
+    pub login_pending: bool,
     pub plan: bool,
     #[serde(default)]
     pub remember: bool,
@@ -370,6 +373,7 @@ impl View {
             "/plugins   插件与权限     /account   账号与模型".into(),
             "/cordihost --trust   连接 Debian 来宾内的手机工具".into(),
             "/login [账号序号]   Continue with ChatGPT".into(),
+            "/login-link   手动查看本次授权链接，仅发起端可用".into(),
             "/login-cancel   取消授权     /logout   退出账号".into(),
             "/models   更新模型目录     /usage   管理用量".into(),
             "/model chatgpt 模型名     /model api 模型名".into(),
@@ -463,6 +467,7 @@ impl View {
             ),
             a.storage().into(),
             "Continue with ChatGPT   /login [序号]".into(),
+            "/login-link   在同机浏览器手动打开本次授权链接".into(),
             "/login-cancel   /logout   /models   /usage".into(),
         ];
         lines.extend(a.profiles.clone());

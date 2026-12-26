@@ -60,10 +60,11 @@ jobs:
             ~/.cargo/registry
             target/release
           key: linux-${{ matrix.machine }}-1.101.0-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: linux-${{ matrix.machine }}-1.101.0-
       - name: TypeScript and a repository-external plugin
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
-          pnpm exec prettier --check 'packages/**/*.ts' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore
+          pnpm exec prettier --check 'packages/**/*.ts' 'packages/sdk/starter/*.{mts,mjs}' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore
           pnpm check
           pnpm build
           pnpm test

@@ -39,6 +39,8 @@ use tokio::{
 #[derive(Parser)]
 #[command(version, about = "CordiAct 本地运行时")]
 struct Args {
+    #[arg(long, hide = true, conflicts_with_all = ["remember", "forget"])]
+    probe: bool,
     /// 仅使用内存会话库，不会跨运行时重启恢复任务
     #[arg(long)]
     memory: bool,
@@ -185,6 +187,30 @@ impl Connection {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    if args.probe {
+        // A real handshake, with an empty temporary package store. Do this
+        // before opening any per-user settings, tokens, projects or sockets.
+        let temp = tempfile::tempdir()?;
+        let packages = plugins::Packages::open(temp.path())?;
+        let runtime = worker::Runtime::find()?;
+        let mut slot = None;
+        let worker = runtime
+            .ensure(&mut slot, &packages, &Default::default(), "probe")
+            .await?;
+        ensure!(
+            worker.catalog == runtime.default,
+            "发行插件目录与 Agent 不一致"
+        );
+        runtime.release(&mut slot).await;
+        println!(
+            "{}",
+            json!({
+                "node_major":26, "plugins":runtime.default.plugins.len(),
+                "actions":runtime.default.actions.len(), "tools":runtime.default.tools.len()
+            })
+        );
+        return Ok(());
+    }
     let paths = Paths::discover()?;
     let lock = File::options()
         .create(true)

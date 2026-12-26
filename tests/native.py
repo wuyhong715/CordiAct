@@ -62,6 +62,15 @@ def pss(pid):
 
 
 class Handoff(unittest.TestCase):
+    def test_doctor_finds_display_and_skips_user_state(self):
+        p = Project()
+        self.addCleanup(p.close)
+        data = json.loads(subprocess.check_output(
+            [BIN / "cordiact", "doctor", "--json"], text=True, timeout=20, env=p.env))
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["x11"])
+        self.assertFalse(p.state.exists())
+
     def test_edit_rejected_plan_without_retyping(self):
         p = Project()
         self.addCleanup(p.close)

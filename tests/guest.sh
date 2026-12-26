@@ -22,10 +22,11 @@ cd "$HOME/Share"
 cordiact --version
 cordiact-gui --version
 cordiactd --version
+cordiact doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["cordi"] and not d["x11"]; print(d)'
 python3 /suite/tests/guest_bridge.py
 python3 /suite/tests/terminal.py
 CORDIACT_MEASURE_GUEST=1 xvfb-run -a -s '-screen 0 1024x640x24' \
-  python3 /suite/tests/native.py Handoff.test_official_terminal_initiates
+  python3 /suite/tests/native.py Handoff.test_doctor_finds_display_and_skips_user_state Handoff.test_official_terminal_initiates
 if test -r /sys/fs/cgroup/memory.peak; then
   echo "Debian test container peak bytes $(cat /sys/fs/cgroup/memory.peak)"
 fi

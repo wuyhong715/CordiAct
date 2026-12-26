@@ -1,6 +1,7 @@
 // Compile a consumer outside the monorepo. Only the two packed SDKs,
 // the example sources and the author's JS tools are accessible by path.
 import {
+  cp,
   mkdtemp,
   mkdir,
   readFile,
@@ -90,6 +91,15 @@ try {
   );
   exec(node, ["check.mjs"]);
   console.log("Standalone SDK consumer verified", pack(work));
+  // Exercise the actual starter files shipped in the packed SDK. The only
+  // build step for this example is tsc, without an application bundler.
+  const starter = join(work, "markers");
+  await cp(join(work, "node_modules/@cordiact/sdk/starter"), starter, {
+    recursive: true,
+  });
+  exec(resolve("node_modules/.bin/tsc"), ["--project", starter], starter);
+  exec(node, ["check.mjs"], starter);
+  console.log("Read-only action starter verified", pack(starter));
 } finally {
   await rm(work, { recursive: true, force: true });
 }

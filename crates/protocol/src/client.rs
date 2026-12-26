@@ -103,7 +103,6 @@ impl Client {
     }
 }
 /// The native clients share an I/O thread. Slow repaint never delays socket reads.
-#[derive(Debug)]
 pub enum Notice {
     View(Box<View>),
     /// A queued prompt stays in its editor until the daemon accepts it.
@@ -112,7 +111,10 @@ pub enum Notice {
         error: Option<String>,
     },
     Info(String),
-    Login(String),
+    Login {
+        url: String,
+        opened: bool,
+    },
     History(Vec<Event>),
     Disconnected(String),
 }
@@ -120,6 +122,7 @@ pub struct Link {
     tx: SyncSender<(Request, Option<String>)>,
     rx: Receiver<Notice>,
     sending: bool,
+    login_url: Option<String>,
 }
 impl Link {
     pub fn open(project: Project, kind: &'static str) -> Self {
@@ -160,7 +163,12 @@ impl Link {
                                     if matches!(req, Request::History { .. }) {
                                         publish(Notice::History(serde_json::from_value(value)?))?;
                                     } else if let Some(url) = value["url"].as_str() {
-                                        publish(Notice::Login(url.to_owned()))?;
+                                        ensure!(is_authorization(url), "无效的授权链接");
+                                        let opened = open_browser(url).is_ok();
+                                        publish(Notice::Login {
+                                            url: url.to_owned(),
+                                            opened,
+                                        })?;
                                     } else if let Some(text) = value["info"].as_str() {
                                         publish(Notice::Info(visible(text)))?;
                                     }
@@ -187,6 +195,7 @@ impl Link {
             tx,
             rx,
             sending: false,
+            login_url: None,
         }
     }
     pub fn send(&self, req: Request) -> Result<()> {
@@ -206,17 +215,28 @@ impl Link {
     }
     pub fn poll(&mut self) -> Option<Notice> {
         let message = self.rx.try_recv().ok()?;
+        match &message {
+            Notice::Login { url, .. } => self.login_url = Some(url.clone()),
+            Notice::View(v) if !v.account.login_pending || !v.owner => self.login_url = None,
+            Notice::Disconnected(_) => self.login_url = None,
+            _ => {}
+        }
         if matches!(message, Notice::Submitted { .. } | Notice::Disconnected(_)) {
             self.sending = false;
         }
         Some(message)
     }
+    pub fn login_link(&self) -> Option<&str> {
+        self.login_url.as_deref()
+    }
+}
+fn is_authorization(url: &str) -> bool {
+    url.starts_with("https://auth.openai.com/api/accounts/authorize?")
+        && url.bytes().all(|b| b.is_ascii_graphic())
+        && url.len() <= 8192
 }
 pub fn open_browser(url: &str) -> Result<()> {
-    ensure!(
-        url.starts_with("https://auth.openai.com/api/accounts/authorize?") || url == USAGE,
-        "无效的授权站点"
-    );
+    ensure!(is_authorization(url) || url == USAGE, "无效的授权站点");
     let mut child = Process::new("/usr/bin/xdg-open")
         .arg(url)
         .current_dir("/")
@@ -227,6 +247,17 @@ pub fn open_browser(url: &str) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .context("无法启动系统浏览器")?;
+    // The login request runs on the link thread. xdg-open can be installed
+    // without a working browser, or run until the browser exits.
+    if url != USAGE {
+        for _ in 0..12 {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "系统未能打开授权页面");
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
     thread::spawn(move || {
         let _ = child.wait();
     });
@@ -397,4 +428,59 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
         }
     };
     Ok(view.control(command))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_authorization_link_lives_only_on_the_requesting_client() {
+        let (tx, _requests) = mpsc::sync_channel(1);
+        let (updates, rx) = mpsc::sync_channel(1);
+        let mut link = Link {
+            tx,
+            rx,
+            sending: false,
+            login_url: None,
+        };
+        let url = "https://auth.openai.com/api/accounts/authorize?state=fixture";
+        assert!(is_authorization(url));
+        assert!(!is_authorization(
+            "https://example.org/authorize?state=fixture"
+        ));
+        assert!(!is_authorization(&format!("{url}\nmessage")));
+        let mut view = View {
+            owner: true,
+            ..View::default()
+        };
+        view.account.login_pending = true;
+        for end in 0..3 {
+            updates
+                .send(Notice::Login {
+                    url: url.to_owned(),
+                    opened: false,
+                })
+                .unwrap();
+            link.poll();
+            updates.send(Notice::View(Box::new(view.clone()))).unwrap();
+            link.poll();
+            assert_eq!(link.login_link(), Some(url));
+            let mut finished = view.clone();
+            let message = match end {
+                0 => {
+                    finished.owner = false;
+                    Notice::View(Box::new(finished))
+                }
+                1 => {
+                    finished.account.login_pending = false;
+                    Notice::View(Box::new(finished))
+                }
+                _ => Notice::Disconnected("closed".into()),
+            };
+            updates.send(message).unwrap();
+            link.poll();
+            assert!(link.login_link().is_none());
+        }
+    }
 }

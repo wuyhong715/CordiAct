@@ -194,6 +194,27 @@ class Sessions(unittest.TestCase):
         self.assertEqual(first, c.start("explain", key="unique"))
         self.assertIsNone(c.snapshot()["turn"])
 
+    def test_sdk_starter_adds_a_read_only_action_without_replacing_the_loop(self):
+        tui = self.c
+        gui = Client(self.p, "gui")
+        (self.p.ws / "notes.md").write_text("one\ntwo\nTODO: add tests\nFIXME: parser\n")
+        key = enable(tui, PACKAGE.with_name("cordiact-example-markers-0.1.0.tgz"))
+        self.assertEqual(gui.snapshot()["catalog"], tui.view["catalog"])
+        self.assertIn("coding", tui.view["catalog"]["plugins"])
+        self.assertIn("markers", [a["id"] for a in gui.view["catalog"]["actions"]])
+        tui.start("", "markers")
+        self.assertIn("notes.md:3  TODO: add tests", tui.ended()["text"])
+        gui.takeover()
+        gui.start("FIXME", "markers")
+        self.assertIn("notes.md:4  FIXME: parser", gui.ended()["text"])
+        gui.control("mode", mode="code")
+        gui.start("touch blocked", "run")
+        gui.ended()
+        self.assertTrue(any(e["kind"] == "denied" for e in gui.view["events"]))
+        self.assertFalse((self.p.ws / "blocked").exists())
+        gui.control("disable", package=key)
+        self.assertNotIn("markers", [a["id"] for a in tui.snapshot()["catalog"]["actions"]])
+
     def test_replacement_loop_two_clients_and_persistence(self):
         a = self.c
         key = install(a, PACKAGE)
@@ -415,16 +436,21 @@ class Sessions(unittest.TestCase):
             self.fail("listener still open")
 
         first, port = start(a)
+        self.assertTrue(a.snapshot()["account"]["login_pending"])
+        self.assertFalse(b.snapshot()["account"]["login_pending"])
+        self.assertNotIn(first["state"][0], json.dumps(a.view))
         with self.assertRaises(RpcError):
             a.control("login", profile=None)
         b.takeover()
         closed(port)
+        self.assertFalse(a.snapshot()["account"]["login_pending"])
         second, port = start(b)
         self.assertEqual(first["ext_agent_host_id"], second["ext_agent_host_id"])
         for key in ("state", "nonce", "code_challenge"):
             self.assertNotEqual(first[key], second[key])
         b.control("login_cancel")
         closed(port)
+        self.assertFalse(b.snapshot()["account"]["login_pending"])
         third, port = start(b)
         for query in (first["state"][0], third["state"][0]):
             browser = http.client.HTTPConnection("127.0.0.1", port, timeout=3)

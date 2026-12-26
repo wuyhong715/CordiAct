@@ -193,6 +193,7 @@ impl Auth {
         let s = self.state.read().unwrap();
         let tokens = s.profile().and_then(|p| p.tokens.as_ref());
         Account {
+            login_pending: s.pending.as_ref().is_some_and(|p| p.owner == who),
             remember: self.remember,
             welcome: s
                 .welcome

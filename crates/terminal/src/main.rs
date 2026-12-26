@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod doctor;
 mod tui;
 
 use anyhow::{Result, bail, ensure};
@@ -23,6 +24,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// 离线检查安装、内置 Agent、X11 与 CordiHost 入口
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     /// 非交互提交。需要审批时拒绝该步，不从管道接受授权
     Ask {
         prompt: String,
@@ -137,6 +143,9 @@ fn main() -> Result<()> {
         );
         return tui::start(project);
     };
+    if let Action::Doctor { json } = action {
+        return doctor::check(json);
+    }
     if matches!(action, Action::Gui) {
         let mut gui = std::process::Command::new(cordiact_protocol::sibling("cordiact-gui")?);
         gui.arg("-C")
@@ -155,7 +164,7 @@ fn main() -> Result<()> {
     );
     let (mut c, v) = Client::connect(&project, "cli")?;
     match action {
-        Action::Gui => unreachable!(),
+        Action::Gui | Action::Doctor { .. } => unreachable!(),
         Action::Ask { prompt, json } => ask(c, v, prompt, json)?,
         Action::Status { json } => println!(
             "{}",

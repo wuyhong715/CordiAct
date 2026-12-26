@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) / [插件系统](plugins.md) / [底座协议](agent-runtime.md)
 
+要直接写一个可安装的插件，请从[随发行包提供的 TypeScript 入门模板](../packages/sdk/README.md)开始。
+
 **一个只会 TypeScript 的开发者，应该能替换默认 Agent 循环，独立测试，发给其他用户，并同时支持两个客户端。** 这也是首版 SDK 的验收任务。当前预览版的打包、安装与接口见 [Alpha 说明](alpha.md#社区插件)。本页保留长期设计目标。
 
 ## 第一个贡献可以有多小

@@ -19,6 +19,8 @@ use std::path::Path;
 struct Args {
     #[command(flatten)]
     project: Project,
+    #[arg(long, hide = true)]
+    check_display: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +28,7 @@ enum Pane {
     Chat,
     Plugins,
     Account,
+    Login,
     Actions,
     Details,
     Help,
@@ -51,6 +54,7 @@ enum Msg {
     Mode(Mode),
     Usage,
     Copy(String),
+    CopyLogin,
     New,
     Open(String),
     Page(usize),
@@ -121,6 +125,7 @@ impl Studio {
         }
         let message = match line.trim() {
             "/account" => Some(Pane::Account),
+            "/login-link" => Some(Pane::Login),
             "/plugins" => Some(Pane::Plugins),
             "/status" => Some(Pane::Details),
             "/help" => Some(Pane::Help),
@@ -201,6 +206,12 @@ impl Studio {
                     if active.account.welcome != view.account.welcome {
                         self.pane = Pane::Account;
                     }
+                    if active.account.login_pending && !view.account.login_pending {
+                        if self.pane == Pane::Login {
+                            self.pane = Pane::Account;
+                        }
+                        self.notice.clear();
+                    }
                     if self.follow && self.pane == Pane::Chat && view.pending.is_none() {
                         tasks.push(operation::snap_to_end("chat"));
                     }
@@ -226,13 +237,10 @@ impl Studio {
                         tasks.push(operation::snap_to_end("panel"));
                     }
                 }
-                Notice::Login(url) => {
-                    if open_browser(&url).is_err() {
-                        self.pane = Pane::Text(format!(
-                            "无法打开系统浏览器，请在同机浏览器中打开以下链接。此链接只供本次授权，请勿转发。\n\n{url}"
-                        ));
-                    } else {
-                        self.pane = Pane::Account;
+                Notice::Login { opened, .. } => {
+                    self.pane = Pane::Account;
+                    if !opened {
+                        self.notice = "系统浏览器未打开。请在下方查看本次授权链接。".into();
                     }
                 }
                 Notice::Disconnected(msg) => {
@@ -324,6 +332,11 @@ impl Studio {
                 }
             }
             Msg::Copy(text) => return iced::clipboard::write(text),
+            Msg::CopyLogin => {
+                if let Some(url) = self.link.login_link() {
+                    return iced::clipboard::write(url.to_owned());
+                }
+            }
             Msg::New => return self.lines(format!("/resume session-{}", &id()[..6]), false),
             Msg::Open(s) => self.open = s,
             Msg::Earlier => {
@@ -364,8 +377,37 @@ impl Studio {
         self.screen()
     }
 }
+fn display_available() -> bool {
+    // DISPLAY may already be set in the guest while its desktop is off.
+    use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
+    let Ok(display) = parse_display(None) else {
+        return false;
+    };
+    // The TCP fallback uses port 6000 + display number.
+    if display.display > u16::MAX - 6000 {
+        return false;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(x11rb::connect(None).is_ok());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap_or(false)
+}
 fn main() -> iced::Result {
-    let project = Args::parse().project;
+    let Args {
+        project,
+        check_display,
+    } = Args::parse();
+    if !display_available() {
+        eprintln!(
+            "无法连接 X11。请先在 CordiHost 打开桌面，或检查 DISPLAY 和 X11 授权。终端可直接运行 cordiact -C 项目目录。"
+        );
+        std::process::exit(1);
+    }
+    if check_display {
+        return Ok(());
+    }
     iced::application(
         move || Studio::new(project.clone()),
         Studio::update,

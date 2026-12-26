@@ -37,6 +37,25 @@ class Offline(unittest.TestCase):
             workspace = root / "sample"
             workspace.mkdir()
             (workspace / "README.md").write_text("local project")
+            report = subprocess.check_output(
+                [prefix / "bin/cordiact", "doctor", "--json"], text=True, timeout=20, env=dict(
+                    env, CORDIACT_API_KEY="never-echo", CORDIACT_API_BASE="invalid://sensitive"
+                ))
+            self.assertNotIn("never-echo", report)
+            self.assertNotIn("sensitive", report)
+            diagnostic = json.loads(report)
+            self.assertTrue(diagnostic["ok"])
+            self.assertEqual(diagnostic["agent"]["node_major"], 26)
+            self.assertGreater(diagnostic["agent"]["plugins"], 0)
+            self.assertFalse(diagnostic["x11"])
+            self.assertEqual(diagnostic["arch"], platform.machine())
+            self.assertFalse(state.exists())
+            no_display = subprocess.run([prefix / "bin/cordiact-gui"], text=True, timeout=8,
+                                       env=dict(env, DISPLAY=":59593"), capture_output=True)
+            self.assertNotEqual(no_display.returncode, 0)
+            self.assertIn("无法连接 X11", no_display.stderr)
+            self.assertNotIn("panicked", no_display.stderr)
+            self.assertFalse(state.exists())
             daemon = subprocess.Popen([prefix / "bin/cordiactd", "--idle-seconds", "4"], env=env)
             try:
                 import time

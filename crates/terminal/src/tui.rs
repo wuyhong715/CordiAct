@@ -192,7 +192,12 @@ impl App {
                             }
                         }
                     }
-                    if self.view.account.status != v.account.status {
+                    if self.view.account.login_pending && !v.account.login_pending {
+                        self.page = None;
+                        self.offset = 0;
+                        self.history = None;
+                    }
+                    if self.view.account.status != v.account.status && !v.account.login_pending {
                         self.notice.clear();
                     }
                     self.view = *v;
@@ -204,20 +209,21 @@ impl App {
                         self.draft = Draft::default();
                     }
                 }
-                Notice::Login(url) => {
-                    if open_browser(&url).is_err() {
-                        self.page = Some(format!(
-                            "请在与底座同机的浏览器中打开。此链接仅供本次登录，请勿转发。\n\n{url}"
-                        ));
+                Notice::Login { opened, .. } => {
+                    self.notice = if opened {
+                        "请在浏览器授权 · /login-link 手动打开"
                     } else {
-                        self.notice = "请在浏览器完成登录".into();
+                        "请用 /login-link 查看授权链接"
                     }
+                    .into();
                 }
                 Notice::Info(s) => self.notice = s,
                 Notice::Disconnected(s) => {
                     self.notice = s;
                     self.closed = true;
                     self.view.pending = None;
+                    self.page = None;
+                    self.history = None;
                 }
                 Notice::History(events) => {
                     self.offset = 0;
@@ -261,6 +267,14 @@ impl App {
             self.draft
                 .insert(&self.view.edit_plan(&self.view.plan.text));
             return false;
+        } else if line == "/login-link" {
+            self.history = None;
+            self.page = self.link.login_link().map(|url| {
+                format!("在与底座同机的浏览器中打开。仅供本次登录，请勿转发或粘贴到会话。\n\n{url}")
+            });
+            if self.page.is_none() {
+                self.notice = "请先在此客户端用 /login 发起登录".into();
+            }
         } else if let Some(info) = self.view.info(&line) {
             self.page = Some(info);
             self.history = None;

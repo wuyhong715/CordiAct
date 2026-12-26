@@ -6,6 +6,8 @@
 
 ## 运行环境
 
+安装后运行 `cordiact doctor` 或 `cordiact doctor --json`。它在临时目录中启动发行 Agent 核对插件目录，测试 X11 连接，检查 `cordi` 和 `xdg-open` 入口。它不打开账号存储、会话库或项目插件，也不发送模型请求。退出码表示底座和 Agent 是否可以握手。图形、手机和浏览器入口是可选项。入口存在仍需另行检验宿主权限与浏览器回调。
+
 - 面向 glibc Linux x86_64 和 aarch64。构建环境是 Ubuntu 24.04。CordiHost 使用 Debian 13 ARM64 来宾。Android 本机 Bionic 终端不适用。
 - 发行物自带 Node.js 26.15.1、ESM 和三个原生程序。安装器使用 Python 3.11+ 标准库。默认安装位置为 `~/.local/opt/cordiact`，入口在 `~/.local/bin`。`python3 install.py --prefix 绝对路径` 可另选位置。使用同一前缀加 `--remove` 可卸载安装器管理的版本。请先停止旧底座再换版本。
 - 图形工作台使用 X11 与 tiny-skia 软件渲染。Debian 系统可安装 `libx11-6 libx11-xcb1 libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 fonts-dejavu-core fonts-wqy-microhei`。在线推理需要系统根证书和可用的网络或 HTTPS 代理。`xdg-open` 和同一网络环境的浏览器用于打开授权页面。
@@ -41,9 +43,11 @@
 
 默认只在进程中保留令牌。账号注册标签和实例标识会保留。需要跨重启保存令牌时，先在可信环境运行 `cordiactd --remember`。此模式用权限 0600 的本地文件存储，未集成系统钥匙串。偏好将跨重启保留，两个客户端的账号面板均会提示当前存储方式。要恢复仅内存保存，请先用 `/logout` 撤销授权，停止底座，随后运行 `cordiactd --forget` 清除本机保存的所有令牌。注册信息会保留。`/login 1` 使用第一个已登记账号重新授权。首次授权套餐会显示一次费用说明，确认后不再重复。`/usage` 打开 [ChatGPT 用量设置](https://chatgpt.com/settings/usage)。`/models` 刷新目录。`/logout` 清理当前授权并尝试远端撤销。
 
-浏览器必须能访问底座所绑定的 `127.0.0.1`。手机浏览器和 Debian 来宾的回环地址分离。当前尚未实现跨环境回调，请查阅[宿主边界](cordihost.md)。没有真实账号验收记录时，不把本地模拟请求视作套餐推理通过。
+浏览器必须能访问底座所绑定的 `127.0.0.1`。系统未能启动浏览器时，在发起登录的终端输入 `/login-link`，或在工作台「账号与模型」中选择「查看本次授权链接」。链接只在发起端临时显示，取消、接管、完成或断开后清除。手动复制的链接可能留在剪贴板历史中，请勿分享。手机浏览器和 Debian 来宾的回环地址分离。当前尚未实现跨环境回调，请查阅[宿主边界](cordihost.md)。没有真实账号验收记录时，不把本地模拟请求视作套餐推理通过。
 
 ## 社区插件
+
+第一次开发可直接使用 [SDK 自带的只读动作模板](../packages/sdk/README.md)。模板包含 TypeScript 入口、清单和可离线运行的测试。
 
 - 参考 [test-first](../examples/test-first/index.ts)、[清单](../examples/test-first/cordiact.json)、[公共类型](../packages/sdk/src/index.ts)与[测试工具](../packages/testkit/src/index.ts)。`pnpm run pack:example` 将 SDK 与测试工具单独打包，在仓库外的临时目录离线安装，再对独立作者项目做严格类型检查、构建、模拟测试与 npm 打包。导入包时只使用预编译的 ESM。
 - 归档必须含 `package/package.json`、`package/cordiact.json`、`package/plugin.mjs` 和 `package/LICENSE`。允许可选 README、NOTICE 和打包许可文件。禁止安装脚本、运行时包依赖、符号链接和其他路径。用 `/install npm:名称@确切版本` 从 npm 官方源安装，或直接导入本地 `.tgz`。上限 4 MiB。注册源下载会验证 SHA-512。归档的 SHA-256 标识本地内容。

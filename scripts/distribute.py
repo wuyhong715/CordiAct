@@ -97,6 +97,7 @@ def build(root):
         copy(path, "docs/" + path.name)
     for path in (ROOT / "docs/images").glob("*.png"):
         copy(path, "docs/images/" + path.name)
+    copy(ROOT / "packages/sdk/README.md", "packages/sdk/README.md")
     for path in (ROOT / "examples/blank-lines").glob("*.py"):
         copy(path, "examples/blank-lines/" + path.name)
     for path in (ROOT / "artifacts").glob("cordiact-*.tgz"):
@@ -140,6 +141,7 @@ def main():
         "CordiAct for Linux\n"
         "将所有分卷、manifest.json 和 install.py 放在同一目录，先核对下载来源和 SHA256SUMS。\n"
         "sha256sum -c SHA256SUMS\npython3 install.py --check\npython3 install.py\n"
+        "~/.local/bin/cordiact doctor\n"
         "~/.local/bin/cordiact -C /path/to/project\n~/.local/bin/cordiact-gui -C /path/to/project\n"
         "离线示例与授权说明见 ~/.local/opt/cordiact/current/README.md\n"
         "卸载  python3 install.py --remove\n")

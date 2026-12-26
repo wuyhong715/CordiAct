@@ -353,6 +353,7 @@ pub fn validate(catalog: &Catalog) -> Result<()> {
         "login",
         "logout",
         "login-cancel",
+        "login-link",
         "model",
         "models",
         "usage",
