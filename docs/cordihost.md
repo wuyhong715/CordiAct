@@ -1,10 +1,35 @@
 # 与 CordiHost 并行开发的接口约定
 
-[返回首页](../README.md) / 对照 [CordiHost 的 b2ae8c4](https://github.com/wuyhong715/CordiHost/tree/b2ae8c457a270c85ff63123c9192c396d1181626) · 2026-12-26
+[返回首页](../README.md) · [当前发行说明](alpha.md) · [CordiHost 公开接口](https://github.com/wuyhong715/CordiHost/tree/00af627661d144baef4deb321a66621de5a0c10f)
 
-**第一版把 Rust 底座、两个客户端、Node.js 和编译后的 TypeScript Agent 一起交付给 Debian 来宾。** 终端使用现有 PTY，图形工作台使用现有 X11，模型请求经用户开启的 HTTPS 代理发送。宿主无需理解模型、聊天消息或差异，也无需把 Agent 写进启动链。
+## 当前配套方式
 
-## 已有能力与限制
+CordiAct 运行在 Debian 来宾。安装包提供 Rust 底座、终端、X11 工作台、Node.js 与预构建 Agent。普通 Linux 电脑不需要 CordiHost。Android Bionic 终端无法直接运行该 glibc 包。
+
+[新版宿主](https://github.com/wuyhong715/CordiHost/blob/5753caa17769dc37c81ff83dace8ed4f7d3b16d7/README.md)提供公网、仅 HTTPS 或离线三种模式。新版来宾支持流式传输大文件，能够直接导入整个 Actions ZIP。在 `~/Share` 的独立目录中用 `unzip` 解开后按[安装指南](../README.md#安装与运行)操作。保留旧来宾的用户仍可在手机上解压，逐个传入小于 32 MiB 的分卷和清单。增大旧虚拟盘不会升级盘内程序。
+
+### 手机工具
+
+1. 在宿主中按需选择手机目录。建议先只读。打开「本次会话访问」后，同一来宾会话内的其他程序也可能调用这些工具。请只在可信环境中操作。
+2. 在 CordiAct 中输入 `/code`，核对本机程序后提交 `/cordihost --trust`。它等价于 `/mcp --trust ["/usr/local/bin/cordi","mcp"]`。工作台的「插件管理 → 连接 CordiHost」将命令填入输入框，需自行提交。连接前不会启动宿主工具。
+3. `/phone` 从本轮目录列出可用工具。`/phone status` 检查宿主，`/phone dirs` 查看已授权的目录，`/phone ls {"remote":"d1"}` 列出一页。下一页的 `after` 使用前一页返回的 `next`。
+4. `/phone pull {"remote":"d1/project","local":"work"}` 将项目复制到 `~/Share/work`，请用 `/open /home/cordi/Share/work` 打开这个副本。操作只影响选定的副本。把结果导回可写手机目录需要再次连接并批准 `/phone push {"local":"work","remote":"d2/result"}`。目的地必须是新路径。中断后先核对已完成的文件。
+5. 执行模式可把已连接的 MCP 工具交给模型。每次调用都展示程序、真实工具名和参数，人工批准后执行。打开、分享和浏览器预览另需手机前台确认。命令、MCP 服务和外部插件具有本机程序的信任要求。禁止把令牌和授权链接粘贴到聊天、工具命令或分享文本中。
+6. `/plan` 或 `/mcp-stop` 关闭当前会话的 MCP 服务。切换会话不会给新会话自动授权。收回整台来宾的手机访问时，还要关闭宿主的「本次会话访问」。
+
+[TypeScript 插件](../packages/agent/src/phone.ts)复用公开 MCP 能力。[Rust 客户端](../crates/host/src/mcp.rs)仅在指定的来宾程序、参数和服务器信息都匹配时保留 `android_*` 名称。其他本地 MCP 服务使用隔离的别名。CordiAct 不直接访问 Android 管理接口、虚拟机控制台或宿主私有套接字。
+
+### 验证边界
+
+[ARM64 工作流](../.github/workflows/verify.yml)在原生 ARM64 Linux 运行器构建发行物。额外的 Debian 13 容器以 `cordi` 用户在 1536 MiB 内存限制和断网状态下安装并执行。X11 测试环境显式安装了输入、窗口系统和自动化工具等依赖，详见[测试镜像](../tests/guest.Dockerfile)。测试使用固定提交的[上游命令行程序](https://github.com/wuyhong715/CordiHost/blob/00af627661d144baef4deb321a66621de5a0c10f/guest/cli/cordi.c)，通过本地套接字与[模拟 Android 端](../tests/guest_bridge.py)通信。上游客户端不打入 CordiAct 安装包。容器结果不能证明 Android 权限、真实 AVF、手机输入或 SiWC 浏览器回调已经通过。
+
+新版的手动回环映射用于网页预览，手机上其他应用也可能连接。CordiAct 不会把它自动用作登录通道，也不会用手机分享工具转发 OAuth 链接。当前默认登录仍需要能到达底座回环地址的浏览器。
+
+## 旧来宾设计基线
+
+以下记录对应 [b2ae8c4](https://github.com/wuyhong715/CordiHost/tree/b2ae8c457a270c85ff63123c9192c396d1181626)。保留这些条件用于旧磁盘兼容测试。网络、单文件上限和磁盘大小以所用来宾的实际版本为准。
+
+### 原有能力与限制
 
 | 来自宿主的事实 | 对 CordiAct 的影响 |
 | --- | --- |

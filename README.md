@@ -20,6 +20,20 @@ cordiact -C /path/to/project
 
 独立的桌面入口是 `cordiact-gui -C /path/to/project`，也可以从 Linux 应用菜单启动。两端都能自动启动同一用户的底座。完整安装自带 Node.js 26 和编译后的 Agent。离线安装不需要 Rust、npm、pnpm 或模型账号。桌面需要 X11、字体和相应的系统库，详见[平台说明](docs/alpha.md#运行环境)。
 
+## 在 CordiHost 里连接手机
+
+使用支持 Agent 工具的 Debian 来宾。在 CordiHost 的「Agent 与目录」里选择要开放的目录，按需开启「本次会话访问」。在 CordiAct 的终端或工作台中逐行提交以下命令。
+
+```text
+/code
+/cordihost --trust
+/phone status
+/phone dirs
+/phone ls {"remote":"d1"}
+```
+
+连接会启动来宾内的 `/usr/local/bin/cordi mcp`。`/phone` 显示实际发现的工具，离线也可直接调用。本机每次调用需单独批准。手机文件以用户选择的目录别名为根，来宾交换目录固定为 `~/Share`。打开、分享和浏览器操作还要在手机前台确认。使用 `/mcp-stop` 断开，或用 `/plan` 回到只读。参见[宿主接口和限制](docs/cordihost.md)。
+
 ## 不用账号试一次真实修复
 
 以下演示只操作示例副本。外部插件会先补回归测试，再运行 Python 单元测试确认失败，修复空行解析，最后重新验证。四次执行都要单独批准。

@@ -121,3 +121,48 @@ test("a third-party loop can run without the official agent and stops on refusal
   await h.dispose();
   expect(h.actions.size).toBe(0);
 });
+
+test("phone actions are offline, explicit and restricted to advertised CordiHost names", async () => {
+  const registry = await Registry.assemble(defaults);
+  const mcp = [
+    {
+      name: "android_ls",
+      description: "List a folder",
+      parameters: {
+        type: "object",
+        properties: { remote: { type: "string" } },
+      },
+    },
+  ];
+  const calls: string[] = [];
+  const bridge: Bridge = {
+    async perform(key, op) {
+      if (op.kind !== "mcp") throw Error("unexpected operation");
+      calls.push(op.tool);
+      expect(op.arguments).toEqual({ remote: "d1" });
+      return {
+        id: key,
+        status: "ok",
+        value: { content: [{ type: "text", text: "page one" }] },
+      };
+    },
+    async request() {
+      throw Error("no model allowed");
+    },
+    async progress() {},
+  };
+  const run = (prompt: string, mode: "plan" | "code" = "code") =>
+    registry.run(
+      { ...task, provider: "offline", mcp, mode, action: "phone", prompt },
+      bridge,
+      new AbortController().signal,
+    );
+  expect(await run("")).toContain("/phone ls");
+  expect(await run("dirs")).toContain("未知");
+  expect(await run("ls []")).toContain("JSON");
+  expect(await run("ls", "plan")).toContain("/cordihost");
+  expect(calls).toEqual([]);
+  expect(await run('ls {"remote":"d1"}')).toContain("page one");
+  expect(calls).toEqual(["android_ls"]);
+  await registry.dispose();
+});

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 pub const VERSION: u16 = 1;
 pub const FRAME: usize = 1_048_576;
+pub const CORDI: &str = "/usr/local/bin/cordi";
 pub fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
@@ -333,6 +334,7 @@ impl View {
             "/open 绝对路径     /resume 会话名".into(),
             "/status   会话详情     /history   更早的记录".into(),
             "/plugins   插件与权限     /account   账号与模型".into(),
+            "/cordihost --trust   连接 Debian 来宾内的手机工具".into(),
             "/login [账号序号]   Continue with ChatGPT".into(),
             "/login-cancel   取消授权     /logout   退出账号".into(),
             "/models   更新模型目录     /usage   管理用量".into(),
@@ -363,6 +365,7 @@ impl View {
             "/enable --trust 包标识     /disable [插件 ID]".into(),
             "/rollback --trust     /reload     /no-loop".into(),
             "/mcp --trust [\"/绝对路径\",\"参数\"]     /mcp-stop".into(),
+            "/cordihost --trust   连接 /usr/local/bin/cordi mcp\n/phone   查看手机工具。相对本地路径以 ~/Share 为准。".into(),
         ];
         for p in &self.installed {
             let active = if self.settings.extensions.contains(&p.key()) {

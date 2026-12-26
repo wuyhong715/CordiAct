@@ -130,8 +130,13 @@ impl Prepared {
             Self::Mcp(tool, args) => {
                 let lock = session.mcp.lock().await;
                 let server = lock.as_ref().context("未启用 MCP 服务")?;
+                let warning = if server.cordihost {
+                    "CordiHost 手机工具。手机目录由宿主授权，本地路径相对于 ~/Share。分享、打开和浏览器操作还需在手机上确认。"
+                } else {
+                    "外部工具有当前用户的系统权限，可能影响其他文件或网络。"
+                };
                 format!(
-                    "外部工具有当前用户的系统权限，可能影响其他文件或网络。\n程序  {}\n工具  {}\n参数  {}",
+                    "{warning}\n程序  {}\n工具  {}\n参数  {}",
                     server.source,
                     server.target(tool)?,
                     serde_json::to_string_pretty(args)?

@@ -10,6 +10,7 @@ import type {
 } from "@cordiact/sdk";
 
 import { skills } from "./skills.ts";
+import { phone } from "./phone.ts";
 
 const strings = { type: "string" };
 const number = { type: "integer", minimum: 1 };
@@ -339,5 +340,6 @@ export const defaults: Plugin[] = [
   model,
   actions,
   skills,
+  phone,
   { id: "tools", activate: installTools },
 ];

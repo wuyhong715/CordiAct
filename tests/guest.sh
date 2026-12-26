@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(uname -m)" = aarch64
+test "$(id -u)" = 1000
+. /etc/os-release
+test "$VERSION_ID" = 13
+echo "$PRETTY_NAME, $(uname -m)"
+if command -v node || command -v npm; then
+  echo 'Guest fixture must not have a system Node installation.'
+  exit 1
+fi
+cd /volumes
+sha256sum --check SHA256SUMS
+python3 install.py --check
+python3 install.py
+export CORDIACT_BIN="$HOME/.local/bin"
+export PATH="$CORDIACT_BIN:$PATH"
+export CORDIACT_TEST_PLUGIN="$HOME/.local/opt/cordiact/current/examples/cordiact-example-test-first-0.1.0.tgz"
+export CORDIACT_SHOTS=/evidence
+test -f "$CORDIACT_TEST_PLUGIN"
+cd "$HOME/Share"
+cordiact --version
+cordiact-gui --version
+cordiactd --version
+python3 /suite/tests/guest_bridge.py
+python3 /suite/tests/terminal.py
+CORDIACT_MEASURE_GUEST=1 xvfb-run -a -s '-screen 0 1024x640x24' \
+  python3 /suite/tests/native.py Handoff.test_official_terminal_initiates
+if test -r /sys/fs/cgroup/memory.peak; then
+  echo "Debian test container peak bytes $(cat /sys/fs/cgroup/memory.peak)"
+fi
+du -shL "$HOME/.local/opt/cordiact/current"
+python3 /volumes/install.py --remove
+test ! -e "$CORDIACT_BIN/cordiact"

@@ -58,6 +58,25 @@ class Fixture(BaseHTTPRequestHandler):
             pass
 
 
+def repair_reply(req, step):
+    tests = ('from unittest import TestCase\nfrom parser import records\n'
+             'class Empty(TestCase):\n    def test_empty(self):\n'
+             '        self.assertEqual(records("a\\n\\nb"), ["a", "b"])\n')
+    if step == 1:
+        return tool("read", "read_file", path="parser.py", start_line=1, count=80)
+    if step == 2:
+        return tool("new", "create_file", path="test_empty.py", text=tests)
+    if step in (3, 5):
+        return tool(f"run-{step}", "run_command", program="python3", args=["-B", "-m", "unittest", "-v"])
+    if step == 4:
+        read = next(m for m in req["messages"] if m.get("tool_call_id") == "read")
+        rev = json.loads(read["content"])["value"]["revision"]
+        return tool("edit", "edit_file", path="parser.py", revision=rev,
+                    old_text="return source.splitlines()",
+                    new_text="return [line for line in source.splitlines() if line.strip()]")
+    return text("复验通过。")
+
+
 class Models(unittest.TestCase):
     def setUp(self):
         self.requests = []
@@ -75,26 +94,7 @@ class Models(unittest.TestCase):
 
     def test_official_loop_red_green(self):
         c = self.c
-        tests = ('from unittest import TestCase\nfrom parser import records\n'
-                 'class Empty(TestCase):\n    def test_empty(self):\n'
-                 '        self.assertEqual(records("a\\n\\nb"), ["a", "b"])\n')
-
-        def reply(req, step):
-            if step == 1:
-                return tool("read", "read_file", path="parser.py", start_line=1, count=80)
-            if step == 2:
-                return tool("new", "create_file", path="test_empty.py", text=tests)
-            if step in (3, 5):
-                return tool(f"run-{step}", "run_command", program="python3", args=["-B", "-m", "unittest", "-v"])
-            if step == 4:
-                read = next(m for m in req["messages"] if m.get("tool_call_id") == "read")
-                rev = json.loads(read["content"])["value"]["revision"]
-                return tool("edit", "edit_file", path="parser.py", revision=rev,
-                            old_text="return source.splitlines()",
-                            new_text="return [line for line in source.splitlines() if line.strip()]")
-            return text("复验通过。")
-
-        self.reply = reply
+        self.reply = repair_reply
         c.control("mode", mode="code")
         c.start("修复空行")
         for expected in ("test_empty.py", "python3", "parser.py", "python3"):

@@ -4,7 +4,7 @@ use crate::io::{self, name};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cordiact_protocol::{Catalog, Package, private_dir, visible};
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha512};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{Cursor, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::RwLock,
 };
@@ -65,7 +65,21 @@ fn npm_name(n: &str) -> bool {
 }
 fn parse(data: &[u8], origin: String) -> Result<Parsed> {
     ensure!(data.len() <= ARCHIVE as usize, "归档超过 4 MiB");
-    let mut archive = tar::Archive::new(GzDecoder::new(Cursor::new(data)).take(CONTENT + 1));
+    // Drain through the gzip footer with a hard cap. tar stops at the first
+    // zero block and would otherwise miss an invalid checksum or extra member.
+    let mut decoder = GzDecoder::new(data);
+    let mut decoded = Vec::new();
+    decoder
+        .by_ref()
+        .take(CONTENT + 1)
+        .read_to_end(&mut decoded)?;
+    ensure!(
+        decoded.len() <= CONTENT as usize
+            && decoded.len().is_multiple_of(512)
+            && decoder.into_inner().is_empty(),
+        "压缩归档不完整、过大或含多余数据"
+    );
+    let mut archive = tar::Archive::new(decoded.as_slice());
     let mut files = HashMap::new();
     let mut total = 0;
     for entry in archive.entries()? {
@@ -97,6 +111,11 @@ fn parse(data: &[u8], origin: String) -> Result<Parsed> {
         std::str::from_utf8(&bytes)?;
         files.insert(file, bytes);
     }
+    let rest = archive.into_inner();
+    ensure!(
+        rest.len() >= 512 && rest.iter().all(|&b| b == 0),
+        "插件归档末尾无效"
+    );
     let pkg: Value =
         serde_json::from_slice(files.get("package.json").context("缺少 package.json")?)?;
     ensure!(
@@ -180,6 +199,10 @@ async fn npm(spec: &str) -> Result<(Vec<u8>, String, String)> {
     let client = io::http()?;
     let url = format!("https://registry.npmjs.org/{}/{v}", n.replace('/', "%2F"));
     let meta = io::json(client.get(url).send().await?).await?;
+    ensure!(
+        meta["name"] == n && meta["version"] == v,
+        "注册源返回了其他包或版本"
+    );
     let dist = &meta["dist"];
     let tarball = reqwest::Url::parse(dist["tarball"].as_str().context("缺少下载地址")?)?;
     ensure!(
@@ -352,6 +375,8 @@ pub fn validate(catalog: &Catalog) -> Result<()> {
         "no-loop",
         "mcp",
         "mcp-stop",
+        "cordihost",
+        "q",
         "diff",
         "open",
     ];

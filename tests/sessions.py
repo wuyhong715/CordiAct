@@ -1,5 +1,7 @@
 """Isolated integration tests for both RPC boundaries. No account or network service."""
 import io
+import http.client
+import gzip
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from urllib.parse import parse_qs, urlsplit
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,12 +131,12 @@ class Project:
         self.tmp.cleanup()
 
     def package(self, code, *, version="1.0.0", scripts=False, extra=None,
-                capabilities=("read", "command", "write"), api=1):
+                capabilities=("read", "command", "write"), api=1, plugin_id="external", provides=("loop",)):
         pkg = dict(name="local-cordi-test", type="module", version=version, cordiact="cordiact.json")
         if scripts:
             pkg["scripts"] = {"install": "exit 1"}
-        manifest = dict(api=api, id="external", entry="plugin.mjs",
-                        provides=["loop"], capabilities=list(capabilities))
+        manifest = dict(api=api, id=plugin_id, entry="plugin.mjs",
+                        provides=list(provides), capabilities=list(capabilities))
         files = {"package.json": json.dumps(pkg), "LICENSE": "Apache-2.0",
                  "cordiact.json": json.dumps(manifest), "plugin.mjs": code}
         if extra:
@@ -383,6 +386,160 @@ class Sessions(unittest.TestCase):
         with sqlite3.connect(self.p.state / "sessions.sqlite3") as db:
             self.assertEqual(db.execute("SELECT count(*) FROM operations").fetchone()[0], 1)
         self.assertEqual((self.p.ws / "marker").read_text(), "once\n")
+
+    def test_one_time_login_listener_cancellation_and_denial(self):
+        a = self.c
+        b = Client(self.p, "gui")
+
+        def start(client):
+            url = urlsplit(client.control("login", profile=None)["url"])
+            self.assertEqual((url.scheme, url.netloc, url.path),
+                             ("https", "auth.openai.com", "/api/accounts/authorize"))
+            params = parse_qs(url.query)
+            self.assertEqual(params["client_id"], ["dynamic_agent_client"])
+            self.assertIn("chatgpt.tokens.use.direct", params["scope"][0].split())
+            self.assertNotIn("code_verifier", params)
+            redirect = urlsplit(params["redirect_uri"][0])
+            self.assertEqual((redirect.scheme, redirect.hostname, redirect.path),
+                             ("http", "127.0.0.1", "/auth/callback"))
+            self.assertNotIn(params["state"][0], json.dumps(b.snapshot()))
+            return params, redirect.port
+
+        def closed(port):
+            for _ in range(100):
+                with socket.socket() as s:
+                    if s.connect_ex(("127.0.0.1", port)) != 0:
+                        return
+                time.sleep(.01)
+            self.fail("listener still open")
+
+        first, port = start(a)
+        with self.assertRaises(RpcError):
+            a.control("login", profile=None)
+        b.takeover()
+        closed(port)
+        second, port = start(b)
+        self.assertEqual(first["ext_agent_host_id"], second["ext_agent_host_id"])
+        for key in ("state", "nonce", "code_challenge"):
+            self.assertNotEqual(first[key], second[key])
+        b.control("login_cancel")
+        closed(port)
+        third, port = start(b)
+        for query in (first["state"][0], third["state"][0]):
+            browser = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            browser.request("GET", "/auth/callback?error=access_denied&state=" + query)
+            response = browser.getresponse()
+            self.assertEqual(response.status, 400)
+            self.assertNotIn(query.encode(), response.read())
+            browser.close()
+        closed(port)
+        v = b.wait(lambda v: "登录失败" in v["account"]["status"])
+        self.assertFalse(v["account"]["signed_in"])
+        self.assertFalse(v["events"])
+        self.assertNotIn(third["state"][0], (self.p.state / "accounts.json").read_text())
+
+    def test_two_extensions_and_capability_intersection(self):
+        c = self.c
+        code = plugin("return (await t.perform('cmd',{kind:'command',program:'true',args:[]})).status")
+        enable(c, self.p.package(code))
+        read_only = self.p.package(
+            "export default {id:'viewer',activate(c){c.action({id:'view',title:'View',"
+            "description:'Read only',run:async()=> 'available'})}}",
+            plugin_id="viewer", provides=(), capabilities=("read",))
+        enable(c, read_only)
+        c.control("mode", mode="code")
+        c.start("test")
+        self.assertEqual(c.ended()["text"], "denied")
+        c.start("", "view")
+        self.assertEqual(c.ended()["text"], "available")
+        before = c.view["generation"]
+        # A broken upgrade cannot change the enabled combination or add tools.
+        with self.assertRaises(RpcError):
+            enable(c, self.p.package("throw Error('stop')", plugin_id="viewer", provides=(), version="1.0.1"))
+        self.assertEqual(c.snapshot()["generation"], before)
+        c.start("", "view")
+        self.assertEqual(c.ended()["text"], "available")
+        c.control("disable", package="viewer")
+        self.assertNotIn("viewer", c.snapshot()["catalog"]["plugins"])
+        with self.assertRaises(RpcError):
+            c.start("", "view")
+        c.start("test")
+        c.pending()
+        c.decide()
+        self.assertEqual(c.ended()["text"], "ok")
+
+    def test_archive_rejects_truncation_and_trailing_payloads(self):
+        c = self.c
+        path = self.p.package(plugin("return 'test'"))
+        data = path.read_bytes()
+        for corrupt in [data[:-6], data + b"trailing", data + data,
+                        gzip.compress(gzip.decompress(data) + b"trailing" + bytes(1024))]:
+            path.write_bytes(corrupt)
+            with self.assertRaises(RpcError):
+                install(c, path)
+        self.assertEqual(c.snapshot()["installed"], [])
+
+    def test_queue_cancellation_and_memory_restart(self):
+        self.p.stop()
+        self.p.run("--memory")
+        c = Client(self.p, "tui", "private")
+        b = Client(self.p, "gui", "queued")
+        c.control("mode", mode="code")
+        c.start("echo once >> log", "run")
+        c.pending()
+        queued = b.start("", "inspect")
+        b.wait(lambda v: v["phase"] == "排队中")
+        b.control("cancel", turn=queued)
+        self.assertEqual(b.ended()["kind"], "cancelled")
+        self.assertIsNone(b.view["worker"])
+        c.decide()
+        c.ended()
+        b.start("", "inspect")
+        self.assertIn("log", b.ended()["text"])
+        self.assertEqual((self.p.ws / "log").read_text(), "once\n")
+        self.p.stop()
+        self.p.run("--memory")
+        self.assertEqual(Client(self.p, "cli", "private").view["events"], [])
+
+    def test_repeated_takeovers_do_not_spawn_or_replay(self):
+        a, b = self.c, Client(self.p, "gui")
+        a.control("mode", mode="code")
+        a.start("echo approved >> log", "run")
+        gate = a.pending()
+        pid = a.view["worker"]
+        tickets = {gate["ticket"]}
+        for _ in range(30):
+            b.snapshot()
+            b.takeover()
+            self.assertEqual(b.view["pending"]["operation"], gate["operation"])
+            self.assertEqual(b.view["worker"], pid)
+            self.assertNotIn(b.view["pending"]["ticket"], tickets)
+            tickets.add(b.view["pending"]["ticket"])
+            with self.assertRaises(RpcError):
+                a.decide()
+            a, b = b, a
+        self.assertFalse((self.p.ws / "log").exists())
+        a.decide()
+        a.ended()
+        self.assertEqual((self.p.ws / "log").read_text(), "approved\n")
+
+    def test_route_changes_are_never_implicit(self):
+        p = self.p
+        p.stop()
+        p.env["CORDIACT_API_BASE"] = "http://127.0.0.1:3111/v1"
+        p.run()
+        a = Client(p)
+        a.control("model", provider="api", model="fixture")
+        p.stop()
+        p.env["CORDIACT_API_BASE"] = "http://127.0.0.1:3222/v1"
+        p.run()
+        b = Client(p)
+        with self.assertRaisesRegex(RpcError, "目的地"):
+            b.start("test")
+        self.assertFalse(b.snapshot()["events"])
+        b.control("model", provider="offline", model="")
+        b.start("", "inspect")
+        self.assertIn("notes.txt", b.ended()["text"])
 
 
 if __name__ == "__main__":

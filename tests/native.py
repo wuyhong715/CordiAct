@@ -1,12 +1,16 @@
 """End-to-end handoff using the real Ratatui and Iced clients under Xvfb."""
 import hashlib
+from http.server import ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import subprocess
+import threading
 import time
 import unittest
 
 from screen import capture
+from models import Fixture, repair_reply
 from sessions import BIN, Client, Project, PACKAGE, enable
 from terminal import Terminal
 
@@ -50,14 +54,33 @@ class Window:
         self.process.wait(timeout=5)
 
 
+def pss(pid):
+    for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+        if line.startswith("Pss:"):
+            return int(line.split()[1])
+    raise AssertionError("PSS unavailable")
+
+
 class Handoff(unittest.TestCase):
-    def case(self, sender):
+    def case(self, sender, official=False):
         digests = hashes()
         p = Project()
         self.addCleanup(p.close)
+        if official:
+            self.requests = []
+            self.reply = repair_reply
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+            server.case = self
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            p.env.update(CORDIACT_API_BASE=f"http://127.0.0.1:{server.server_port}/v1")
         p.run()
         setup = Client(p)
-        enable(setup, PACKAGE)
+        if official:
+            setup.control("model", provider="api", model="local-fixture")
+        else:
+            enable(setup, PACKAGE)
         setup.close()
         monitor = Client(p, "test", observe=True)
         monitor.wait(lambda v: not v["controller"])
@@ -73,6 +96,8 @@ class Handoff(unittest.TestCase):
         self.assertEqual(monitor.snapshot()["controller"], sender)
         pid = monitor.view["worker"]
         shots = Path(os.environ.get("CORDIACT_SHOTS", "artifacts/screens"))
+        if official:
+            shots = shots / "official"
         shots.mkdir(parents=True, exist_ok=True)
         if sender == "gui":
             capture(shots / "workbench.png")
@@ -88,6 +113,9 @@ class Handoff(unittest.TestCase):
         approvals = []
         for index in range(4):
             gate = monitor.pending()
+            if not index and official:
+                pid = monitor.view["worker"]
+            self.assertIsNotNone(pid)
             approvals.append(gate["operation"])
             terminal.drain(.75)
             # Hand off once before creating the test and again before editing.
@@ -115,12 +143,32 @@ class Handoff(unittest.TestCase):
             monitor.wait(lambda v: not v["pending"] or v["pending"]["operation"] != gate["operation"])
         last = monitor.ended()
         self.assertEqual(len(set(approvals)), 4)
-        self.assertIn("均通过", last["text"])
+        self.assertIn("复验通过" if official else "均通过", last["text"])
+        if official:
+            self.assertEqual(len(self.requests), 6)
+        rows = [e for e in monitor.view["events"] if e["turn"] == last["turn"]]
+        self.assertEqual(sum("退出码 1" in e["text"] for e in rows), 1)
+        self.assertEqual(sum("退出码 0" in e["text"] for e in rows), 1)
         self.assertIn("if line.strip()", (p.ws / "parser.py").read_text())
         self.assertEqual((p.ws / "notes.txt").read_text(), "unrelated changes\n")
         self.assertEqual(digests, hashes())
         terminal.drain(1)
         capture(shots / f"result-{sender}.png")
+        if os.environ.get("CORDIACT_MEASURE_GUEST") == "1":
+            # An observation for regression tracking. This does not measure AVF.
+            def measure(pids):
+                terminal.drain(30)
+                self.assertEqual(monitor.snapshot()["worker"], pid)
+                return {name: pss(process) for name, process in pids.items()}
+            pids = {"daemon": p.daemon.pid, "agent": pid, "terminal": terminal.process.pid}
+            both = measure({**pids, "gui": gui.process.pid})
+            gui.close()
+            terminal_only = measure(pids)
+            result = {"unit": "KiB PSS", "idle_seconds": 30, "dual": both, "terminal": terminal_only,
+                      "environment": "Debian 13 ARM64 container, Xvfb, installed build", "official": official}
+            (shots / "idle.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(json.dumps(result))
+            return
         if sender == "gui":
             gui.click(82, 476)
             time.sleep(.8)
@@ -131,6 +179,12 @@ class Handoff(unittest.TestCase):
 
     def test_desktop_initiates(self):
         self.case("gui")
+
+    def test_official_terminal_initiates(self):
+        self.case("tui", official=True)
+
+    def test_official_desktop_initiates(self):
+        self.case("gui", official=True)
 
 
 if __name__ == "__main__":

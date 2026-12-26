@@ -636,11 +636,13 @@ impl Studio {
                     ))
                     .push(
                         row![
+                            btn("连接 CordiHost", Tone::Active, Msg::Fill("/cordihost --trust".into())),
                             btn("指定程序", Tone::Light, Msg::Fill("/mcp --trust ".into())),
                             btn("关闭服务", Tone::Light, Msg::Send("/mcp-stop".into()))
                         ]
                         .spacing(7),
-                    );
+                    )
+                    .push(label("在 CordiHost 的 Debian 来宾中启用后，用 /phone 查看工具。手机授权在宿主的「Agent 与目录」中管理。",13.,DIM));
                 "插件管理"
             }
             Pane::Account => {

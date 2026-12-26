@@ -76,6 +76,7 @@ jobs:
           cargo build --release --locked --workspace
       - name: Agent, approvals, interruption, API streaming and local MCP
         run: |
+          python3 tests/wire.py
           python3 tests/sessions.py
           python3 tests/models.py
       - name: Native PTY and X11 clients
@@ -86,6 +87,27 @@ jobs:
         run: |
           python3 scripts/distribute.py
           python3 tests/install.py
+      - name: Test installed package and upstream cordi in Debian 13 with no network
+        if: matrix.machine == 'aarch64'
+        env:
+          CORDIHOST_COMMIT: 00af627661d144baef4deb321a66621de5a0c10f
+        run: |
+          # Only the public upstream CLI is compiled in CI. No Android code
+          # or third-party client is included in the CordiAct distribution.
+          curl --fail --silent --show-error --retry 3 --proto '=https' \
+            "https://raw.githubusercontent.com/wuyhong715/CordiHost/$CORDIHOST_COMMIT/guest/cli/cordi.c" \
+            -o "$RUNNER_TEMP/cordi.c"
+          echo "16f8d36f3de9dcbfd85a6076455ff90ff2aaf8a8c8801b0eedb57f83a8489134  $RUNNER_TEMP/cordi.c" | sha256sum -c -
+          cc -std=c17 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/cordi" "$RUNNER_TEMP/cordi.c"
+          docker build -t cordiact-guest - < tests/guest.Dockerfile
+          mkdir -p artifacts/screens/debian13
+          sudo chown 1000:1000 artifacts/screens/debian13
+          docker run --rm --init --network none --cap-drop ALL --security-opt=no-new-privileges \
+            --memory=1536m --memory-swap=1536m \
+            -v "$RUNNER_TEMP/cordi:/usr/local/bin/cordi:ro" \
+            -v "$PWD/tests:/suite/tests:ro" -v "$PWD/examples/blank-lines:/suite/examples/blank-lines:ro" \
+            -v "$PWD/artifacts/linux-aarch64:/volumes:ro" \
+            -v "$PWD/artifacts/screens/debian13:/evidence" cordiact-guest
       - name: Upload offline Linux volumes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

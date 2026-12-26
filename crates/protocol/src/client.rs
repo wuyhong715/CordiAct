@@ -265,6 +265,17 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
             trust: args == "--trust",
         },
         "mcp-stop" => Command::McpStop,
+        "cordihost" => {
+            ensure!(
+                args == "--trust",
+                "在 CordiHost 的 Debian 来宾内使用 /code 和 /cordihost --trust。将启动本机程序 /usr/local/bin/cordi mcp，手机目录由宿主授权。"
+            );
+            Command::Mcp {
+                program: CORDI.into(),
+                args: vec!["mcp".into()],
+                trust: true,
+            }
+        }
         "mcp" => {
             let Some(params) = args.strip_prefix("--trust ") else {
                 bail!("将以本机用户权限启动程序。用法 /mcp --trust [\"/绝对路径\",\"参数\"]")

@@ -6,6 +6,7 @@ use crate::{
     workspace::Workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
+use cordiact_protocol::CORDI;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, process::Stdio, time::Duration};
 use tokio::{
@@ -22,12 +23,20 @@ pub struct Server {
     writer: ChildStdin,
     methods: BTreeMap<String, (String, Value)>,
     pub source: String,
+    pub cordihost: bool,
 }
 impl Server {
     pub async fn start(workspace: &Workspace, program: &str, args: &[String]) -> Result<Self> {
         ensure!(Path::new(program).is_absolute(), "MCP 服务须使用绝对路径");
         process::validate(program, args)?;
         workspace.check_root()?;
+        let cordihost = program == CORDI && args == ["mcp"];
+        if cordihost {
+            ensure!(
+                Path::new(CORDI).is_file(),
+                "找不到来宾的 /usr/local/bin/cordi。请在支持 Agent 工具的 CordiHost Debian 来宾中连接。"
+            );
+        }
         let mut child = process::command(&workspace.root, program, args)
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
@@ -38,9 +47,20 @@ impl Server {
             writer: child.stdin.take().context("缺少 MCP 管道")?,
             child,
             methods: BTreeMap::new(),
-            source: serde_json::to_string(&(program, args))?,
+            source: serde_json::to_string(
+                &std::iter::once(program)
+                    .chain(args.iter().map(String::as_str))
+                    .collect::<Vec<_>>(),
+            )?,
+            cordihost,
         };
         let initialize=server.rpc("initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"cordiact","version":env!("CARGO_PKG_VERSION")}})).await?;
+        if cordihost {
+            ensure!(
+                initialize["serverInfo"]["name"] == "cordihost",
+                "未识别到 CordiHost MCP 服务"
+            );
+        }
         ensure!(
             matches!(
                 initialize["protocolVersion"].as_str(),
@@ -72,9 +92,26 @@ impl Server {
                         .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
                 "无效的 MCP 工具名"
             );
-            let alias = format!("mcp_{i}");
+            ensure!(
+                !server.methods.values().any(|(n, _)| n == name),
+                "MCP 工具重名"
+            );
+            let alias = if cordihost {
+                ensure!(
+                    name.starts_with("android_") && io::name(name),
+                    "无效的 CordiHost 工具名"
+                );
+                name.to_owned()
+            } else {
+                format!("mcp_{i}")
+            };
             ensure!(t["inputSchema"]["type"] == "object", "工具参数须为对象");
-            let spec = json!({"name":alias,"description":format!("Local MCP tool {}. {}",name,t["description"].as_str().unwrap_or("")),"parameters":t["inputSchema"]});
+            let source = if cordihost {
+                "CordiHost. Use android_dirs for authorized aliases. Local paths are relative to ~/Share. Respect phone confirmations."
+            } else {
+                "Local MCP tool"
+            };
+            let spec = json!({"name":alias,"description":format!("{source} {name}. {}",t["description"].as_str().unwrap_or("")),"parameters":t["inputSchema"]});
             server.methods.insert(alias, (name.to_string(), spec));
         }
         Ok(server)
@@ -85,7 +122,13 @@ impl Server {
     pub fn names(&self) -> Vec<String> {
         self.methods
             .iter()
-            .map(|(alias, (n, _))| format!("{alias} · {n}"))
+            .map(|(alias, (n, _))| {
+                if self.cordihost {
+                    n.clone()
+                } else {
+                    format!("{alias} · {n}")
+                }
+            })
             .collect()
     }
     pub fn target(&self, tool: &str) -> Result<String> {
@@ -115,7 +158,13 @@ impl Server {
             &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
         )
         .await?;
-        timeout(Duration::from_secs(30), async {
+        // Android can wait up to 120 seconds for a foreground confirmation.
+        let seconds = if self.cordihost && method == "tools/call" {
+            180
+        } else {
+            30
+        };
+        timeout(Duration::from_secs(seconds), async {
             for _ in 0..128 {
                 let mut r = io::read_frame(&mut self.reader).await?;
                 if r.get("id").is_none()
