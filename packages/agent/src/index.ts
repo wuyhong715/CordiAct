@@ -19,6 +19,8 @@ import { randomUUIDv7 } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assets, catalogDefault } from "./assets.ts";
+import { ensureModels, MissingModel } from "./loop/catalog.ts";
+export { ensureModels, MissingModel };
 import {
   initialContext,
   instructions,
@@ -172,6 +174,7 @@ export class Agent {
         throw Error("isolation requires a fresh ephemeral thread");
       if (!options.isolated)
         for (const path of input.plugins ?? []) await plugins.load(path);
+      await ensureModels(system, settings);
       history = await History.create(
         system,
         settings,
@@ -203,6 +206,7 @@ export class Agent {
           (!serverFork && history.meta.model) ||
           settings.model ||
           catalogDefault(settings);
+      if (!options.model) throw new MissingModel();
       if (options.launch && !options.isolated) {
         const { source, threadSource, explicit = [] } = options.launch;
         if (!input.resume || input.resume.fork) {

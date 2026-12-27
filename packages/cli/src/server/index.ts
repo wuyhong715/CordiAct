@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
   Catalog,
+  ensureModels,
   Receipts,
   eligibleThread,
   hookList,
@@ -344,6 +345,7 @@ class Server {
       if (!name.trim() || /[\r\n]/.test(name + version))
         throw Error("invalid clientInfo");
       this.host.originator = name;
+      this.settings.catalogOriginator = name;
       const caps = record(p.capabilities) ? p.capabilities : {};
       rpc.experimental = caps.experimentalApi === true;
       if (Array.isArray(caps.optOutNotificationMethods))
@@ -471,6 +473,7 @@ class Server {
           );
         return answer({ data: collaborationModes });
       case "model/list":
+        await ensureModels(this.system, this.settings);
         return answer(models(p, this.settings));
       case "account/read":
         return this.accounts.read(p);

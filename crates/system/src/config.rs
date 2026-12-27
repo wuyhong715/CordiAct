@@ -60,6 +60,7 @@ pub struct Settings {
     pub endpoint: Option<String>,
     pub key_env: Option<String>,
     pub usage: Option<(String, String)>,
+    pub catalog_url: Option<String>,
     pub retries: u64,
     pub idle_ms: u64,
     pub resolved: Arc<Resolved>,
@@ -466,6 +467,24 @@ impl Settings {
             }
             (Some(url), key)
         };
+        // Catalog credentials must stay with the selected provider. Preserve gateway
+        // routing query parameters, but reject embedded credentials and fragments.
+        let catalog_url = match (&base_url, &p["model_catalog_url"]) {
+            (_, _) if model_catalog.is_some() => None,
+            (_, Value::Null) => None,
+            (Some(base), Value::String(raw)) => {
+                let url = Url::parse(raw).context("invalid model_catalog_url")?;
+                ensure!(
+                    url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                        && url.origin() == Url::parse(base)?.origin(),
+                    "model_catalog_url must have the same origin as the model provider"
+                );
+                Some(url.into())
+            }
+            _ => anyhow::bail!("invalid model_catalog_url"),
+        };
         let usage = match (&base_url, &p["usage_url"]) {
             (_, Value::Null) => None,
             (Some(base), Value::String(raw)) => {
@@ -532,6 +551,7 @@ impl Settings {
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;
         let public = json!({
             "root":root, "home":home, "trusted":trusted,"modelCatalog":model_catalog,
+            "providerCatalog":catalog_url.is_some(),
             "untrusted":saved_trust == Some(false) || project == Some(false),
             "service_tier":c["service_tier"],"search_options":c["tools"]["web_search"],
             "model":if init.oss {json!(if name=="ollama" {"gpt-oss:20b"} else {"openai/gpt-oss-20b"})} else {c["model"].clone()}, "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],
@@ -573,6 +593,7 @@ impl Settings {
             mcp: Arc::new(mcp),
             endpoint: base_url,
             key_env,
+            catalog_url,
             usage,
             selection: Arc::new(permissions),
             workspaces,

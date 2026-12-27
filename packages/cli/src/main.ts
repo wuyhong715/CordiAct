@@ -7,6 +7,8 @@ import {
   Agent,
   appHome,
   assets,
+  ensureModels,
+  catalogModels,
   errorText,
   listSessions,
   findSession,
@@ -156,6 +158,24 @@ async function start(
     return login(system, args, terminal, signal);
   const originalSystem = system;
   let c = await system.call<Settings>("initialize", init, signal);
+  if (args.route === "debug models" || args.command === "models")
+    await ensureModels(system, c, signal);
+  if (args.command === "models") {
+    const rows = catalogModels(c)
+      .filter((m) => m.visibility === "list")
+      .map((m) => ({
+        id: m.slug,
+        name: m.display_name,
+        effort: m.default_reasoning_level,
+        context_window: m.context_window,
+        tool_mode: m.tool_mode ?? "direct",
+      }));
+    if (args.v.json) print(rows);
+    else
+      for (const m of rows)
+        print(m.id.padEnd(24) + m.effort.padEnd(10) + m.context_window);
+    return;
+  }
   if (args.route === "debug models")
     return void print(c.modelCatalog ?? modelCatalog());
   if (command === "sandbox") return sandbox(args, system, signal);
@@ -607,22 +627,6 @@ async function main() {
   }
   if (args.route === "debug models" && args.v.bundled)
     return void print(modelCatalog());
-  if (args.command === "models") {
-    const rows = assets.models
-      .filter((m) => m.visibility === "list")
-      .map((m) => ({
-        id: m.slug,
-        name: m.display_name,
-        effort: m.default_reasoning_level,
-        context_window: m.context_window,
-        tool_mode: m.tool_mode ?? "direct",
-      }));
-    if (args.v.json) print(rows);
-    else
-      for (const m of rows)
-        print(m.id.padEnd(24) + m.effort.padEnd(10) + m.context_window);
-    return;
-  }
   if (
     args.route === "app-server generate-json-schema" ||
     args.route === "app-server generate-ts"
@@ -663,6 +667,7 @@ async function main() {
       "sandbox",
       "sessions",
       "doctor",
+      "models",
       "plugins",
       "plugin",
       "skills",

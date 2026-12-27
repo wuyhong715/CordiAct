@@ -9,6 +9,7 @@ import {
   Agent,
   Receipts,
   InvalidReview,
+  MissingModel,
   InvalidFork,
   dynamicCatalog,
   reviewHint,
@@ -280,6 +281,7 @@ export class Session {
           optional(p.permissions) ??
           (p.sandbox == null ? defaults.permission_profile : undefined),
       });
+      config.catalogOriginator = host.originator;
       if (p.disabledPluginIds != null)
         config.disabledPluginIds = disabledPlugins(p.disabledPluginIds);
       if (isolated) {
@@ -363,7 +365,8 @@ export class Session {
     } catch (e) {
       await agent?.close();
       await system.close();
-      if (e instanceof InvalidFork) throw new RpcError(-32600, e.message);
+      if (e instanceof InvalidFork || e instanceof MissingModel)
+        throw new RpcError(-32600, e.message);
       throw e;
     }
   }

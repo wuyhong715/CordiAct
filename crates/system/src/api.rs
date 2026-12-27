@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/cli/src/login.rs and
 // codex-rs/codex-api/src/endpoint/responses.rs (Apache-2.0).
+pub(super) mod catalog;
 pub(super) mod usage;
 use crate::{Host, Reply, config::Settings, websocket};
 use anyhow::{Context, Result, bail, ensure};

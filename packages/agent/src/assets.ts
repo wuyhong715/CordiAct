@@ -133,9 +133,7 @@ export function catalogModels(c?: Source) {
 }
 export function catalogDefault(c?: Source) {
   const rows = catalogModels(c);
-  return (
-    (rows.find((m) => m.visibility === "list") ?? rows[0])?.slug ?? defaultModel
-  );
+  return (rows.find((m) => m.visibility === "list") ?? rows[0])?.slug ?? "";
 }
 export function modelInfo(slug: string, c?: Source): Model {
   const choices = c?.modelCatalog

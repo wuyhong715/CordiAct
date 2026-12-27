@@ -54,7 +54,24 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        self.send_error(404)
+        callback=getattr(self.server,"catalog",None)
+        if callback is None:
+            self.send_error(404)
+            return
+        try:
+            status,headers,body=callback(self.path,self.headers)
+            self.send_response(status)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(body)))
+            for key,value in headers.items():
+                self.send_header(key,value)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError,ConnectionResetError):
+            pass
+        except BaseException as e:
+            self.server.exceptions.append(e)
+            self.send_error(500)
 
     def do_POST(self):
         try:

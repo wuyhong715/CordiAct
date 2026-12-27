@@ -247,6 +247,8 @@ export interface SkillSelection {
 export interface Settings {
   modelCatalog?: import("./assets.ts").ModelCatalog | null;
   chatgptCatalog?: boolean;
+  providerCatalog?: boolean;
+  catalogOriginator?: string;
   skills?: {
     include_instructions?: boolean;
     bundled?: { enabled: boolean };

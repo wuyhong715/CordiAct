@@ -137,6 +137,9 @@ impl Host {
                 };
                 storage::edit(&self.home, &self.root, main.as_deref(), method, params)
             }
+            "models/cache" | "models/fetch" => {
+                api::catalog::read(&self.home, config, params, req.method == "models/fetch").await
+            }
             "account/limits" => api::usage::read(&self.home, config).await,
             "memory/scope" => api::memory_scope(&self.home, config).await,
             "redact" => {
