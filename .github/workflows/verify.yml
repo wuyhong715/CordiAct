@@ -161,6 +161,7 @@ jobs:
           /usr/bin/python3 tests/workspaces.py
           /usr/bin/python3 tests/environments.py
           /usr/bin/python3 tests/commands.py
+          /usr/bin/python3 tests/user_shell.py
           /usr/bin/python3 tests/background.py
           /usr/bin/python3 tests/guardian.py
           /usr/bin/python3 tests/recorded_reviews.py

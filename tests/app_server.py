@@ -33,6 +33,7 @@ SPECIAL = {
     "account/login/start": "v2/LoginAccountResponse",
     "account/login/cancel": "v2/CancelLoginAccountResponse",
     "account/logout": "v2/LogoutAccountResponse",
+    "item/commandExecution/outputDelta":"v2/CommandExecutionOutputDeltaNotification",
     "item/plan/delta": "v2/PlanDeltaNotification",
     "item/agentMessage/delta": "v2/AgentMessageDeltaNotification",
     "item/reasoning/summaryPartAdded":"v2/ReasoningSummaryPartAddedNotification",

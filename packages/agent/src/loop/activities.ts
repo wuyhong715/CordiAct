@@ -17,6 +17,9 @@ export function activity(
         id,
         status,
         command: item.command,
+        ...(item.userShell
+          ? { userShell: item.userShell, durationMs: item.durationMs }
+          : {}),
         aggregated_output: item.aggregated_output,
         exit_code: item.exit_code,
         cwd: details?.cwd,

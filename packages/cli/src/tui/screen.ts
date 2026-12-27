@@ -501,6 +501,19 @@ export class Screen extends Terminal {
       this.#popupIndex = 0;
       this.#hold = 0;
       if (busy) {
+        const agent = this.#agent;
+        const active = agent?.shellTurnId;
+        if (agent && active && name === "enter" && value.startsWith("!")) {
+          void this.confirmUserCommand(agent, value, this.#signal)
+            .then((request) => {
+              if (!request) return;
+              if (this.#agent !== agent || agent.shellTurnId !== active)
+                return this.notice("原回合已结束，命令未执行");
+              agent.attachUserCommand(request, active);
+            })
+            .catch((e) => this.notice(errorText(e)));
+          return;
+        }
         if (
           name === "enter" &&
           this.#agent &&
@@ -513,7 +526,11 @@ export class Screen extends Terminal {
           );
           return;
         }
-        if (name === "tab" || value.trimStart().startsWith("/"))
+        if (
+          name === "tab" ||
+          value.trimStart().startsWith("/") ||
+          value.startsWith("!")
+        )
           this.#queue.push(value);
         else this.#steer.push(value);
         this.#flash(name === "tab" ? "已加入下一轮" : "已等待发送");
@@ -967,6 +984,14 @@ export class Screen extends Terminal {
     }
     this.#schedule();
   }
+  override commandDelta(id: string, delta: string) {
+    const block = this.#tools.get(id);
+    if (block) {
+      block.text = (block.text + safe(delta)).slice(-16000);
+      block.cache = undefined;
+      this.#schedule();
+    }
+  }
   override delta(value: string) {
     this.#status = "输出中";
     this.#stream ??= this.#append({ kind: "assistant", text: "" });
@@ -1065,10 +1090,11 @@ export class Screen extends Terminal {
       });
       this.#tools.set(item.id, block);
     }
-    block.text =
-      mark + label + (failed && detail ? "\n" + detail.slice(-360) : "");
+    block.text = item.userShell
+      ? mark + label + "\n" + safe(detail)
+      : mark + label + (failed && detail ? "\n" + detail.slice(-360) : "");
     block.tone = failed ? "error" : undefined;
-    block.detail = detail;
+    block.detail = item.userShell ? undefined : detail;
     block.cache = undefined;
     this.#status = done ? "思考中" : "运行中  " + line(label).slice(0, 46);
   }

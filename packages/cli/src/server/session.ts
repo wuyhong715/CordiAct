@@ -160,7 +160,7 @@ export class Session {
   #job?: Promise<void>;
   #cancel?: AbortController;
   #ephemeral: boolean;
-  #reviewing = false;
+  #localTask?: "review" | "shell";
   #assessing = false;
   private constructor(
     system: System,
@@ -557,14 +557,61 @@ export class Session {
         },
         reviewThreadId: this.id,
       };
+    return this.#local(current, response, "review", (signal) =>
+      this.agent.review(target, signal, current.id),
+    );
+  }
+  async shell(p: Dict, host: Host) {
+    const command = string(p.command, "command").trim();
+    if (!command) throw new RpcError(-32600, "command must not be empty");
+    if (command.includes("\0")) throw new RpcError(-32602, "invalid command");
+    const timeoutMs = p.timeoutMs == null ? undefined : Number(p.timeoutMs);
+    if (
+      timeoutMs != null &&
+      (typeof p.timeoutMs !== "number" ||
+        !Number.isSafeInteger(timeoutMs) ||
+        timeoutMs < 0 ||
+        timeoutMs > 2147483647)
+    )
+      throw new RpcError(
+        -32602,
+        "thread/shellCommand timeoutMs must be non-negative, got " +
+          String(p.timeoutMs),
+      );
+    const { options } = this.agent.state;
+    if (options.isolated || options.noEnvironment)
+      throw new RpcError(-32600, "shell is unavailable in this session");
+    const request = {
+      command,
+      timeoutMs,
+      binary: host.binary,
+      init: host.args.init,
+    };
+    const active = this.agent.shellTurnId;
+    if (active && active === this.ui.active?.id) {
+      const acknowledged = Promise.withResolvers<void>();
+      this.agent.attachUserCommand(request, active, acknowledged.promise);
+      return answer({}, acknowledged.resolve);
+    }
+    await this.ready();
+    const current = turn(randomUUIDv7());
+    return this.#local(current, {}, "shell", (signal) =>
+      this.agent.userCommand(request, signal, current.id),
+    );
+  }
+  #local<T>(
+    current: ReturnType<typeof turn>,
+    response: T,
+    kind: "review" | "shell",
+    execute: (signal: AbortSignal) => Promise<unknown>,
+  ) {
     this.ui.active = current;
-    this.#reviewing = true;
+    this.#localTask = kind;
     const controller = new AbortController();
     this.#cancel = controller;
     const from = this.ui.turns.length;
     return answer(response, () => {
-      this.#job = this.agent
-        .review(target, controller.signal, current.id)
+      this.#job = execute(controller.signal)
         .then(
           () => {},
           (e) => {
@@ -583,12 +630,13 @@ export class Session {
         .finally(() => {
           this.#cancel = undefined;
           this.#job = undefined;
-          this.#reviewing = false;
+          this.#localTask = undefined;
         });
     });
   }
   steer(p: Dict) {
-    if (this.#reviewing) throw Error("cannot steer an active review");
+    if (this.#localTask)
+      throw Error("cannot steer an active " + this.#localTask);
     if (!this.ui.active || this.ui.active.id !== p.expectedTurnId)
       throw Error("turn id does not match an active turn");
     const values = inputItems(p.input);

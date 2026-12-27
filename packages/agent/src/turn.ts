@@ -53,6 +53,7 @@ export class Turn {
   readonly state: SessionState;
   readonly signal: AbortSignal;
   initial?: InputItem;
+  auxiliary?: import("./loop/user-shell.ts").AuxiliaryCommands;
   explicitSkills: import("./types.ts").SkillSelection[] = [];
   currentInputs = 1;
   router!: Router;

@@ -225,6 +225,10 @@ export class Terminal implements Interaction {
     if (answer === keep) return { fresh: false, markdown };
     if (!options.side && answer === fresh) return { fresh: true, markdown };
   }
+  commandDelta(_id: string, delta: string) {
+    process.stderr.write(safe(delta));
+    this.#partial = true;
+  }
   delta(s: string) {
     if (!this.args.interactive) return;
     if (!this.#streamed) process.stderr.write("\n" + this.accent("◆ "));
@@ -282,7 +286,9 @@ export class Terminal implements Interaction {
     if (item.type === "command_execution") {
       if (start)
         process.stderr.write(this.muted("  $ " + line(item.command)) + "\n");
-      if (end && item.status === "failed")
+      if (end && item.userShell && item.exit_code !== -1)
+        this.notice("  退出码  " + item.exit_code);
+      else if (end && item.status === "failed")
         this.notice(
           "  × " +
             (item.exit_code ?? "已拒绝") +
@@ -415,6 +421,36 @@ export class Terminal implements Interaction {
     if (!this.args.interactive) return;
     return terminalInput(request, signal, this.ask.bind(this), line);
   }
+  async confirmUserCommand(agent: Agent, input: string, signal: AbortSignal) {
+    const command = input.slice(1).trim();
+    if (!command) throw Error("请在 ! 后输入本地命令");
+    if (command !== safe(command))
+      throw Error("命令包含无法安全显示的控制字符");
+    if (agent.state.options.noEnvironment)
+      throw Error("当前会话没有本地执行环境");
+    // A model response, a Guardian review or a slash command expansion
+    // cannot authorize a direct user command.
+    const confirmed = await this.approve(
+      {
+        kind: "command",
+        title: "直接执行本地命令",
+        userOnly: true,
+        unsandboxed: true,
+        detail: agent.state.settings.root + "\n" + command,
+        explanation: "命令和输出将加入对话并在后续请求中发送给模型。",
+      },
+      signal,
+    );
+    if (!confirmed) {
+      this.notice("已取消本地命令");
+      return;
+    }
+    return {
+      binary: process.env.CORDIACT_SYSTEM!,
+      init: this.args.init,
+      command,
+    };
+  }
   async approve(req: ApprovalRequest, signal: AbortSignal) {
     if (!this.args.interactive) return false;
     const label = req.unsandboxed ? "将允许访问沙盒外的文件与网络" : "操作确认";
@@ -527,6 +563,7 @@ export class Terminal implements Interaction {
         this.notice("已停止当前会话的后台终端");
         break;
       case "/help":
+        this.notice("  !命令  手动确认后在沙盒外执行，结果加入后续对话");
         for (const [key, hint] of hints)
           this.notice("  " + key!.padEnd(20) + hint);
         break;

@@ -422,6 +422,17 @@ async function start(
           terminal.header(current);
           continue;
         }
+        if (!openSide && input.startsWith("!")) {
+          const command = await terminal.confirmUserCommand(
+            current,
+            input,
+            active,
+          );
+          if (!command) continue;
+          terminal.begin(input, stop);
+          await current.userCommand(command, active);
+          continue;
+        }
         const review =
           !openSide && /^\/review(\s|$)/.test(input.trim())
             ? slashReview(input)

@@ -1,5 +1,6 @@
 // Port of Codex rust-v0.180.0 thread-store/src/local/paginated_fork.rs
 // and core/src/thread_rollout_truncation.rs (Apache-2.0).
+import { message, text } from "./context.ts";
 import { record, type Dict, type InputItem } from "../types.ts";
 
 export type ForkBoundary = { mode: "before" | "through"; turnId: string };
@@ -17,6 +18,9 @@ export function startOfTurn(rows: Dict[], turnId: string) {
     return e?.type === "task_started" && e.turn_id === turnId;
   });
   if (index < 1) throw new InvalidFork("turn not found: " + turnId);
+  const shell = event(rows[index])?.user_shell_command;
+  if (typeof shell === "string")
+    return { index, cut: index, input: message("user", text("!" + shell)) };
   // Our recorder writes the original input just before task_started. Steers,
   // reference messages, model-generated calls and skills aren't boundaries.
   const input = rows[index - 1];
@@ -27,12 +31,12 @@ export function startOfTurn(rows: Dict[], turnId: string) {
     input.payload.role !== "user"
   )
     throw new InvalidFork("missing turn input boundary");
-  return { index, input: input.payload as InputItem };
+  return { index, cut: index - 1, input: input.payload as InputItem };
 }
 
 export function forkPrefix(rows: Dict[], { mode, turnId }: ForkBoundary) {
-  const { index } = startOfTurn(rows, turnId);
-  if (mode === "before") return rows.slice(0, index - 1);
+  const { index, cut } = startOfTurn(rows, turnId);
+  if (mode === "before") return rows.slice(0, cut);
   for (let i = index + 1; i < rows.length; i++) {
     const e = event(rows[i]);
     if (!e) continue;

@@ -359,6 +359,7 @@ function transcript(rows: Dict[]) {
         )
           input = current.messages.pop();
       }
+      if (typeof p.user_shell_command === "string") input = undefined;
       if (typeof p.review_hint === "string")
         input = message("user", text("/review " + p.review_hint));
       current = {
@@ -881,8 +882,8 @@ export class History {
       throw Error("ephemeral threads do not support thread/revert");
     if (!this.#file) throw Error("turn not found: " + beforeTurnId);
     const rows = await readRows(this.#path);
-    const { index, input } = startOfTurn(rows, beforeTurnId);
-    const prefix = rows.slice(1, index - 1);
+    const { cut, input } = startOfTurn(rows, beforeTurnId);
+    const prefix = rows.slice(1, cut);
     const first = !prefix.some(
       (r) =>
         r.type === "event_msg" &&

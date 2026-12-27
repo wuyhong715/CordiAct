@@ -528,6 +528,7 @@ class Server {
         "thread/prepareApprovedPlan",
         "thread/inject_items",
         "thread/guardianReview",
+        "thread/shellCommand",
         "thread/backgroundTerminals/list",
         "thread/backgroundTerminals/terminate",
         "thread/backgroundTerminals/clean",
@@ -553,6 +554,7 @@ class Server {
     }
     if (!s) return childAction(child!, method, p);
     if (method === "thread/guardianReview") return s.guardianReview(p);
+    if (method === "thread/shellCommand") return s.shell(p, this.host);
     if (method === "thread/inject_items") {
       await s.ready();
       const { history, settings } = s.agent.state;

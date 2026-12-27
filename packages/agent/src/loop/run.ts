@@ -207,6 +207,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
       turn.options.planMode,
     );
     started = true;
+    turn.auxiliary?.start();
     let compacted = false;
     let empty = 0;
     for (let step = 0; ; step++) {
@@ -261,7 +262,9 @@ export async function runTurn(turn: Turn, input: Content[]) {
       history.items.push(...changed);
       if (priorGoal === "active" || changed.length) await history.saveGoal();
       else if (calls.length) await history.flush();
+      const commands = await turn.auxiliary?.drain();
       const mail = turn.state.group.drain(history.id);
+      if (commands) mail.push(...commands);
       history.markContext(mail);
       for (const input of turn.ui.drain?.() ?? [])
         mail.push(message("user", ...input));
@@ -275,6 +278,8 @@ export async function runTurn(turn: Turn, input: Content[]) {
         !mail.length &&
         !changed.length
       ) {
+        if (turn.auxiliary) turn.auxiliary.accepting = false;
+        turn.signal.throwIfAborted();
         if (!turn.last && items.length === 0)
           throw Error("empty Responses result");
         break;
@@ -296,7 +301,12 @@ export async function runTurn(turn: Turn, input: Content[]) {
     return turn.last;
   } catch (e) {
     const reason = turn.signal.aborted ? interrupted : errorText(e);
+    const commands = await turn.auxiliary?.close();
     if (started) {
+      if (commands?.length) {
+        history.markContext(commands);
+        history.items.push(...commands);
+      }
       history.items = normalize(history.items);
       await history
         .flush({ type: "turn_aborted", turn_id: turn.id, reason })

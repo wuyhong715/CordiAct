@@ -101,6 +101,7 @@ export type SummaryEvent = { id: string } & (
   | { type: "complete"; parts: string[] }
 );
 export interface DisplayDetails {
+  userShell?: boolean;
   agentActivity?: boolean;
   processId?: string;
   mcp?: { readOnlyHint?: boolean; meta?: unknown };
@@ -128,6 +129,7 @@ export interface Interaction {
     nickname: string,
   ): Interaction;
   childInput?(task: string): void;
+  commandDelta?(itemId: string, delta: string): void;
   agentActivity?(
     item: Extract<
       import("@codex-v2/ThreadItem").ThreadItem,

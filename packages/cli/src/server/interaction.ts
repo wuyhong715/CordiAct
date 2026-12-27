@@ -266,6 +266,14 @@ export class ThreadUI implements Interaction {
       return [text(value)];
     });
   }
+  commandDelta(itemId: string, delta: string) {
+    if (this.active)
+      this.rpc.notify("item/commandExecution/outputDelta", {
+        ...this.ids,
+        itemId,
+        delta,
+      });
+  }
   notice(value: string) {
     this.rpc.notify("warning", {
       message: value,
@@ -288,7 +296,7 @@ export class ThreadUI implements Interaction {
     } else if (e.type === "error") {
       this.#error = e.message;
     } else if (e.type === "turn.completed" || e.type === "turn.failed") {
-      if (e.type === "turn.completed") {
+      if (e.type === "turn.completed" && !info?.details?.userShell) {
         addUsage(this.cumulative, e.usage);
         const { settings, options } = this.agent.state;
         const window =
@@ -388,7 +396,12 @@ export class ThreadUI implements Interaction {
       threadId: this.id,
       turn: {
         ...t,
-        itemsView: "summary",
+        itemsView:
+          t.items.length === 1 &&
+          t.items[0]?.type === "commandExecution" &&
+          t.items[0].source === "userShell"
+            ? "notLoaded"
+            : "summary",
         items: t.items.filter((i) => i.type === "agentMessage").slice(-1),
       },
     });

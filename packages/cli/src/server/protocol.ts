@@ -389,13 +389,20 @@ export function fromEvent(
         command,
         cwd,
         processId: null,
-        source: "unifiedExecStartup",
+        source: item.userShell ? "userShell" : "unifiedExecStartup",
         status,
-        commandActions: [{ type: "unknown", command }],
+        commandActions: [
+          {
+            type: "unknown",
+            command:
+              typeof item.userShell === "string" ? item.userShell : command,
+          },
+        ],
         aggregatedOutput:
           status === "inProgress" ? null : String(item.aggregated_output ?? ""),
         exitCode: typeof item.exit_code === "number" ? item.exit_code : null,
-        durationMs: null,
+        durationMs:
+          typeof item.durationMs === "number" ? item.durationMs : null,
       };
     }
     case "file_change":

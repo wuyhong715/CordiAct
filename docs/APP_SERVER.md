@@ -76,6 +76,18 @@
 
 `thread/settings/update` 还可更新 `model`、`effort`、`summary`、`serviceTier`、协作模式和权限。当前实现要求没有活动回合，拒绝并发更改。生效后使用 `thread/settings/updated` 读取设置快照。
 
+## 用户直接运行的命令
+
+**仅限可信客户端。** `thread/shellCommand` 代表用户亲自发起的本机操作，在模型沙盒外运行。即使线程使用只读档位或 `approvalPolicy: "never"`，服务也不会再请求模型审批或弹出确认。编辑器应先展示命令与工作目录，向用户说明权限和数据去向并取得明确同意。不要把这个方法映射成模型工具，也不要自动执行模型、项目文件或插件返回的字符串。
+
+```json
+{"id":20,"method":"thread/shellCommand","params":{"threadId":"THREAD_ID","command":"git status --short","timeoutMs":10000}}
+```
+
+成功接收时返回 `{}`。空闲时启动一个独立回合，无需模型调用。活动的模型回合接收命令后，复用原 `turnId`，命令完成后将结果交给后续采样。通过 `item/started` 与 `item/completed` 中的 `commandExecution` 识别 `source: "userShell"`，按 `itemId` 合并 `item/commandExecution/outputDelta` 的 UTF-8 文本。请以完成事件中的状态和退出码判断执行结果。可用 `turn/interrupt` 中断整个回合。默认超时一小时，单条命令最多收集 1 MiB 输出，活动回合最多同时执行 8 条。隔离线程和未选择本地环境的线程拒绝此方法。
+
+命令和结果会记入对话，后续模型请求可见。恢复和分叉只读取历史，不重放执行。需要命令与对话隔离时使用 `command/exec`，自行设置并核对沙盒策略。
+
 ## 子代理线程
 
 `thread/loaded/list` 包含本次连接中仍存活的子线程。用 `thread/read`、`thread/turns/list` 或 `thread/items/list` 读取子线程。子回合的 `threadId` 指向子线程，`turn.rootTurnId` 关联主回合。编辑器要按线程和回合 ID 分发通知，子任务先完成不代表主任务完成。
@@ -194,6 +206,7 @@
 | 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |
 | 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout` |
 | 后台终端 | `thread/backgroundTerminals/list`、`thread/backgroundTerminals/terminate`、`thread/backgroundTerminals/clean`（实验） |
+| 用户命令 | `thread/shellCommand`，客户端须确认沙盒外执行 |
 | 独立命令 | `command/exec`、`command/exec/write`、`command/exec/resize`、`command/exec/terminate` |
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
 | 历史与归档 | `thread/items/list`、`thread/name/set`、`thread/revert`、`thread/archive`、`thread/unarchive` |

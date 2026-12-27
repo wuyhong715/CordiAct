@@ -23,6 +23,11 @@ import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
 import type { Requests } from "./system.ts";
+import {
+  userShell,
+  AuxiliaryCommands,
+  type UserCommand,
+} from "./loop/user-shell.ts";
 import { approvedPlan } from "./loop/approved-plan.ts";
 export { InvalidPlan } from "./loop/approved-plan.ts";
 import { temporarySide } from "./loop/side.ts";
@@ -81,6 +86,7 @@ export function defaults() {
   plugins.provide("review", reviewTask);
   plugins.provide("side", temporarySide);
   plugins.provide("approved-plan", approvedPlan);
+  plugins.provide("user-shell", userShell);
   plugins.provide("memories", startMemories);
   plugins.tools("codex-shell", shellTools);
   plugins.tools("codex-permissions", permissionTools);
@@ -121,6 +127,7 @@ interface OpenSession {
 export class Agent {
   readonly state: SessionState;
   #busy = false;
+  #live?: Turn;
   private constructor(state: SessionState) {
     this.state = state;
   }
@@ -192,6 +199,43 @@ export class Agent {
       throw e;
     }
   }
+  get shellTurnId() {
+    const turn = this.#live;
+    return turn?.auxiliary?.accepting && !turn.signal.aborted
+      ? turn.id
+      : undefined;
+  }
+  attachUserCommand(
+    request: UserCommand,
+    id: string,
+    acknowledged?: Promise<void>,
+  ) {
+    const turn = this.#live;
+    if (!turn?.auxiliary || turn.id !== id)
+      throw Error("turn is no longer active");
+    turn.auxiliary.add(turn, request, acknowledged);
+  }
+  #sampleLoop(turn: Turn, content: Content[]) {
+    this.#live = turn;
+    if (
+      turn.options.interactive &&
+      !turn.options.isolated &&
+      !turn.options.noEnvironment
+    )
+      turn.auxiliary = new AuxiliaryCommands();
+    return turn.state.plugins.get("loop")(turn, content);
+  }
+  async userCommand(
+    request: UserCommand,
+    signal: AbortSignal,
+    turnId?: string,
+  ) {
+    return this.#run(
+      signal,
+      (turn) => turn.state.plugins.get("user-shell")(turn, request),
+      turnId,
+    );
+  }
   async preparePlan(markdown: string, path?: string) {
     if (this.#busy) throw Error("a turn is already active");
     this.#busy = true;
@@ -233,6 +277,7 @@ export class Agent {
     try {
       return await fn(new Turn(this.state, signal, turnId));
     } finally {
+      this.#live = undefined;
       this.#busy = false;
     }
   }
@@ -269,7 +314,7 @@ export class Agent {
       signal,
       async (turn) => {
         turn.explicitSkills = explicit;
-        let result = await turn.state.plugins.get("loop")(turn, content);
+        let result = await this.#sampleLoop(turn, content);
         const { history, settings, options } = this.state;
         let remaining = options.maxSteps;
         while (
@@ -280,7 +325,7 @@ export class Agent {
           if (remaining !== undefined) remaining -= turn.steps;
           const nextOptions = { ...options, maxSteps: remaining };
           turn = new Turn({ ...this.state, options: nextOptions }, signal);
-          result = await turn.state.plugins.get("loop")(turn, [
+          result = await this.#sampleLoop(turn, [
             text(continuation(history.goal)),
           ]);
         }
