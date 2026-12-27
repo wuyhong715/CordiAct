@@ -13,6 +13,7 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
   cordiact [exec] review [--uncommitted | --base 分支 | --commit SHA]
   cordiact login [status | --device-auth | --with-api-key]
   cordiact logout
+  cordiact app-server [--listen stdio://]   编辑器协议 v2
   cordiact mcp list | get 名称 | remove 名称
   cordiact mcp add 名称 [--env 键=值] -- 程序 [参数...]
   cordiact mcp add 名称 --url 地址 [--bearer-token-env-var 环境变量]
@@ -83,6 +84,7 @@ export function parse(argv: string[]) {
       title: str,
       env: { ...str, multiple: true },
       url: str,
+      listen: str,
       "bearer-token-env-var": str,
       enable: { ...str, multiple: true },
       disable: { ...str, multiple: true },
@@ -99,6 +101,7 @@ export function parse(argv: string[]) {
       : [
           "login",
           "mcp",
+          "app-server",
           "logout",
           "models",
           "sessions",

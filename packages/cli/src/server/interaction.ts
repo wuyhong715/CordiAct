@@ -1,0 +1,359 @@
+// Adapted from OpenAI Codex rust-v0.180.0 app-server/src/bespoke_event_handling.rs
+// and app-server-protocol/src/protocol/v2 (Apache-2.0).
+import { randomUUIDv7 } from "node:crypto";
+import type { Thread } from "@codex-v2/Thread";
+import type { Turn } from "@codex-v2/Turn";
+import type { ThreadItem } from "@codex-v2/ThreadItem";
+import type { UserInput } from "@codex-v2/UserInput";
+import type { ToolRequestUserInputParams } from "@codex-v2/ToolRequestUserInputParams";
+import {
+  addUsage,
+  interrupted as interruptionMessage,
+  zeroUsage,
+  record,
+  modelInfo,
+  text,
+  type Agent,
+  type Interaction,
+  type ApprovalRequest,
+  type Dict,
+  type ThreadEvent,
+} from "@cordiact/agent";
+import type { Connection } from "./connection.ts";
+import {
+  assistant,
+  describe,
+  fromEvent,
+  goal,
+  turn,
+  usage,
+} from "./protocol.ts";
+
+export class ThreadUI implements Interaction {
+  readonly rpc: Connection;
+  readonly originator: string;
+  readonly turns: Turn[] = [];
+  readonly cumulative = zeroUsage();
+  readonly waiting = new Set<"waitingOnApproval" | "waitingOnUserInput">();
+  readonly #pending = new Map<string, ThreadItem>();
+  readonly #messages: string[] = [];
+  #startTime = 0;
+  #updated?: number;
+  #answer?: string;
+  readonly #streamIds = new Set<string>();
+  #error?: string;
+  #goal?: string;
+  agent!: Agent;
+  input: UserInput[] = [];
+  active?: Turn;
+  constructor(rpc: Connection, originator: string) {
+    this.rpc = rpc;
+    this.originator = originator;
+  }
+  get id() {
+    return this.agent.id;
+  }
+  get status(): Thread["status"] {
+    return this.active
+      ? { type: "active", activeFlags: [...this.waiting] }
+      : { type: "idle" };
+  }
+  get ids() {
+    return { threadId: this.id, turnId: this.active?.id };
+  }
+  describe(include = true) {
+    const { history, settings, options } = this.agent.state;
+    return describe(
+      settings,
+      { ...history.meta, model: options.model },
+      history.path,
+      this.originator,
+      include ? (this.active ? [...this.turns, this.active] : this.turns) : [],
+      this.status,
+      this.#updated,
+    );
+  }
+  changed() {
+    this.rpc.notify("thread/status/changed", {
+      threadId: this.id,
+      status: this.status,
+    });
+  }
+  notifyGoal() {
+    const g = goal(this.agent.state.history.goal);
+    if (this.#goal === JSON.stringify(g)) return;
+    if (g)
+      this.rpc.notify("thread/goal/updated", {
+        ...this.ids,
+        turnId: this.active?.id ?? null,
+        goal: g,
+      });
+    else if (this.#goal)
+      this.rpc.notify("thread/goal/cleared", { threadId: this.id });
+    this.#goal = JSON.stringify(g);
+  }
+  #start(item: ThreadItem) {
+    const startedAtMs = Date.now();
+    item = { ...item, startedAtMs, completedAtMs: null };
+    this.#pending.set(item.id, item);
+    this.rpc.notify("item/started", { ...this.ids, item, startedAtMs });
+  }
+  #end(item: ThreadItem) {
+    if (!this.#pending.has(item.id)) this.#start(item);
+    const completedAtMs = Date.now();
+    const startedAtMs =
+      this.#pending.get(item.id)?.startedAtMs ?? completedAtMs;
+    this.#pending.delete(item.id);
+    item = { ...item, startedAtMs, completedAtMs };
+    if ("durationMs" in item) item.durationMs = completedAtMs - startedAtMs;
+    this.active?.items.push(item);
+    this.rpc.notify("item/completed", {
+      ...this.ids,
+      item,
+      contentTokenCount: null,
+      completedAtMs,
+    });
+  }
+  delta(value: string, id?: string) {
+    this.#answer = id ?? this.#answer ?? randomUUIDv7();
+    this.#streamIds.add(this.#answer);
+    if (!this.#pending.has(this.#answer))
+      this.#start(assistant(this.#answer, ""));
+    this.rpc.notify("item/agentMessage/delta", {
+      ...this.ids,
+      itemId: this.#answer,
+      delta: value,
+    });
+  }
+  #user(content: UserInput[]) {
+    this.#end({
+      type: "userMessage",
+      id: randomUUIDv7(),
+      clientId: null,
+      content,
+    });
+  }
+  steer(value: string) {
+    this.#messages.push(value);
+  }
+  drain() {
+    return this.#messages.splice(0).map((value) => {
+      this.#user([{ type: "text", text: value, text_elements: [] }]);
+      return [text(value)];
+    });
+  }
+  notice(value: string) {
+    this.rpc.notify("warning", {
+      message: value,
+      threadId: this.agent?.id ?? null,
+      turnId: this.active?.id ?? null,
+    });
+  }
+  event(e: ThreadEvent, info?: Parameters<Interaction["event"]>[1]) {
+    if (e.type === "thread.started") return;
+    if (e.type === "turn.started") {
+      const current = this.active ?? turn(info?.turnId ?? randomUUIDv7());
+      this.active = current;
+      this.#error = undefined;
+      this.#startTime = Date.now();
+      current.startedAt = Math.floor(this.#startTime / 1000);
+      this.changed();
+      this.rpc.notify("turn/started", { threadId: this.id, turn: current });
+      if (this.input.length) this.#user(this.input.splice(0));
+    } else if (e.type === "error") {
+      this.#error = e.message;
+    } else if (e.type === "turn.completed" || e.type === "turn.failed") {
+      if (e.type === "turn.completed") {
+        addUsage(this.cumulative, e.usage);
+        const { settings, options } = this.agent.state;
+        const window =
+          settings.model_context_window ??
+          modelInfo(options.model).context_window;
+        this.rpc.notify("thread/tokenUsage/updated", {
+          ...this.ids,
+          tokenUsage: {
+            total: usage(this.cumulative),
+            last: usage(info?.lastUsage),
+            modelContextWindow: Math.floor(window * 0.95),
+          },
+        });
+      }
+      this.finish(
+        e.type === "turn.failed" ? (this.#error ?? e.error.message) : undefined,
+      );
+    } else if ("item" in e) {
+      const item = e.item;
+      if (item.type === "todo_list" && Array.isArray(item.items)) {
+        if (e.type === "item.completed") return;
+        this.rpc.notify("turn/plan/updated", {
+          ...this.ids,
+          explanation: info?.details?.explanation ?? null,
+          plan:
+            info?.details?.plan ??
+            item.items.map((step) => ({
+              step: step.text,
+              status: step.completed ? "completed" : "pending",
+            })),
+        });
+        return;
+      }
+      const id =
+        item.type === "agent_message"
+          ? info?.sourceId && this.#streamIds.has(info.sourceId)
+            ? info.sourceId
+            : (this.#answer ?? info?.sourceId)
+          : info?.sourceId;
+      const data = fromEvent(
+        info?.details?.changes
+          ? { ...item, changes: info.details.changes }
+          : item,
+        id ?? item.id,
+        info?.details?.cwd ?? this.agent.state.settings.root,
+      );
+      if (!data) return;
+      if (e.type === "item.started") this.#start(data);
+      if (e.type === "item.completed") {
+        this.#end(data);
+        if (item.type === "agent_message") {
+          this.#streamIds.delete(data.id);
+          if (data.id === this.#answer) this.#answer = undefined;
+        }
+      }
+    }
+  }
+  finish(error?: string, interrupted = false) {
+    const t = this.active;
+    if (!t) return;
+    if (error === interruptionMessage) interrupted = true;
+    t.status = interrupted ? "interrupted" : error ? "failed" : "completed";
+    if (error && !interrupted)
+      t.error = {
+        message: error,
+        codexErrorInfo: null,
+        additionalDetails: null,
+        misalignment: null,
+      };
+    t.completedAt = this.#updated = Math.floor(Date.now() / 1000);
+    t.durationMs = this.#startTime ? Date.now() - this.#startTime : 0;
+    t.itemsView = "full";
+    this.notifyGoal();
+    this.turns.push(t);
+    this.#pending.clear();
+    this.#streamIds.clear();
+    this.#messages.length = 0;
+    this.waiting.clear();
+    this.#answer = undefined;
+    this.active = undefined;
+    this.#startTime = 0;
+    this.changed();
+    this.rpc.notify("turn/completed", {
+      threadId: this.id,
+      turn: {
+        ...t,
+        itemsView: "summary",
+        items: t.items.filter((i) => i.type === "agentMessage").slice(-1),
+      },
+    });
+  }
+  async #request(
+    method: string,
+    params: Dict,
+    signal: AbortSignal,
+    flag: "waitingOnApproval" | "waitingOnUserInput",
+  ) {
+    this.waiting.add(flag);
+    this.changed();
+    try {
+      return await this.rpc.request(method, params, signal);
+    } finally {
+      this.waiting.delete(flag);
+      this.changed();
+    }
+  }
+  async approve(req: ApprovalRequest, signal: AbortSignal) {
+    const common = {
+      ...this.ids,
+      itemId: req.sourceId ?? randomUUIDv7(),
+      reason: req.explanation ? req.title + " · " + req.explanation : req.title,
+      startedAtMs: Date.now(),
+    };
+    if (req.kind === "mcp") {
+      const res = await this.#request(
+        "mcpServer/elicitation/request",
+        {
+          ...this.ids,
+          serverName: req.title.split(" · ")[0],
+          environmentId: "local",
+          mode: "form",
+          _meta: null,
+          message: req.title + "\n" + req.detail,
+          requestedSchema: { type: "object", properties: {} },
+        },
+        signal,
+        "waitingOnApproval",
+      );
+      return res.action === "accept";
+    }
+    const patch = req.kind === "patch";
+    const res = await this.#request(
+      patch
+        ? "item/fileChange/requestApproval"
+        : "item/commandExecution/requestApproval",
+      patch
+        ? { ...common, grantRoot: null }
+        : {
+            ...common,
+            kind: "command",
+            environmentId: "local",
+            command: req.detail.split("\n").slice(0, -1).join("\n"),
+            cwd: req.detail.split("\n").at(-1),
+            commandActions: [],
+            availableDecisions: ["accept", "decline", "cancel"],
+          },
+      signal,
+      "waitingOnApproval",
+    );
+    return res.decision === "accept" || res.decision === "acceptForSession";
+  }
+  async ask(
+    question: string,
+    _options: string[],
+    signal: AbortSignal,
+    info?: Parameters<Interaction["ask"]>[3],
+  ) {
+    if (!this.active || !info) return;
+    const request: ToolRequestUserInputParams = {
+      threadId: this.id,
+      turnId: this.active.id,
+      itemId: info.callId,
+      isBlocking: true,
+      autoResolutionMs: null,
+      questions: [
+        {
+          id: info.id,
+          header: info.header,
+          question,
+          options: info.options,
+          isOther: true,
+          isSecret: false,
+        },
+      ],
+    };
+    const result = await this.#request(
+      "item/tool/requestUserInput",
+      request,
+      signal,
+      "waitingOnUserInput",
+    );
+    const response = record(result.answers)
+      ? result.answers[info.id]
+      : undefined;
+    if (
+      record(response) &&
+      Array.isArray(response.answers) &&
+      typeof response.answers[0] === "string"
+    )
+      return response.answers[0];
+    return undefined;
+  }
+}

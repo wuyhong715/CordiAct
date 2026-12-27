@@ -67,17 +67,24 @@ export function newGoal(
     updatedAt: now(),
   };
 }
-export async function userGoal(history: History, value: string) {
+export async function userGoal(
+  history: History,
+  value: string,
+  budget?: number | null,
+) {
   const g = history.goal;
-  if (value === "clear") {
+  if (budget === undefined && value === "clear") {
     history.goal = undefined;
-  } else if (value === "pause" || value === "resume") {
+  } else if (
+    budget === undefined &&
+    (value === "pause" || value === "resume")
+  ) {
     if (!g) throw Error("没有可用目标");
     if (value === "resume" && remaining(g) === 0) throw Error("目标预算已耗尽");
     g.status = value === "resume" ? "active" : "paused";
     g.updatedAt = now();
   } else {
-    const goal = newGoal(history.id, value, null);
+    const goal = newGoal(history.id, value, budget ?? null);
     history.goal = goal;
     if (!history.meta.title) history.meta.title = goal.objective.slice(0, 100);
     history.items.push(objective(goal));
@@ -150,7 +157,12 @@ async function runGoal(turn: Turn, name: string, args: Dict) {
   };
 }
 
-async function ask(turn: Turn, request: Dict, signal: AbortSignal) {
+async function ask(
+  turn: Turn,
+  request: Dict,
+  signal: AbortSignal,
+  callId: string,
+) {
   if (
     !turn.options.planMode &&
     !turn.settings.features?.default_mode_request_user_input
@@ -180,7 +192,12 @@ async function ask(turn: Turn, request: Dict, signal: AbortSignal) {
       };
     });
     const rows = options.map((o) => o.label + "  " + o.description);
-    const reply = await turn.ui.ask(title, rows, signal);
+    const reply = await turn.ui.ask(title, rows, signal, {
+      id,
+      header: string(q.header),
+      options,
+      callId,
+    });
     if (!reply?.trim())
       throw Error(
         "request_user_input was cancelled before receiving a response",
@@ -225,7 +242,7 @@ export function controlTools(turn: Turn): Definition[] {
           const value =
             ns.name === "goals"
               ? await runGoal(turn, spec.name!, args)
-              : await ask(turn, args, inv.signal);
+              : await ask(turn, args, inv.signal, inv.callId);
           return { output: JSON.stringify(value), value };
         },
       });

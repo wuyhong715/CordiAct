@@ -114,22 +114,26 @@ function format(exec: Execution, max: number): Outcome {
 }
 function commandEvent(
   turn: Turn,
-  task: { id: string; command: string; output: string },
+  task: { id: string; command: string; output: string; sourceId: string },
   status: "in_progress" | "completed" | "failed",
   exit_code: number | null = null,
 ) {
-  turn.item(status === "in_progress" ? "item.started" : "item.completed", {
-    id: task.id,
-    type: "command_execution",
-    command: task.command,
-    aggregated_output: task.output,
-    exit_code,
-    status,
-  });
+  turn.item(
+    status === "in_progress" ? "item.started" : "item.completed",
+    {
+      id: task.id,
+      type: "command_execution",
+      command: task.command,
+      aggregated_output: task.output,
+      exit_code,
+      status,
+    },
+    task.sourceId,
+  );
 }
 function collect(
   turn: Turn,
-  task: { id: string; command: string; output: string },
+  task: { id: string; command: string; output: string; sourceId: string },
   result: Execution,
   max: number,
 ) {
@@ -167,6 +171,7 @@ async function execute(
   turn: Turn,
   input: Dict,
   signal: AbortSignal,
+  sourceId: string,
 ): Promise<Outcome> {
   const argv = argvFor(turn.settings, input);
   const command = argv.map(quote).join(" ");
@@ -174,7 +179,7 @@ async function execute(
     turn.settings.root,
     input.workdir == null ? "." : string(input.workdir, "workdir"),
   );
-  const task = { id: turn.next(), command, output: "" };
+  const task = { id: turn.next(), command, output: "", sourceId };
   const max = integer(
     input.max_output_tokens,
     turn.model.truncation_policy.limit,
@@ -212,6 +217,7 @@ async function execute(
       turn.approve(
         {
           kind: "command",
+          sourceId,
           title: unsandboxed ? "在沙盒外执行命令" : "执行命令",
           detail: command + "\n" + workdir,
           unsandboxed,
@@ -254,7 +260,7 @@ export function shellTools(turn: Turn): Definition[] {
   return [
     {
       spec: directSpec("exec_command"),
-      run: (raw, inv) => execute(turn, object(raw), inv.signal),
+      run: (raw, inv) => execute(turn, object(raw), inv.signal, inv.callId),
     },
     {
       spec: directSpec("write_stdin"),

@@ -220,7 +220,10 @@ export async function initialContext(
   const dirs = c.trusted ? await projectPath(c.root) : [];
   const docs = await instructions(c, dirs);
   const list = await skills(c, dirs);
-  let base = model.model_messages.instructions_template || prompt("default");
+  let base =
+    options.baseInstructions ||
+    model.model_messages.instructions_template ||
+    prompt("default");
   if (!options.interactive)
     base = base.replace(/^- If you create a checklist or task list,.*\n/m, "");
   const parts = [];

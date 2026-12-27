@@ -4,6 +4,13 @@ import type { ToolSpec } from "./types.ts";
 export interface Model {
   slug: string;
   display_name: string;
+  description: string;
+  input_modalities: ("text" | "image" | "audio")[];
+  multi_agent_version?: "v1" | "v2" | "disabled";
+  additional_speed_tiers?: string[];
+  service_tiers?: { id: string; name: string; description: string }[];
+  default_service_tier?: string | null;
+  model_specialty?: string | null;
   visibility: string;
   tool_mode: string | null;
   context_window: number;

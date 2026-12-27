@@ -102,12 +102,16 @@ async function tracked(
     tool,
     arguments: args,
   };
-  turn.item("item.started", {
-    ...item,
-    status: "in_progress",
-    error: null,
-    result: null,
-  });
+  turn.item(
+    "item.started",
+    {
+      ...item,
+      status: "in_progress",
+      error: null,
+      result: null,
+    },
+    inv.callId,
+  );
   const start = performance.now();
   try {
     const value = await fn();
@@ -124,24 +128,32 @@ async function tracked(
             ),
             ...contentParts(result, limit),
           ];
-    turn.item("item.completed", {
-      ...item,
-      status: result.isError ? "failed" : "completed",
-      error: null,
-      result: {
-        content: result.content ?? [],
-        structured_content: result.structuredContent ?? null,
+    turn.item(
+      "item.completed",
+      {
+        ...item,
+        status: result.isError ? "failed" : "completed",
+        error: null,
+        result: {
+          content: result.content ?? [],
+          structured_content: result.structuredContent ?? null,
+        },
       },
-    });
+      inv.callId,
+    );
     return { output, value };
   } catch (e) {
     const message = inv.signal.aborted ? "interrupted" : errorText(e);
-    turn.item("item.completed", {
-      ...item,
-      status: "failed",
-      result: null,
-      error: { message },
-    });
+    turn.item(
+      "item.completed",
+      {
+        ...item,
+        status: "failed",
+        result: null,
+        error: { message },
+      },
+      inv.callId,
+    );
     throw e;
   }
 }
@@ -200,6 +212,7 @@ async function discover(turn: Turn, server: McpServer): Promise<Definition[]> {
               !(await turn.approve(
                 {
                   kind: "mcp",
+                  sourceId: inv.callId,
                   title: server.name + " · " + tool,
                   detail: JSON.stringify(args, null, 2),
                   explanation: "调用外部 MCP 服务",
@@ -251,6 +264,7 @@ function resources(turn: Turn, servers: McpServer[]): Definition[] {
               !(await turn.approve(
                 {
                   kind: "mcp",
+                  sourceId: inv.callId,
                   title: server + " · " + tool,
                   detail: uri,
                   unsandboxed: true,

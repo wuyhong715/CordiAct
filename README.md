@@ -2,7 +2,7 @@
 
 为 CordiHost 和 Linux 开发者提供的开源编程助手。当前版本 `0.3.0-alpha.1` 正从 [OpenAI Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) 移植。Apache-2.0。
 
-Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒、补丁和 MCP 连接能力。TypeScript 插件负责编程对话、模型循环、工具调度、会话和终端交互。运行时不依赖已安装的 Codex 客户端，也不启动 Codex app-server。
+Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒、补丁和 MCP 连接能力。TypeScript 插件负责编程对话、模型循环、工具调度、会话和终端交互。运行时不依赖已安装的 Codex 客户端，内置的 `app-server` 接口也由 TypeScript 实现。
 
 **这是分阶段移植的首个版本。** 先建立官方行为基线，再迁移 CordiHost 专用扩展。旧版独立工作台和自研插件保留在 [history/cordiact-alpha3](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。已实现范围、与原版的差异和验证方法见 [移植记录](docs/PORTING.md)。
 
@@ -39,6 +39,12 @@ cordiact review --uncommitted
 ```
 
 `cordiact models` 查看发布版内置模型目录。实际可用模型取决于服务和账户。`/help` 列出终端命令，`Ctrl+C` 中断当前回合。`--ephemeral` 关闭会话持久化。`--json` 逐行输出线程、回合、工具与回复事件，`-o 路径` 保存最终回复。运行模型会按所选服务的计费方式产生用量。
+
+## 编辑器接入
+
+`cordiact app-server --listen stdio://` 在标准输入输出上提供 Codex v2 本地接口。编辑器可新建、恢复和分叉对话，接收增量回复、计划和用量，处理命令与补丁审批。命令行和编辑器共用本项目的会话目录。同一会话只允许一个写入方。
+
+当前仅覆盖常用方法，暂不支持远程连接。启动编辑器服务等同于将当前用户的本地操作权限交给客户端，仅连接可信工具。接入示例和兼容范围见 [本地协议](docs/APP_SERVER.md)。
 
 ## 配置和权限
 

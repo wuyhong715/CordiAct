@@ -16,6 +16,7 @@ import {
   type ThreadEvent,
   type InputItem,
   type Dict,
+  type DisplayDetails,
 } from "./types.ts";
 
 export interface SessionState {
@@ -28,7 +29,7 @@ export interface SessionState {
   readonly storage: Map<string, string>;
   readonly processes: Map<
     number,
-    { id: string; command: string; output: string }
+    { id: string; command: string; output: string; sourceId: string }
   >;
   readonly nextItem: () => string;
   readonly installation: string;
@@ -86,20 +87,22 @@ export class Turn {
   next() {
     return this.state.nextItem();
   }
-  emit(event: ThreadEvent, sourceId?: string) {
+  emit(event: ThreadEvent, sourceId?: string, details?: DisplayDetails) {
     this.state.plugins.emit(event);
     this.ui.event(event, {
       turnId: this.id,
       sourceId,
       lastUsage: this.lastUsage,
+      details,
     });
   }
   item(
     type: "item.started" | "item.completed" | "item.updated",
     item: Dict & { type: string; id: string },
     sourceId?: string,
+    details?: DisplayDetails,
   ) {
-    this.emit({ type, item }, sourceId);
+    this.emit({ type, item }, sourceId, details);
   }
   async approve(request: ApprovalRequest, signal = this.signal) {
     if (this.settings.approval === "never" || !this.options.interactive)

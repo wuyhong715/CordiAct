@@ -6,6 +6,7 @@ import {
   mkdir,
   open,
   readdir,
+  stat,
   writeFile,
   type FileHandle,
 } from "node:fs/promises";
@@ -29,6 +30,10 @@ interface Meta {
   model: string;
   forked_from_id?: string;
   title?: string;
+  model_provider?: string;
+  source?: "cli" | "exec" | "appServer";
+  client?: string;
+  updatedAt?: number;
 }
 export interface Summary extends Meta {
   path: string;
@@ -178,6 +183,7 @@ export async function listSessions(
   settings: Settings,
   limit = 20,
   match = "",
+  allRoots = false,
 ): Promise<Summary[]> {
   const found: Summary[] = [];
   for await (const path of files(join(settings.home, "sessions"))) {
@@ -187,16 +193,92 @@ export async function listSessions(
     const data = meta.payload;
     if (
       data.originator !== "cordiact" ||
-      data.cwd !== settings.root ||
+      typeof data.cwd !== "string" ||
+      (!allRoots && data.cwd !== settings.root) ||
       typeof data.id !== "string" ||
       !path.endsWith("-" + data.id + ".jsonl")
     )
       continue;
-    found.push({ ...(data as unknown as Meta), path });
+    const info = await stat(path).catch(() => undefined);
+    if (!info) continue;
+    found.push({
+      ...(data as unknown as Meta),
+      path,
+      updatedAt: Math.floor(info.mtimeMs / 1000),
+    });
     if (found.length >= limit) break;
   }
   return found;
 }
+// Keep a UI-independent transcript of prior turns. Compaction affects the
+// model context, never the user's ability to inspect previous messages.
+export interface SavedTurn {
+  id: string;
+  messages: InputItem[];
+  start?: number;
+  end?: number;
+  error?: string;
+  usage?: Partial<Usage>;
+  view?: Dict;
+}
+function transcript(rows: Dict[]) {
+  const turns = new Map<string, SavedTurn>();
+  let current: SavedTurn | undefined;
+  let input: InputItem | undefined;
+  for (const row of rows) {
+    const p = row.payload;
+    if (!record(p)) continue;
+    if (row.type === "response_item" && p.type === "message") {
+      if (current) current.messages.push(p as InputItem);
+      else if (p.role === "user") input = p as InputItem;
+    }
+    if (row.type !== "event_msg") continue;
+    if (
+      p.type === "app_turn" &&
+      record(p.turn) &&
+      typeof p.turn.id === "string" &&
+      Array.isArray(p.turn.items)
+    ) {
+      const id = p.turn.id;
+      const t = turns.get(id) ?? { id, messages: [] };
+      turns.set(id, { ...t, view: p.turn });
+      continue;
+    }
+    if (typeof p.turn_id !== "string") continue;
+    const at =
+      typeof row.timestamp === "string" ? Date.parse(row.timestamp) : undefined;
+    if (p.type === "task_started") {
+      if (current) {
+        current.error = interrupted;
+        // Recovery writes the next input directly after the interrupted turn.
+        if (
+          current.messages.at(-1)?.role === "user" &&
+          current.messages.length > 1
+        )
+          input = current.messages.pop();
+      }
+      current = { id: p.turn_id, messages: input ? [input] : [], start: at };
+      turns.set(current.id, current);
+      input = undefined;
+    } else if (
+      current &&
+      current.id === p.turn_id &&
+      (p.type === "task_complete" || p.type === "turn_aborted")
+    ) {
+      current.end = at;
+      if (p.type === "turn_aborted")
+        current.error = String(p.reason ?? interrupted);
+      if (record(p.usage)) current.usage = p.usage;
+      current = undefined;
+    }
+  }
+  if (current) current.error = interrupted;
+  return [...turns.values()];
+}
+export async function readTranscript(entry: Summary) {
+  return transcript(await readRows(entry.path));
+}
+
 export interface Resume {
   id: string;
   fork: boolean;
@@ -206,6 +288,7 @@ export class History {
   readonly meta: Meta;
   items: InputItem[] = [];
   goal?: Goal;
+  readonly savedTurns: SavedTurn[] = [];
   #file?: FileHandle;
   #locked = false;
   readonly #system: Requests;
@@ -236,7 +319,13 @@ export class History {
       dir,
       `rollout-${now.slice(0, 19).replaceAll(":", "-")}-${id}.jsonl`,
     );
-    const meta: Meta = { id, timestamp: now, cwd: c.root, model };
+    const meta: Meta = {
+      id,
+      timestamp: now,
+      cwd: c.root,
+      model,
+      model_provider: c.provider,
+    };
     if (!resume) return new History(system, meta, save ? path : undefined);
     if (resume.id !== "last" && !/^[0-9a-f-]{36}$/.test(resume.id))
       throw Error("invalid session id");
@@ -251,6 +340,7 @@ export class History {
           {
             ...meta,
             model: model || previous.model,
+            title: previous.title,
             forked_from_id: previous.id,
           },
           save ? path : undefined,
@@ -260,6 +350,7 @@ export class History {
       if (!resume.fork && save) await history.#open(false);
       if (history.#file) await repairTail(oldPath, history.#file);
       const rows = await readRows(oldPath);
+      history.savedTurns.push(...transcript(rows));
       const items: InputItem[] = [];
       for (const r of rows) {
         const p = r.payload;
@@ -321,7 +412,7 @@ export class History {
           ...this.meta,
           session_id: this.id,
           originator: "cordiact",
-          source: "cli",
+          source: this.meta.source ?? "cli",
         })
       : "";
     data += pending.map((i) => row("response_item", i)).join("");

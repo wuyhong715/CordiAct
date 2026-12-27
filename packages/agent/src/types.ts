@@ -55,24 +55,48 @@ export type ThreadEvent =
   | { type: "error"; message: string }
   | { type: "item.started" | "item.updated" | "item.completed"; item: Item };
 export interface ApprovalRequest {
+  sourceId?: string;
   kind: "command" | "patch" | "mcp" | "plugin";
   title: string;
   detail: string;
   explanation?: string;
   unsandboxed: boolean;
 }
+export interface DisplayDetails {
+  changes?: {
+    path: string;
+    kind: string;
+    move_path?: string | null;
+    diff: string;
+  }[];
+  plan?: { step: string; status: string }[];
+  explanation?: string;
+  cwd?: string;
+}
 export interface Interaction {
   event(
     event: ThreadEvent,
-    info?: { turnId: string; sourceId?: string; lastUsage?: Partial<Usage> },
+    info?: {
+      turnId: string;
+      sourceId?: string;
+      lastUsage?: Partial<Usage>;
+      details?: DisplayDetails;
+    },
   ): void;
   delta(value: string, sourceId?: string): void;
   notice(value: string): void;
+  drain?(): Content[][];
   approve(request: ApprovalRequest, signal: AbortSignal): Promise<boolean>;
   ask(
     question: string,
     options: string[],
     signal: AbortSignal,
+    questionInfo?: {
+      id: string;
+      header: string;
+      options: { label: string; description: string }[];
+      callId: string;
+    },
   ): Promise<string | undefined>;
 }
 export type McpApproval = "approve" | "writes" | "prompt" | "auto";
@@ -134,6 +158,7 @@ export interface Goal {
 }
 export interface SessionOptions {
   planMode?: boolean;
+  baseInstructions?: string;
   model: string;
   effort?: string;
   search?: "disabled" | "cached" | "live";

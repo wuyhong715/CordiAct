@@ -17,6 +17,7 @@ import {
   type SessionOptions,
   type Settings,
 } from "@cordiact/agent";
+import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
 import { parse, help, type Args } from "./args.ts";
 import { Terminal, safe } from "./terminal.ts";
@@ -327,6 +328,16 @@ async function main() {
   const cancel = () => controller.abort();
   if (!args.interactive) process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
+  if (args.command === "app-server") {
+    if (args.interactive) process.on("SIGINT", cancel);
+    try {
+      await serve(args, binary, controller.signal);
+    } finally {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    }
+    return;
+  }
   const system = new System(binary, args.root, appHome());
   try {
     await start(args, system, terminal, controller.signal);

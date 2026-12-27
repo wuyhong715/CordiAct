@@ -1,0 +1,365 @@
+// Port of the session-facing subset of app-server/src/codex_message_processor
+// and app-server/src/turn_state.rs from OpenAI Codex rust-v0.180.0 (Apache-2.0).
+import { randomUUIDv7 } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import type { UserInput } from "@codex-v2/UserInput";
+import {
+  Agent,
+  System,
+  object,
+  record,
+  errorText,
+  string,
+  integer,
+  text,
+  addUsage,
+  type Dict,
+  type Content,
+  type Settings,
+  type Resume,
+} from "@cordiact/agent";
+import type { Args } from "../args.ts";
+import { answer, RpcError, type Connection } from "./connection.ts";
+import { ThreadUI } from "./interaction.ts";
+import { replay, goal, started, turn } from "./protocol.ts";
+
+const optional = (v: unknown) => (v == null ? undefined : string(v));
+function inputItems(raw: unknown): UserInput[] {
+  if (!Array.isArray(raw) || !raw.length)
+    throw Error("input must contain at least one item");
+  return raw.map((item): UserInput => {
+    const value = object(item);
+    switch (value.type) {
+      case "text":
+        return {
+          type: "text",
+          text: string(value.text),
+          text_elements: Array.isArray(value.text_elements)
+            ? value.text_elements
+            : [],
+        };
+      case "localImage":
+        return { type: "localImage", path: string(value.path) };
+      case "image": {
+        const url = string(value.url);
+        if (
+          !/^data:image\/(jpeg|jpg|png|webp|gif);base64,[a-zA-Z0-9+\/=]+$/.test(
+            url,
+          )
+        )
+          throw Error("expected an inline image");
+        return { type: "image", url };
+      }
+      default:
+        throw Error("unsupported input type");
+    }
+  });
+}
+function configEdits(params: Dict) {
+  if (params.config == null) return [];
+  const changes: string[] = [];
+  for (const [name, value] of Object.entries(object(params.config))) {
+    if (
+      !/^(model_reasoning_effort|model_verbosity|web_search|model_auto_compact_token_limit|features\.[a-z_]+)$/.test(
+        name,
+      )
+    )
+      throw Error("unsupported thread configuration key " + name);
+    if (!["boolean", "string", "number"].includes(typeof value))
+      throw Error("expected a scalar configuration value");
+    changes.push(name + "=" + JSON.stringify(value));
+  }
+  return changes;
+}
+
+export interface Host {
+  rpc: Connection;
+  args: Args;
+  binary: string;
+  home: string;
+  originator: string;
+}
+export class Session {
+  readonly system: System;
+  readonly ui: ThreadUI;
+  readonly agent: Agent;
+  #job?: Promise<void>;
+  #cancel?: AbortController;
+  #ephemeral: boolean;
+  private constructor(
+    system: System,
+    ui: ThreadUI,
+    agent: Agent,
+    ephemeral: boolean,
+  ) {
+    this.system = system;
+    this.ui = ui;
+    this.agent = agent;
+    this.#ephemeral = ephemeral;
+  }
+  static async open(host: Host, p: Dict, resume?: Resume) {
+    if (p.approvalsReviewer != null && p.approvalsReviewer !== "user")
+      throw Error("this transport supports the user reviewer");
+    const root = await realpath(optional(p.cwd) ?? host.args.root);
+    const system = new System(host.binary, root, host.home);
+    let agent: Agent | undefined;
+    try {
+      const defaults = host.args.init;
+      const config = await system.call<Settings>("initialize", {
+        ...defaults,
+        interactive: true,
+        overrides: [...defaults.overrides, ...configEdits(p)],
+        provider: optional(p.modelProvider) ?? defaults.provider,
+        approval: optional(p.approvalPolicy) ?? defaults.approval,
+        sandbox: optional(p.sandbox) ?? defaults.sandbox,
+      });
+      if (p.developerInstructions != null)
+        config.instructions = [
+          config.instructions,
+          string(p.developerInstructions),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+      const ephemeral = p.ephemeral === true || !!host.args.v.ephemeral;
+      const ui = new ThreadUI(host.rpc, host.originator);
+      agent = await Agent.open({
+        system,
+        settings: config,
+        interaction: ui,
+        plugins: host.args.v.plugin,
+        resume,
+        options: {
+          interactive: true,
+          model: optional(p.model) ?? host.args.v.model ?? "",
+          effort: host.args.v.effort,
+          maxSteps: host.args.maxSteps,
+          subagents: !host.args.v["no-subagents"],
+          ephemeral,
+          baseInstructions: optional(p.baseInstructions),
+          serviceTier: optional(p.serviceTier),
+        },
+      });
+      ui.agent = agent;
+      const session = new Session(system, ui, agent, !agent.state.history.path);
+      const { history } = agent.state;
+      if (!resume || resume.fork) {
+        history.meta.source = "appServer";
+        history.meta.client = host.originator;
+      }
+      for (const saved of history.savedTurns) {
+        ui.turns.push(replay(saved));
+        addUsage(ui.cumulative, saved.usage);
+      }
+      // A fresh fork is immediately addressable even before its first prompt.
+      if (resume?.fork) {
+        await history.flush();
+        for (const entry of ui.turns)
+          await history.flush({ type: "app_turn", turn: entry });
+      }
+      return session;
+    } catch (e) {
+      await agent?.close();
+      await system.close();
+      throw e;
+    }
+  }
+  get id() {
+    return this.agent.id;
+  }
+  get running() {
+    return !!this.#job;
+  }
+  get ephemeral() {
+    return this.#ephemeral;
+  }
+  response(includeTurns: boolean, resume: boolean) {
+    const payload = started(this.agent, this.ui.describe(includeTurns));
+    return resume
+      ? {
+          ...payload,
+          collaborationMode: null,
+          turnsBackwardsCursor: null,
+          itemsBackwardsCursor: null,
+          itemsRevision: null,
+        }
+      : payload;
+  }
+  async #read(input: UserInput[], signal: AbortSignal) {
+    const items: Content[] = [];
+    for (const item of input) {
+      if (item.type === "text") items.push(text(item.text));
+      if (item.type === "image" && "url" in item)
+        items.push({ type: "input_image", image_url: item.url });
+      if (item.type === "localImage") {
+        const image = await this.system.call<{ url: string }>(
+          "image/read",
+          { path: item.path },
+          signal,
+        );
+        items.push({ type: "input_image", image_url: image.url });
+      }
+    }
+    return items;
+  }
+  async ready() {
+    if (this.ui.active)
+      throw new RpcError(-32600, "thread already has an active turn");
+    await this.#job;
+  }
+  async start(p: Dict) {
+    await this.ready();
+    const { settings: c, options, history } = this.agent.state;
+    if (p.cwd != null && (await realpath(string(p.cwd))) !== c.root)
+      throw Error("start a new thread to change the working directory");
+    if (p.approvalPolicy != null && p.approvalPolicy !== c.approval)
+      throw Error("approval changes require a new thread");
+    if (p.approvalsReviewer != null && p.approvalsReviewer !== "user")
+      throw Error("unsupported approval reviewer");
+    if (p.sandboxPolicy != null) {
+      const policy = object(p.sandboxPolicy);
+      const active = started(this.agent, this.ui.describe(false)).sandbox;
+      if (
+        policy.type !== active.type ||
+        policy.networkAccess === true ||
+        policy.excludeSlashTmp ||
+        policy.excludeTmpdirEnvVar ||
+        (Array.isArray(policy.writableRoots) &&
+          policy.writableRoots.some((v) => v !== c.root))
+      )
+        throw Error("sandbox changes require a new thread");
+    }
+    const input = inputItems(p.input);
+    const model = optional(p.model) ?? options.model;
+    const effort = optional(p.effort) ?? options.effort;
+    const schema = p.outputSchema == null ? undefined : object(p.outputSchema);
+    const tier =
+      optional(p.serviceTierForTurn) ??
+      optional(p.serviceTier) ??
+      options.serviceTier;
+    const current = turn(randomUUIDv7(), optional(p.clientTurnId) ?? null);
+    const previousTier = options.serviceTier;
+    options.model = history.meta.model = model;
+    options.effort = effort;
+    options.schema = schema;
+    options.serviceTier = tier;
+    if (record(p.collaborationMode))
+      options.planMode = p.collaborationMode.mode === "plan";
+    this.ui.input = input;
+    this.ui.active = current;
+    const controller = new AbortController();
+    this.#cancel = controller;
+    const from = this.ui.turns.length;
+    const execute = async () => {
+      try {
+        const content = await this.#read(input, controller.signal);
+        await this.agent.runContent(content, controller.signal, current.id);
+      } catch (e) {
+        if (this.ui.active)
+          this.ui.finish(errorText(e), controller.signal.aborted);
+      } finally {
+        options.schema = undefined;
+        if (p.serviceTierForTurn != null) options.serviceTier = previousTier;
+      }
+      for (const entry of this.ui.turns.slice(from)) {
+        await history.flush({ type: "app_turn", turn: entry });
+      }
+    };
+    return answer({ turn: current }, () => {
+      this.#job = execute()
+        .catch((e) => this.ui.notice(errorText(e)))
+        .finally(() => {
+          this.#job = undefined;
+          this.#cancel = undefined;
+        });
+    });
+  }
+  steer(p: Dict) {
+    if (!this.ui.active || this.ui.active.id !== p.expectedTurnId)
+      throw Error("turn id does not match an active turn");
+    const values = inputItems(p.input);
+    const content = values
+      .map((item) => {
+        if (item.type !== "text") throw Error("steering accepts text input");
+        return item.text;
+      })
+      .join("\n");
+    if (!content.trim()) throw Error("empty steering input");
+    this.ui.steer(content);
+    return answer({ turnId: this.ui.active.id });
+  }
+  interrupt(p: Dict) {
+    if (!this.ui.active || p.turnId !== this.ui.active.id)
+      throw Error("turn id does not match an active turn");
+    return answer({}, () => this.#cancel?.abort());
+  }
+  async compact() {
+    await this.ready();
+    const controller = new AbortController();
+    this.#cancel = controller;
+    const current = turn(randomUUIDv7());
+    this.ui.active = current;
+    return answer({}, () => {
+      this.ui.event({ type: "turn.started" }, { turnId: current.id });
+      this.#job = this.agent
+        .compact(controller.signal)
+        .then(
+          () => {
+            this.ui.rpc.notify("thread/compacted", this.ui.ids);
+            this.ui.finish();
+          },
+          (e) => this.ui.finish(errorText(e), controller.signal.aborted),
+        )
+        .finally(() => {
+          this.#cancel = undefined;
+          this.#job = undefined;
+        });
+    });
+  }
+  async goals(method: string, p: Dict) {
+    const h = this.agent.state.history;
+    if (method === "thread/goal/get") return answer({ goal: goal(h.goal) });
+    await this.ready();
+    const clear = method === "thread/goal/clear";
+    const existed = !!h.goal;
+    if (clear) await this.agent.goal("clear");
+    else {
+      const budget =
+        p.tokenBudget == null ? null : integer(p.tokenBudget, 0, 1);
+      if (
+        p.status != null &&
+        !["active", "paused", "complete", "blocked"].includes(string(p.status))
+      )
+        throw Error("unsupported goal status");
+      if (p.objective != null)
+        await this.agent.setObjective(string(p.objective), budget);
+      if (!h.goal) throw Error("missing goal");
+      if ("tokenBudget" in p) h.goal.tokenBudget = budget;
+      if (
+        p.status === "active" ||
+        p.status === "paused" ||
+        p.status === "complete" ||
+        p.status === "blocked"
+      )
+        h.goal.status = p.status;
+      if (
+        h.goal.status === "active" &&
+        h.goal.tokenBudget != null &&
+        h.goal.tokensUsed >= h.goal.tokenBudget
+      )
+        h.goal.status = "budget_limited";
+      await h.saveGoal();
+    }
+    return answer(clear ? { cleared: existed } : { goal: goal(h.goal) }, () =>
+      this.ui.notifyGoal(),
+    );
+  }
+  async close() {
+    this.#cancel?.abort();
+    try {
+      await this.#job;
+      await this.agent.close();
+    } finally {
+      await this.system.close();
+    }
+  }
+}

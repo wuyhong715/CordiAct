@@ -24,8 +24,14 @@ import {
 export * from "./types.ts";
 export { System, appHome } from "./system.ts";
 export { assets, defaultModel, modelInfo } from "./assets.ts";
-export { listSessions, type Resume } from "./loop/history.ts";
-export { text } from "./loop/context.ts";
+export {
+  listSessions,
+  readTranscript,
+  interrupted,
+  type SavedTurn,
+  type Resume,
+} from "./loop/history.ts";
+export { text, skills, projectPath } from "./loop/context.ts";
 
 export function defaults() {
   const plugins = new Plugins();
@@ -146,6 +152,9 @@ export class Agent {
       content.push({ type: "input_image", image_url: image.url });
     }
     if (prompt) content.push(text(prompt));
+    return this.runContent(content, signal, turnId);
+  }
+  async runContent(content: Content[], signal: AbortSignal, turnId?: string) {
     if (!content.length) throw Error("empty input");
     return this.#run(
       signal,
@@ -169,6 +178,12 @@ export class Agent {
       },
       turnId,
     );
+  }
+  async setObjective(value: string, budget: number | null) {
+    if (this.#busy) throw Error("a turn is already active");
+    if (this.state.settings.features?.goals === false)
+      throw Error("目标功能已禁用");
+    await userGoal(this.state.history, value, budget);
   }
   async goal(value: string) {
     if (this.#busy) throw Error("a turn is already active");

@@ -1,0 +1,43 @@
+# 在编辑器中使用 CordiAct
+
+编辑器进程直接启动 `cordiact app-server --listen stdio://`。只使用本地管道，一行一个 UTF-8 JSON 对象，单帧输入上限 64 MiB。stdout 保留给协议，诊断信息在 stderr。客户端有权设定工作目录、模型及沙盒，并可代用户批准操作。请只从可信客户端启动。
+
+## 一次对话
+
+先发送 `initialize`，收到同一个 `id` 的 `result` 后发送 `initialized` 通知。请求不需要 `jsonrpc` 字段。若要忽略某类通知，可在 `capabilities.optOutNotificationMethods` 中给出方法名。
+
+```jsonl
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"editor","version":"1.0"},"capabilities":{"experimentalApi":false}}}
+{"method":"initialized","params":{}}
+{"id":2,"method":"thread/start","params":{"sandbox":"read-only","approvalPolicy":"on-request"}}
+```
+
+从第二个响应的 `result.thread.id` 取得线程 ID，替换下文的 `THREAD_ID`。如果需要调整工作目录，请在 `thread/start` 中传入绝对路径 `cwd`。
+
+```jsonl
+{"id":3,"method":"turn/start","params":{"threadId":"THREAD_ID","input":[{"type":"text","text":"这个项目怎么运行测试？","text_elements":[]}]}}
+```
+
+按 `threadId`、`turnId` 和 `itemId` 关联事件。将 `item/agentMessage/delta` 的文本增量显示在对应消息中，收到 `item/completed` 时用完整内容校准。在 `turn/completed` 中检查 `turn.status`。如需所有条目，可请求 `thread/read` 并设置 `includeTurns: true`。
+
+如果服务发来同时含 `method` 和 `id` 的请求，客户端需按同一个 `id` 回复。命令和文件修改分别使用 `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`。展示命令、工作目录和原因。修改文件时，从相同条目的 `item/started` 取得路径及改动，用户确认后才返回 `accept`。下面是拒绝示例。
+
+```jsonl
+{"id":"server-1","result":{"decision":"decline"}}
+```
+
+规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
+
+## 已覆盖范围
+
+| 功能 | 方法 |
+|---|---|
+| 初始化、账号与目录 | `initialize`、`initialized`、`account/read`、`model/list`、`skills/list` |
+| 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
+| 生成与补充指令 | `turn/start`、`turn/steer`、`turn/interrupt`、`thread/compact/start` |
+| 目标 | `thread/goal/get`、`thread/goal/set`、`thread/goal/clear` |
+
+- `turn/start` 接受文本、本地图片和内嵌图片。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
+- 日志按 CordiAct 私有目录隔离。CLI 会话可恢复用户及助手消息，编辑器会话还保留工具条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。
+- 支持 v2 的这部分字段与事件。原版的账户工作区信息、远程 WebSocket 监听、部分订阅通知、实验性参数和批量管理接口仍未移植。变更线程的沙盒或审批模式需要重新建立会话。未知请求方法返回 `-32601`。
+- 可运行示例见 [tests/app_server.py](../tests/app_server.py)。测试使用同一发布版的 [协议定义](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/app-server-protocol/schema) 和独立的原版进程，仅连接回环地址。

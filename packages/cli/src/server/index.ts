@@ -1,0 +1,306 @@
+// OpenAI Codex rust-v0.180.0 app-server/src/message_processor.rs and v2
+// protocol adapted to the CordiAct TypeScript runtime (Apache-2.0).
+import { realpath } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import {
+  projectPath,
+  skills,
+  readTranscript,
+  appHome,
+  assets,
+  object,
+  record,
+  errorText,
+  string,
+  System,
+  listSessions,
+  type Dict,
+  type Settings,
+} from "@cordiact/agent";
+import type { Args } from "../args.ts";
+import { answer, Connection, RpcError } from "./connection.ts";
+import { describe, models, page, replay } from "./protocol.ts";
+import { type Host, Session } from "./session.ts";
+
+class Server {
+  readonly host: Host;
+  readonly sessions = new Map<string, Session>();
+  readonly system: System;
+  readonly settings: Settings;
+  #initialized = false;
+  constructor(host: Host, system: System, c: Settings) {
+    this.host = host;
+    this.system = system;
+    this.settings = c;
+  }
+  async #summary(p: Dict) {
+    const all = await listSessions(this.settings, 10000, "", true);
+    const result = new Map(
+      all.map((s) => [
+        s.id,
+        describe(this.settings, s, s.path, null, [], { type: "notLoaded" }),
+      ]),
+    );
+    for (const s of this.sessions.values())
+      if (!s.ephemeral) result.set(s.id, s.ui.describe(false));
+    let rows = p.archived === true ? [] : [...result.values()];
+    if (p.cwd != null) {
+      const roots = Array.isArray(p.cwd) ? p.cwd : [p.cwd];
+      rows = rows.filter((s) => roots.includes(s.cwd));
+    }
+    if (p.searchTerm != null) {
+      const search = string(p.searchTerm).toLowerCase();
+      rows = rows.filter((s) => s.preview.toLowerCase().includes(search));
+    }
+    if (Array.isArray(p.sourceKinds) && p.sourceKinds.length) {
+      const sources = p.sourceKinds;
+      rows = rows.filter((s) => sources.includes(s.source));
+    }
+    if (Array.isArray(p.originators) && p.originators.length) {
+      const clients = p.originators;
+      rows = rows.filter((s) => clients.includes(s.originator));
+    }
+    if (Array.isArray(p.modelProviders) && p.modelProviders.length) {
+      const selected = p.modelProviders;
+      rows = rows.filter((s) => selected.includes(s.modelProvider));
+    }
+    if (Array.isArray(p.includedThreadIds)) {
+      const selected = p.includedThreadIds;
+      rows = rows.filter((s) => selected.includes(s.id));
+    }
+    if (Array.isArray(p.excludedThreadIds)) {
+      const excluded = p.excludedThreadIds;
+      rows = rows.filter((s) => !excluded.includes(s.id));
+    }
+    const order = p.sortDirection === "asc" ? 1 : -1;
+    rows.sort(
+      (a, b) =>
+        order *
+        ((p.sortKey === "created_at"
+          ? a.createdAt - b.createdAt
+          : a.updatedAt - b.updatedAt) || a.id.localeCompare(b.id)),
+    );
+    return { ...page(rows, p), backwardsCursor: null, readStates: {} };
+  }
+  async #find(id: string) {
+    if (!/^[0-9a-f-]{36}$/.test(id)) throw Error("invalid thread id");
+    const entry = (await listSessions(this.settings, 1, id, true))[0];
+    if (!entry) throw Error("unknown thread");
+    return entry;
+  }
+  async #open(p: Dict, kind: "start" | "resume" | "fork") {
+    const { rpc } = this.host;
+    const id = kind === "start" ? undefined : string(p.threadId, "threadId");
+    const active = id ? this.sessions.get(id) : undefined;
+    if (kind === "resume" && active) {
+      if (
+        p.cwd != null &&
+        (await realpath(string(p.cwd))) !== active.agent.state.settings.root
+      )
+        throw Error("different working directory");
+      const { settings: c } = active.agent.state;
+      if (
+        (p.approvalPolicy != null && p.approvalPolicy !== c.approval) ||
+        (p.sandbox != null && p.sandbox !== c.sandbox)
+      )
+        throw Error("unsubscribe before changing thread permissions");
+      return answer(active.response(!p.excludeTurns, true));
+    }
+    if (id && active?.ephemeral)
+      throw Error("ephemeral threads do not have saved rollouts");
+    const cwd =
+      p.cwd ??
+      active?.agent.state.settings.root ??
+      (id ? (await this.#find(id)).cwd : this.host.args.root);
+    if (!isAbsolute(string(cwd))) throw Error("expected an absolute cwd");
+    const session = await Session.open(
+      this.host,
+      { ...p, cwd },
+      id ? { id, fork: kind === "fork" } : undefined,
+    );
+    this.sessions.set(session.id, session);
+    const payload = session.response(!p.excludeTurns, kind === "resume");
+    return answer(payload, () => {
+      if (kind !== "resume")
+        rpc.notify("thread/started", { thread: payload.thread });
+    });
+  }
+  async #read(p: Dict) {
+    const id = string(p.threadId, "threadId");
+    const active = this.sessions.get(id);
+    const include = p.includeTurns === true;
+    if (active) return active.ui.describe(include);
+    const entry = await this.#find(id);
+    const turns = include ? (await readTranscript(entry)).map(replay) : [];
+    return describe(this.settings, entry, entry.path, null, turns, {
+      type: "notLoaded",
+    });
+  }
+  async #skills(p: Dict) {
+    const requested =
+      Array.isArray(p.cwds) && p.cwds.length ? p.cwds : [this.host.args.root];
+    const data = [];
+    for (const path of requested) {
+      const cwd = await realpath(string(path));
+      const system = new System(this.host.binary, cwd, this.host.home);
+      try {
+        const settings = await system.call<Settings>(
+          "initialize",
+          this.host.args.init,
+        );
+        const dirs = settings.trusted ? await projectPath(cwd) : [];
+        const catalog = (await skills(settings, dirs)).map((x) => ({
+          ...x,
+          pluginId: null,
+          enabled: true,
+          scope: x.path.startsWith(this.host.home + "/") ? "user" : "repo",
+        }));
+        data.push({ cwd, skills: catalog, errors: [] });
+      } finally {
+        await system.close();
+      }
+    }
+    return answer({ data });
+  }
+  async receive(method: string, p: Dict, notification: boolean) {
+    const { rpc } = this.host;
+    if (notification) return answer(null);
+    if (method === "initialize") {
+      if (this.#initialized) throw new RpcError(-32600, "Already initialized");
+      const info = object(p.clientInfo);
+      const name = string(info.name);
+      const version = string(info.version);
+      if (!name.trim() || /[\r\n]/.test(name + version))
+        throw Error("invalid clientInfo");
+      this.host.originator = name;
+      const caps = record(p.capabilities) ? p.capabilities : {};
+      if (Array.isArray(caps.optOutNotificationMethods))
+        for (const m of caps.optOutNotificationMethods)
+          rpc.blockedNotifications.add(string(m));
+      this.#initialized = true;
+      return answer({
+        userAgent:
+          "cordiact/" +
+          assets.version +
+          " (Linux; " +
+          process.arch +
+          ") (" +
+          name +
+          "; " +
+          version +
+          ")",
+        codexHome: this.host.home,
+        platformFamily: "unix",
+        platformOs: "linux",
+      });
+    }
+    if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
+    switch (method) {
+      case "model/list":
+        return answer(models(p));
+      case "account/read": {
+        const { mode } = await this.system.call<{ mode: string | null }>(
+          "auth/status",
+        );
+        const account =
+          mode === "api_key"
+            ? { type: "apiKey" }
+            : mode === "chatgpt"
+              ? {
+                  type: "chatgpt",
+                  email: null,
+                  planType: "unknown",
+                  workspaceName: null,
+                }
+              : null;
+        return answer({
+          account,
+          userId: null,
+          requiresOpenaiAuth: this.settings.provider === "openai",
+          workspaceRouting: null,
+        });
+      }
+      case "skills/list":
+        return this.#skills(p);
+      case "thread/start":
+        return this.#open(p, "start");
+      case "thread/fork":
+        return this.#open(p, "fork");
+      case "thread/resume":
+        return this.#open(p, "resume");
+      case "thread/list":
+        return answer(await this.#summary(p));
+      case "thread/loaded/list":
+        return answer(page([...this.sessions.keys()], p));
+      case "thread/read":
+        return answer({ thread: await this.#read(p), readState: null });
+      case "thread/turns/list": {
+        const { turns } = await this.#read({ ...p, includeTurns: true });
+        const values = p.sortDirection === "asc" ? turns : turns.toReversed();
+        return answer({
+          ...page(values, p),
+          backwardsCursor: null,
+          itemsRevision: null,
+        });
+      }
+      case "thread/unsubscribe": {
+        const id = string(p.threadId);
+        const active = this.sessions.get(id);
+        if (!active) return answer({ status: "notLoaded" });
+        await active.close();
+        this.sessions.delete(id);
+        return answer({ status: "unsubscribed" });
+      }
+    }
+    if (
+      ![
+        "turn/start",
+        "turn/interrupt",
+        "turn/steer",
+        "thread/compact/start",
+        "thread/goal/get",
+        "thread/goal/set",
+        "thread/goal/clear",
+      ].includes(method)
+    )
+      throw new RpcError(-32601, "Unknown method " + method);
+    const s = this.sessions.get(string(p.threadId, "threadId"));
+    if (!s) throw Error("thread is not loaded");
+    if (method === "turn/start") return s.start(p);
+    if (method === "turn/interrupt") return s.interrupt(p);
+    if (method === "turn/steer") return s.steer(p);
+    if (method === "thread/compact/start") return s.compact();
+    return s.goals(method, p);
+  }
+  async close() {
+    await Promise.allSettled([...this.sessions.values()].map((s) => s.close()));
+    this.sessions.clear();
+  }
+}
+
+export async function serve(args: Args, binary: string, signal: AbortSignal) {
+  if ((args.v.listen ?? "stdio://") !== "stdio://" || args.words.length)
+    throw Error("supported transport  app-server --listen stdio://");
+  const home = appHome();
+  const system = new System(binary, args.root, home);
+  const rpc = new Connection();
+  let server: Server | undefined;
+  try {
+    const settings = await system.call<Settings>(
+      "initialize",
+      args.init,
+      signal,
+    );
+    server = new Server(
+      { rpc, args, binary, home, originator: "cordiact" },
+      system,
+      settings,
+    );
+    await rpc.listen(server.receive.bind(server), signal);
+  } catch (e) {
+    if (!signal.aborted) throw Error(errorText(e));
+  } finally {
+    await server?.close();
+    await system.close();
+  }
+}

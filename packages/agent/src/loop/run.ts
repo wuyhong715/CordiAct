@@ -218,6 +218,8 @@ export async function runTurn(turn: Turn, input: Content[]) {
       if (priorGoal === "active" || changed.length) await history.saveGoal();
       else if (calls.length) await history.flush();
       const mail = turn.state.group.drain(history.id);
+      for (const input of turn.ui.drain?.() ?? [])
+        mail.push(message("user", ...input));
       if (mail.length) {
         history.items.push(...mail);
         await history.flush();

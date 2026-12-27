@@ -23,13 +23,29 @@ export function editTools(turn: Turn): Definition[] {
           { patch },
           inv.signal,
         );
+        // Approval views need the proposed changes even before the write.
+        // File paths come from the Rust parser, never from this display split.
+        const hunks = patch
+          .split(/(?=^\*\*\* (?:Add|Delete|Update) File: )/m)
+          .slice(1);
+        const details = {
+          changes: changes.map((change, i) => ({
+            ...change,
+            diff: hunks[i]?.replace(/\n\*\*\* End Patch\s*$/, "") ?? patch,
+          })),
+        };
         const id = turn.next();
         const item = {
           id,
           type: "file_change",
           changes: changes.map(({ path, kind }) => ({ path, kind })),
         };
-        turn.item("item.started", { ...item, status: "in_progress" });
+        turn.item(
+          "item.started",
+          { ...item, status: "in_progress" },
+          inv.callId,
+          details,
+        );
         let success = false;
         try {
           const outside = (path: string) => {
@@ -49,6 +65,7 @@ export function editTools(turn: Turn): Definition[] {
             !(await turn.approve(
               {
                 kind: "patch",
+                sourceId: inv.callId,
                 title: escalated ? "在沙盒外应用补丁" : "应用补丁",
                 detail: patch,
                 unsandboxed: escalated,
@@ -70,10 +87,15 @@ export function editTools(turn: Turn): Definition[] {
             failed: !success,
           };
         } finally {
-          turn.item("item.completed", {
-            ...item,
-            status: success ? "completed" : "failed",
-          });
+          turn.item(
+            "item.completed",
+            {
+              ...item,
+              status: success ? "completed" : "failed",
+            },
+            inv.callId,
+            details,
+          );
         }
       },
     },
@@ -134,7 +156,7 @@ export function planTools(turn: Turn): Definition[] {
         ["plan"],
       ),
       run: async (raw) => {
-        const plan = object(raw).plan;
+        const { plan, explanation } = object(raw);
         if (!Array.isArray(plan)) throw Error("expected a list of steps");
         let active = false;
         const items = plan.map((row) => {
@@ -149,7 +171,18 @@ export function planTools(turn: Turn): Definition[] {
         });
         const type = turn.planId ? "item.updated" : "item.started";
         turn.planId ??= turn.next();
-        turn.item(type, { id: turn.planId, type: "todo_list", items });
+        turn.item(
+          type,
+          { id: turn.planId, type: "todo_list", items },
+          undefined,
+          {
+            explanation: explanation == null ? undefined : string(explanation),
+            plan: plan.map(({ step, status }) => ({
+              step,
+              status: status === "in_progress" ? "inProgress" : status,
+            })),
+          },
+        );
         turn.planItems = items;
         return { output: "Plan updated", value: {} };
       },

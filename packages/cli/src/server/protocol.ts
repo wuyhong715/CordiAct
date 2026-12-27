@@ -1,0 +1,395 @@
+// Adapted from OpenAI Codex rust-v0.180.0 app-server-protocol and
+// app-server/src/codex_message_processor (Apache-2.0). The upstream
+// generated TypeScript is used as a build-time contract only.
+import type { CollabAgentState } from "@codex-v2/CollabAgentState";
+import type { CollabAgentTool } from "@codex-v2/CollabAgentTool";
+import type { Thread } from "@codex-v2/Thread";
+import type { Turn } from "@codex-v2/Turn";
+import type { ThreadGoal } from "@codex-v2/ThreadGoal";
+import type { Model } from "@codex-v2/Model";
+import type { ThreadStartResponse } from "@codex-v2/ThreadStartResponse";
+import type { ThreadItem } from "@codex-v2/ThreadItem";
+import {
+  assets,
+  defaultModel,
+  integer,
+  record,
+  string,
+  interrupted,
+  textOf,
+  type SavedTurn,
+  type Agent,
+  type Dict,
+  type Goal,
+  type Settings,
+  type Usage,
+} from "@cordiact/agent";
+
+export function page<T>(data: T[], args: Dict) {
+  const token = args.cursor == null ? "0" : string(args.cursor, "cursor");
+  if (!/^\d+$/.test(token)) throw Error("invalid cursor");
+  const i = integer(Number(token), 0);
+  const limit = integer(args.limit, 100, 1, 1000);
+  return {
+    data: data.slice(i, i + limit),
+    nextCursor: i + limit < data.length ? String(i + limit) : null,
+  };
+}
+export function models(args: Dict) {
+  return page(
+    assets.models
+      .filter((m) => m.visibility === "list" || args.includeHidden === true)
+      .map((m): Model => ({
+        id: m.slug,
+        model: m.slug,
+        upgrade: null,
+        upgradeInfo: null,
+        availabilityNux: null,
+        displayName: m.display_name,
+        description: m.description,
+        modelSpecialty: m.model_specialty ?? null,
+        hidden: m.visibility !== "list",
+        supportedReasoningEfforts: m.supported_reasoning_levels.map((e) => ({
+          reasoningEffort: e.effort,
+          description: e.description,
+        })),
+        defaultReasoningEffort: m.default_reasoning_level,
+        inputModalities: m.input_modalities,
+        supportsPersonality: false,
+        multiAgentVersion: m.multi_agent_version ?? null,
+        additionalSpeedTiers: m.additional_speed_tiers ?? [],
+        serviceTiers: m.service_tiers ?? [],
+        defaultServiceTier: m.default_service_tier ?? null,
+        availableAccessPrograms: null,
+        isDefault: m.slug === defaultModel,
+      })),
+    args,
+  );
+}
+export function goal(g?: Goal): ThreadGoal | null {
+  if (!g) return null;
+  return {
+    ...g,
+    status:
+      g.status === "budget_limited"
+        ? "budgetLimited"
+        : g.status === "usage_limited"
+          ? "usageLimited"
+          : g.status,
+  };
+}
+export function usage(value?: Partial<Usage>) {
+  const inputTokens = value?.input_tokens ?? 0,
+    outputTokens = value?.output_tokens ?? 0;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    cachedInputTokens: value?.cached_input_tokens ?? 0,
+    cacheWriteInputTokens: value?.cache_write_input_tokens ?? 0,
+    reasoningOutputTokens: value?.reasoning_output_tokens ?? 0,
+  };
+}
+export function turn(id: string, clientTurnId: string | null = null): Turn {
+  return {
+    id,
+    clientTurnId,
+    rootTurnId: id,
+    items: [],
+    itemsView: "notLoaded",
+    status: "inProgress",
+    error: null,
+    startedAt: null,
+    completedAt: null,
+    durationMs: null,
+  };
+}
+
+export function describe(
+  c: Settings,
+  meta: Agent["state"]["history"]["meta"],
+  path: string | undefined,
+  originator: string | null,
+  turns: Turn[],
+  status: Thread["status"],
+  updatedAt?: number,
+) {
+  const timestamp = Math.floor(Date.parse(meta.timestamp) / 1000);
+  const environment = {
+    environmentId: "local",
+    cwd: meta.cwd,
+    runtimeWorkspaceRoots: [meta.cwd],
+  };
+  const data: Thread = {
+    id: meta.id,
+    sessionId: meta.id,
+    forkedFromId: meta.forked_from_id ?? null,
+    parentThreadId: null,
+    preview: meta.title ?? "",
+    ephemeral: path == null,
+    section: null,
+    sectionEnteredAt: null,
+    projectId: null,
+    historyMode: "paginated",
+    modelProvider: meta.model_provider || c.provider,
+    model: meta.model || c.model,
+    reasoningEffort: c.effort,
+    createdAt: timestamp,
+    updatedAt: updatedAt ?? meta.updatedAt ?? timestamp,
+    recencyAt: updatedAt ?? meta.updatedAt ?? timestamp,
+    status,
+    path: path ?? null,
+    cwd: meta.cwd,
+    cliVersion: assets.version,
+    originator: originator ?? meta.client ?? "cordiact",
+    source: meta.source ?? "cli",
+    threadSource: null,
+    agentNickname: null,
+    agentRole: null,
+    gitInfo: null,
+    name: null,
+    turns,
+  };
+  return {
+    ...data,
+    attachedToThreadId: null,
+    environments: [environment],
+    extra: null,
+    canAcceptDirectInput: true,
+    daybreakEnabled: null,
+    daybreakProgramPropagationEnrolled: false,
+  };
+}
+export function started(agent: Agent, thread: Thread) {
+  const { options, settings: c } = agent.state;
+  const common: ThreadStartResponse = {
+    thread,
+    model: options.model,
+    modelProvider: c.provider,
+    serviceTier: options.serviceTier ?? null,
+    disabledPluginIds: [],
+    cwd: c.root,
+    instructionSources: [],
+    approvalPolicy: c.approval === "on-failure" ? "on-request" : c.approval,
+    approvalsReviewer: "user",
+    reasoningEffort: options.effort ?? c.effort,
+    sandbox:
+      c.sandbox === "read-only"
+        ? { type: "readOnly", networkAccess: false }
+        : c.sandbox === "workspace-write"
+          ? {
+              type: "workspaceWrite",
+              writableRoots: [c.root],
+              networkAccess: false,
+              excludeTmpdirEnvVar: false,
+              excludeSlashTmp: false,
+            }
+          : { type: "dangerFullAccess" },
+  };
+  return {
+    ...common,
+    runtimeWorkspaceRoots: [c.root],
+    activePermissionProfile: null,
+    multiAgentMode: options.subagents ? "explicitRequestOnly" : "disabled",
+  };
+}
+export function assistant(
+  id: string,
+  text: string,
+  phase?: unknown,
+): ThreadItem {
+  return {
+    type: "agentMessage",
+    id,
+    text,
+    phase: phase === "final_answer" || phase === "commentary" ? phase : null,
+    moderation: null,
+    memoryCitation: null,
+    delivery: null,
+    questions: null,
+    fileEnvironment: null,
+  };
+}
+// CLI and app-server use the same session store. Preserve the richer
+// editor view when available and reconstruct messages from raw CLI turns.
+export function replay(saved: SavedTurn): Turn {
+  if (saved.view) return saved.view as unknown as Turn;
+  const { id, start, end, error } = saved;
+  const t: Turn = {
+    ...turn(id),
+    status:
+      error === interrupted ? "interrupted" : error ? "failed" : "completed",
+    startedAt: start == null ? null : Math.floor(start / 1000),
+    completedAt: end == null ? null : Math.floor(end / 1000),
+    durationMs: end && start ? Math.max(0, end - start) : null,
+    itemsView: "full",
+  };
+  if (t.status === "failed" && error)
+    t.error = {
+      message: error,
+      codexErrorInfo: null,
+      additionalDetails: null,
+      misalignment: null,
+    };
+  for (const item of saved.messages) {
+    const key = item.id ?? id + "-" + t.items.length;
+    if (item.role === "user") {
+      const content: import("@codex-v2/UserInput").UserInput[] = [];
+      for (const part of item.content ?? []) {
+        if (part.type === "input_text")
+          content.push({ type: "text", text: part.text, text_elements: [] });
+        if (part.type === "input_image")
+          content.push({ type: "image", url: part.image_url });
+      }
+      t.items.push({ type: "userMessage", id: key, clientId: null, content });
+    } else if (item.role === "assistant")
+      t.items.push(assistant(key, textOf(item), item.phase));
+  }
+  return t;
+}
+export function fromEvent(
+  item: Dict,
+  id: string,
+  cwd: string,
+): ThreadItem | undefined {
+  const status =
+    item.status === "completed"
+      ? "completed"
+      : item.status === "failed"
+        ? "failed"
+        : "inProgress";
+  switch (item.type) {
+    case "agent_message":
+      return assistant(id, string(item.text), item.phase);
+    case "reasoning":
+      return {
+        id,
+        type: "reasoning",
+        summary: [string(item.text)],
+        content: [],
+      };
+    case "command_execution": {
+      const command = string(item.command);
+      return {
+        id,
+        type: "commandExecution",
+        pluginId: null,
+        scriptPath: null,
+        command,
+        cwd,
+        processId: null,
+        source: "unifiedExecStartup",
+        status,
+        commandActions: [{ type: "unknown", command }],
+        aggregatedOutput:
+          status === "inProgress" ? null : String(item.aggregated_output ?? ""),
+        exitCode: typeof item.exit_code === "number" ? item.exit_code : null,
+        durationMs: null,
+      };
+    }
+    case "file_change":
+      return {
+        id,
+        type: "fileChange",
+        status,
+        changes: (Array.isArray(item.changes) ? item.changes : []).map(
+          (change) => ({
+            path: change.path,
+            kind:
+              change.kind === "add"
+                ? { type: "add" }
+                : change.kind === "delete"
+                  ? { type: "delete" }
+                  : { type: "update", move_path: change.move_path ?? null },
+            diff: change.diff ?? "",
+          }),
+        ),
+      };
+    case "collab_tool_call": {
+      const tools: Record<string, CollabAgentTool> = {
+        spawn_agent: "spawnAgent",
+        send_input: "sendInput",
+        resume_agent: "resumeAgent",
+        wait: "wait",
+        close_agent: "closeAgent",
+        send_message: "sendMessage",
+        followup_task: "followupTask",
+        interrupt_agent: "interruptAgent",
+        list_agents: "listAgents",
+      };
+      const tool = tools[string(item.tool)];
+      if (!tool) return;
+      const agentsStates: Record<string, CollabAgentState> = {};
+      for (const [key, state] of Object.entries(
+        record(item.agents_states) ? item.agents_states : {},
+      )) {
+        if (!record(state)) continue;
+        const value = state.status;
+        agentsStates[key] = {
+          status:
+            value === "pending_init"
+              ? "pendingInit"
+              : value === "running" ||
+                  value === "interrupted" ||
+                  value === "completed" ||
+                  value === "errored" ||
+                  value === "shutdown"
+                ? value
+                : "notFound",
+          message: typeof state.message === "string" ? state.message : null,
+        };
+      }
+      return {
+        id,
+        type: "collabAgentToolCall",
+        tool,
+        status,
+        agentsStates,
+        senderThreadId: string(item.sender_thread_id),
+        receiverThreadIds: Array.isArray(item.receiver_thread_ids)
+          ? item.receiver_thread_ids
+          : [],
+        prompt: typeof item.prompt === "string" ? item.prompt : null,
+        model: null,
+        reasoningEffort: null,
+      };
+    }
+    case "mcp_tool_call": {
+      const result = record(item.result) ? item.result : null;
+      return {
+        id,
+        type: "mcpToolCall",
+        server: string(item.server),
+        tool: string(item.tool),
+        status,
+        environmentId: "local",
+        appContext: null,
+        mcpAppUi: null,
+        pluginId: null,
+        readOnlyHint: null,
+        arguments: JSON.parse(JSON.stringify(item.arguments ?? {})),
+        result: result
+          ? {
+              content: JSON.parse(JSON.stringify(result.content ?? [])),
+              structuredContent: JSON.parse(
+                JSON.stringify(result.structured_content ?? null),
+              ),
+              _meta: null,
+            }
+          : null,
+        error: record(item.error)
+          ? { message: string(item.error.message) }
+          : null,
+        durationMs: null,
+      };
+    }
+    case "web_search":
+      return {
+        id,
+        type: "webSearch",
+        query: String(item.query ?? ""),
+        action: null,
+        results: null,
+      };
+  }
+}

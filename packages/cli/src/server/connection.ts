@@ -1,0 +1,168 @@
+// Adapted from OpenAI Codex rust-v0.180.0 app-server/src/{transport,
+// message_processor}.rs and app-server-protocol (Apache-2.0).
+import { aborted, errorText, object, record, type Dict } from "@cordiact/agent";
+type Id = number | string;
+const MAX_FRAME = 64 * 1024 * 1024;
+
+// JSONL over a pipe can fragment a Unicode scalar across reads. Bound the
+// partial frame before decoding it and recover at the next newline.
+async function* frames(input: AsyncIterable<Buffer>) {
+  let parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of input) {
+    let start = 0;
+    while (start < chunk.length) {
+      const end = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, end === -1 ? chunk.length : end);
+      size += part.length;
+      if (size <= MAX_FRAME) parts.push(part);
+      if (end === -1) break;
+      yield size > MAX_FRAME
+        ? null
+        : Buffer.concat(parts, size).toString("utf8");
+      parts = [];
+      size = 0;
+      start = end + 1;
+    }
+  }
+  if (size)
+    yield size > MAX_FRAME ? null : Buffer.concat(parts, size).toString("utf8");
+}
+export class RpcError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+export interface Response {
+  result: unknown;
+  after?: () => void;
+}
+export const answer = (result: unknown, after?: () => void): Response => ({
+  result,
+  after,
+});
+type Receiver = (
+  method: string,
+  params: Dict,
+  notification: boolean,
+) => Promise<Response>;
+type Reply = { resolve: (result: Dict) => void; reject: (e: Error) => void };
+export class Connection {
+  #outstanding = new Map<Id, Reply>();
+  #next = 0;
+  #closed = false;
+  readonly blockedNotifications = new Set<string>();
+  #write(value: unknown) {
+    if (!this.#closed) process.stdout.write(JSON.stringify(value) + "\n");
+  }
+  notify(method: string, params: unknown) {
+    if (!this.blockedNotifications.has(method))
+      this.#write({ method, params, emittedAtMs: Date.now() });
+  }
+  async request(method: string, params: Dict, signal: AbortSignal) {
+    if (this.#closed) throw aborted();
+    signal.throwIfAborted();
+    const id = "server-" + ++this.#next;
+    const pending = Promise.withResolvers<Dict>();
+    this.#outstanding.set(id, pending);
+    const cancel = () => pending.reject(aborted());
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      this.#write({ method, params, id });
+      return await pending.promise;
+    } finally {
+      this.#outstanding.delete(id);
+      this.notify("serverRequest/resolved", {
+        threadId: params.threadId,
+        requestId: id,
+      });
+      signal.removeEventListener("abort", cancel);
+    }
+  }
+  async #line(line: string, receive: Receiver) {
+    let id: Id | undefined;
+    let notification = false;
+    try {
+      let value;
+      try {
+        value = JSON.parse(line);
+      } catch {
+        throw new RpcError(-32700, "Parse error");
+      }
+      if (
+        !record(value) ||
+        ("id" in value &&
+          typeof value.id !== "string" &&
+          !Number.isSafeInteger(value.id))
+      )
+        throw new RpcError(-32600, "Invalid request");
+      id = value.id as Id | undefined;
+      if (
+        id !== undefined &&
+        !value.method &&
+        ("result" in value || "error" in value)
+      ) {
+        const pending = this.#outstanding.get(id);
+        if (pending) {
+          if (value.error || !record(value.result))
+            pending.reject(Error("client declined the request"));
+          else pending.resolve(value.result);
+        }
+        return;
+      }
+      if (typeof value.method !== "string")
+        throw new RpcError(-32600, "Invalid method");
+      notification = id === undefined;
+      const response = await receive(
+        value.method,
+        object(value.params ?? {}),
+        notification,
+      );
+      if (!notification) this.#write({ id, result: response.result });
+      response.after?.();
+    } catch (e) {
+      if (!notification)
+        this.#write({
+          id: id ?? null,
+          error: {
+            code: e instanceof RpcError ? e.code : -32602,
+            message: errorText(e),
+          },
+        });
+    }
+  }
+  async listen(receive: Receiver, signal: AbortSignal) {
+    // Mutations run in order. The sampling loop runs separately so interrupts,
+    // steering and approval responses never wait behind a model request.
+    const close = () => process.stdin.destroy();
+    const failed = () => {
+      this.#closed = true;
+      close();
+    };
+    process.stdout.on("error", failed);
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      if (signal.aborted) return;
+      for await (const line of frames(process.stdin)) {
+        if (signal.aborted || this.#closed) break;
+        if (line === null)
+          this.#write({
+            id: null,
+            error: { code: -32600, message: "frame exceeds 64 MiB" },
+          });
+        else if (line.trim()) await this.#line(line, receive);
+      }
+    } catch (e) {
+      if (!signal.aborted && !this.#closed) throw e;
+    } finally {
+      this.#closed = true;
+      signal.removeEventListener("abort", close);
+      process.stdout.off("error", failed);
+      for (const request of this.#outstanding.values())
+        request.reject(aborted());
+      this.#outstanding.clear();
+    }
+  }
+}

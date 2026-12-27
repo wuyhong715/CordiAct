@@ -31,6 +31,7 @@ cordiact (Rust 启动器)
 | `core/src/tools/handlers` | [shell.ts](../packages/agent/src/tools/shell.ts)、[edit.ts](../packages/agent/src/tools/edit.ts) | 指令、长进程、输入、补丁、图片和计划 |
 | `code-mode-runtime/src/runtime` | [code.ts](../packages/agent/src/tools/code.ts)、[worker.ts](../packages/agent/src/tools/worker.ts) | TS 管理单元与生命周期。QuickJS WASM 解释模型脚本，复用上游 JS 辅助函数 |
 | `models-manager`、`prompts/templates`、`core/assets/tools/apply_patch.lark` | [build.mjs](../scripts/build.mjs) | 从已校验的发布树直接提取，离线包内置 |
+| `app-server/src/`、`app-server-protocol/schema/` | [server](../packages/cli/src/server) | TS 实现本地 v2 请求、通知、审批、线程和中断。编译引用上游类型，测试使用同一版本 JSON Schema |
 | `exec/src/exec_events.rs`、`event_processor_with_jsonl_output.rs`、`tui/src` | [cli](../packages/cli/src) | TS 实现交互、流式输出、消息和工具事件 |
 
 ## 如何验证
@@ -40,11 +41,12 @@ cordiact (Rust 启动器)
 3. `tests/parity.py` 将两个客户端接到同样的回环 Responses 流，分别启动全新的 HOME 和 Git 仓库。对比 JSONL、请求字段、回执类型、调用 ID、权限拒绝与文件内容。忽略随机线程 ID、临时根路径、计时和分块 ID。`tools.json` 来自此版本在相同环境下发出的静态工具规格。它只包含工具声明。
 4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/websocket.py` 在回环地址测试连接复用和拒绝升级。
 5. `tests/integration.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
-6. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+6. `tests/app_server.py` 使用 Python `jsonschema` 对照官方 stdio 服务，检查请求与通知结构、命令、拒绝、提问、中断、插话、分页、跨工作区恢复和并发线程。
+7. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
-- 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、完整全屏 TUI、VS Code 通信、远程环境和后台任务。
+- 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、完整全屏 TUI、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
 - 支持 HTTP Responses 和 WebSocket。WebSocket 发送完整上下文，尚未实现增量帧、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
 - MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
 - Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。
