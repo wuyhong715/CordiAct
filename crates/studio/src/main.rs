@@ -9,8 +9,8 @@ mod settings;
 use clap::Parser;
 use collaboration::TeamTab;
 use cordiact_protocol::{
-    Appearance, Command, Event, Link, Mode, Notice, Project, Request, USAGE, View, id, input,
-    open_browser, visible,
+    Appearance, Command, Event, Link, Mode, Notice, Project, Request, TAKEOVER_NOTICE, USAGE, View,
+    id, input, open_browser, visible,
 };
 use design::Ui;
 use iced::{
@@ -231,13 +231,22 @@ impl Studio {
                         }
                         tasks.push(operation::focus("prompt"));
                     }
+                    view.sync_takeover_notice(active, &mut self.notice);
+                    if !changed
+                        && !active.owner
+                        && view.owner
+                        && self.pane == Pane::Chat
+                        && view.pending.is_none()
+                    {
+                        tasks.push(operation::focus("prompt"));
+                    }
                     let ticket = |v: &View| {
                         v.pending
                             .as_ref()
                             .map(|a| (a.ticket.clone(), a.operation.clone()))
                     };
                     if ticket(active) != ticket(&view) {
-                        if active.owner && self.notice == "已接管会话" {
+                        if active.owner && self.notice == TAKEOVER_NOTICE {
                             self.notice.clear();
                         }
                         self.page = 0;
@@ -521,9 +530,11 @@ impl Studio {
                 } else {
                     &v.events
                 };
-                self.send(Ok(Request::History {
-                    before: page.first().map(|e| e.seq.clone()).unwrap_or_default(),
-                }));
+                if let Some(before) = v.earlier_cursor(page) {
+                    self.send(Ok(Request::History {
+                        before: before.to_owned(),
+                    }));
+                }
             }
             Msg::Page(page) => {
                 self.page = page;

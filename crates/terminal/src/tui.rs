@@ -187,6 +187,7 @@ impl App {
                     if self.view.account.status != v.account.status && !v.account.login_pending {
                         self.notice.clear();
                     }
+                    v.sync_takeover_notice(&self.view, &mut self.notice);
                     if self.board {
                         self.page = Some(v.board_info());
                     }
@@ -222,7 +223,7 @@ impl App {
                         self.page = Some("已到达最早记录".into());
                         self.history = None;
                     } else {
-                        self.history = events.first().map(|e| e.seq.clone());
+                        self.history = self.view.earlier_cursor(&events).map(str::to_owned);
                         self.page = Some(event_log(events.iter()));
                     }
                 }
@@ -414,10 +415,8 @@ impl App {
             F(5) => {
                 self.history = self
                     .view
-                    .events
-                    .first()
-                    .filter(|e| e.seq != "1")
-                    .map(|e| e.seq.clone());
+                    .earlier_cursor(&self.view.events)
+                    .map(str::to_owned);
                 self.board = false;
                 self.page = Some(if self.view.events.is_empty() {
                     "任务记录\n\n暂无记录".into()

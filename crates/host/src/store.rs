@@ -371,23 +371,44 @@ impl Store {
             .await
     }
     pub async fn events(&self, before: Option<i64>) -> Result<Vec<Event>> {
+        Ok(self.event_page(before).await?.0)
+    }
+
+    /// Read the session boundary using the (session, seq) index. The scalar
+    /// subquery runs once, independent of the page's row and byte limits.
+    pub async fn event_page(&self, before: Option<i64>) -> Result<(Vec<Event>, Option<String>)> {
         let s = self.session;
-        self.db.run(move|db|{
-            let mut stmt=db.prepare("SELECT seq,kind,turn,body,time FROM events WHERE session=? AND seq<? ORDER BY seq DESC LIMIT 100")?;
-            let rows=stmt.query_map(params![s,before.unwrap_or(i64::MAX)],|r|Ok(Event{
-                seq:r.get::<_,i64>(0)?.to_string(),kind:r.get(1)?,turn:r.get(2)?,text:r.get(3)?,time:r.get(4)?
-            }))?;
-            let mut events=vec![];
-            let mut bytes=0;
-            for row in rows {
-                let event=row?;
-                bytes+=serde_json::to_vec(&event)?.len();
-                if bytes>220*1024 && !events.is_empty(){break;}
-                events.push(event);
-            }
-            events.reverse();
-            Ok(events)
-        }).await
+        self.db
+            .run(move |db| {
+                let mut stmt = db.prepare(
+                    "SELECT seq,kind,turn,body,time,(SELECT MIN(seq) FROM events WHERE session=?1)
+                     FROM events WHERE session=?1 AND seq<?2 ORDER BY seq DESC LIMIT 100",
+                )?;
+                let mut rows = stmt.query(params![s, before.unwrap_or(i64::MAX)])?;
+                let mut events = vec![];
+                let mut bytes = 0;
+                let mut first_seq = None;
+                while let Some(row) = rows.next()? {
+                    if first_seq.is_none() {
+                        first_seq = Some(row.get::<_, i64>(5)?.to_string());
+                    }
+                    let event = Event {
+                        seq: row.get::<_, i64>(0)?.to_string(),
+                        kind: row.get(1)?,
+                        turn: row.get(2)?,
+                        text: row.get(3)?,
+                        time: row.get(4)?,
+                    };
+                    bytes += serde_json::to_vec(&event)?.len();
+                    if bytes > 220 * 1024 && !events.is_empty() {
+                        break;
+                    }
+                    events.push(event);
+                }
+                events.reverse();
+                Ok((events, first_seq))
+            })
+            .await
     }
     pub async fn history(&self, route: &str) -> Result<Vec<Value>> {
         if route.is_empty() {
@@ -572,6 +593,47 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn paging_is_session_local_and_honors_both_limits() -> Result<()> {
+        let db = Database::open(Path::new(":memory:"), true)?;
+        let (other, _) = db
+            .load("p".into(), "other".into(), Config::default())
+            .await?;
+        other
+            .begin("id".into(), "hash".into(), "first".into())
+            .await?;
+        let (s, _) = db
+            .load("p".into(), "main".into(), Config::default())
+            .await?;
+        let mut view = cordiact_protocol::View::default();
+        (view.events, view.first_event_seq) = s.event_page(None).await?;
+        assert_eq!(view.earlier_cursor(&view.events), None);
+        let turn = s.begin("id".into(), "hash".into(), "second".into()).await?;
+        (view.events, view.first_event_seq) = s.event_page(None).await?;
+        assert_ne!(view.events[0].seq, "1");
+        assert_eq!(view.earlier_cursor(&view.events), None);
+        for _ in 1..100 {
+            s.event(&turn, "progress", "step").await?;
+        }
+        (view.events, view.first_event_seq) = s.event_page(None).await?;
+        assert_eq!(view.earlier_cursor(&view.events), None);
+        s.event(&turn, "progress", "last").await?;
+        (view.events, view.first_event_seq) = s.event_page(None).await?;
+        assert_eq!(view.events.len(), 100);
+        let before = view.earlier_cursor(&view.events).unwrap().parse()?;
+        let rest = s.events(Some(before)).await?;
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].text, "second");
+        assert_eq!(view.earlier_cursor(&rest), None);
+        for _ in 0..2 {
+            s.event(&turn, "progress", &"x".repeat(115 * 1024)).await?;
+        }
+        (view.events, view.first_event_seq) = s.event_page(None).await?;
+        assert!(view.earlier_cursor(&view.events).is_some());
+        assert_eq!(view.events.len(), 1);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn uncertain_effect_is_not_replayed() -> Result<()> {
         let temp = tempfile::tempdir()?;

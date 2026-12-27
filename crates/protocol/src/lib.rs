@@ -203,6 +203,9 @@ pub struct View {
     pub installed: Vec<Package>,
     pub pending: Option<Approval>,
     pub events: Vec<Event>,
+    /// The oldest event in this session, even when it is outside the snapshot.
+    #[serde(default)]
+    pub first_event_seq: Option<String>,
     pub stream: String,
     pub sessions: Vec<String>,
     pub worker: Option<u32>,
@@ -323,6 +326,23 @@ pub enum Command {
     McpStop,
 }
 impl View {
+    /// Show a successful handoff in the same frame as the new controls.
+    /// Opening a different session or receiving another snapshot is not a handoff.
+    pub fn sync_takeover_notice(&self, previous: &Self, notice: &mut String) {
+        let same = self.root == previous.root && self.session == previous.session;
+        if same && self.owner && !previous.owner {
+            *notice = TAKEOVER_NOTICE.into();
+        } else if (!same || !self.owner) && notice == TAKEOVER_NOTICE {
+            notice.clear();
+        }
+    }
+
+    /// Event IDs are global, but the first event of a session is stable across
+    /// pages. Older daemons omit the boundary, so keep navigation available.
+    pub fn earlier_cursor<'a>(&self, page: &'a [Event]) -> Option<&'a str> {
+        let seq = page.first()?.seq.as_str();
+        (seq != self.first_event_seq.as_deref().unwrap_or("1")).then_some(seq)
+    }
     pub fn submit(&self, prompt: impl Into<String>, action: Option<String>) -> Command {
         Command::Submit {
             key: id(),
@@ -363,6 +383,7 @@ impl View {
     }
 }
 
+pub const TAKEOVER_NOTICE: &str = "已接管会话";
 pub const USAGE: &str = "https://chatgpt.com/settings/usage";
 pub const PLAN_NOTICE: &str = "选择 ChatGPT 模型后，CordiAct 的推理请求将使用此账号的 ChatGPT 套餐或可用额度。你可以在 ChatGPT 设置中查看用量和调整限制。独立 API 另行计费。";
 
@@ -561,6 +582,30 @@ mod tests {
             visible("中文\n\x1b]0;bad\x07\u{202e}"),
             "中文\n\\u{1b}]0;bad\\u{7}\\u{202e}"
         );
+    }
+    #[test]
+    fn takeover_notice_tracks_ownership_without_returning_after_dismissal() {
+        let observer = View {
+            root: "/project".into(),
+            session: "main".into(),
+            ..View::default()
+        };
+        let owner = View {
+            owner: true,
+            ..observer.clone()
+        };
+        let mut notice = String::new();
+        owner.sync_takeover_notice(&View::default(), &mut notice);
+        assert!(notice.is_empty());
+        owner.sync_takeover_notice(&observer, &mut notice);
+        assert_eq!(notice, TAKEOVER_NOTICE);
+        observer.sync_takeover_notice(&owner, &mut notice);
+        assert!(notice.is_empty());
+        owner.sync_takeover_notice(&owner, &mut notice);
+        assert!(notice.is_empty());
+        notice = "请核对计划".into();
+        observer.sync_takeover_notice(&owner, &mut notice);
+        assert_eq!(notice, "请核对计划");
     }
     #[test]
     fn unknown_control_fields_are_rejected() {

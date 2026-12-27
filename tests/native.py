@@ -142,6 +142,53 @@ class Handoff(unittest.TestCase):
         monitor.wait(lambda v: v["plan"]["text"] == "Keep this draft")
         self.assertIsNone(gui.process.poll())
 
+    def test_welcome_title_repaints_when_takeover_notice_moves_it(self):
+        """The centered title must be intact before and after dismissing the banner."""
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        # Another session has already consumed the first global event ID.
+        Client(p, session="inspect").control("set_plan", base="0", text="Inspect first")
+        owner = Client(p)
+        gui = Window(p)
+        self.addCleanup(gui.close)
+        # CordiHost's 1024 x 640 desktop reserves its taskbar and title bar.
+        x("windowsize", gui.id, 1000, 573)
+        gui.wait_pixel(700, 580, 0)
+        gui.click(952, 27)
+        owner.wait(lambda v: v["controller"] == "gui")
+        shots = Path(os.environ.get("CORDIACT_SHOTS", "artifacts/screens")) / "workbench"
+        shots.mkdir(parents=True, exist_ok=True)
+        for name, background in (("taken", 0xDFF2E8), ("dismissed", 0xFDFDFB)):
+            if name == "dismissed":
+                x("key", "Escape")
+            gui.wait_pixel(655, 63, background)
+            capture(shots / f"welcome-{name}.png")
+            title = region_checksum(406, 233, 400, 66)
+            # A theme change forces the reference frame to be painted in full.
+            for paper in (0x181B1C, 0xFDFDFB):
+                x("key", "F4")
+                gui.wait_pixel(680, 36, paper)
+            self.assertEqual(title, region_checksum(406, 233, 400, 66), name)
+        self.assertFalse(owner.snapshot()["events"])
+        gui.submit("/read parser.py")
+        view = owner.wait(lambda v: not v["turn"] and any("def records" in e["text"] for e in v["events"]))
+        self.assertEqual(view["first_event_seq"], view["events"][0]["seq"])
+        self.assertNotEqual(view["first_event_seq"], "1")
+        # The first prompt starts at the top, with no empty history button above.
+        gui.wait_pixel(876, 81, 0xDFF2E8)
+        gui.wait_pixel(832, 270, 0xF2F4F0)
+        capture(shots / "first-turn.png")
+        # A second transfer must clear the success notice without requiring Escape.
+        owner.takeover()
+        gui.wait_pixel(935, 20, 0x0B7257)
+        gui.click(952, 27)
+        owner.wait(lambda v: v["controller"] == "gui")
+        gui.wait_pixel(655, 63, 0xDFF2E8)
+        owner.takeover()
+        gui.wait_pixel(655, 63, 0xFDFDFB)
+        gui.wait_pixel(935, 20, 0x0B7257)
+
     def test_compact_review_requires_last_page_and_allows_denial(self):
         p = Project()
         self.addCleanup(p.close)

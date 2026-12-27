@@ -65,8 +65,11 @@ impl Studio {
             } else {
                 14
             });
+        // A notice moves the centered editor and title together. A solid
+        // background gives tiny-skia their full old and new paint bounds.
         container(content)
             .center(Fill)
+            .style(block(PAPER))
             .padding(if narrow {
                 [2, 18]
             } else if empty {
@@ -225,7 +228,7 @@ impl Studio {
     fn timeline(&self) -> Ui<'_> {
         let v = &self.data;
         let mut rows = Column::new().width(Fill).spacing(12);
-        if v.events.first().is_some_and(|e| e.seq != "1") {
+        if v.earlier_cursor(&v.events).is_some() {
             rows = rows.push(btn("更早的记录", Tone::Quiet, Msg::Earlier));
         }
         for activity in timeline(&v.events) {

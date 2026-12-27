@@ -6,7 +6,7 @@ use crate::{
     workspace::Workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
-use cordiact_protocol::{Approval, Command, Mode, Provider, View, id, visible};
+use cordiact_protocol::{Approval, Command, Mode, Provider, TAKEOVER_NOTICE, View, id, visible};
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -188,7 +188,7 @@ impl Session {
         }
         s.transfer(Some((who.into(), kind.into())));
         self.touch();
-        Ok(json!({"info":"已接管会话"}))
+        Ok(json!({"info":TAKEOVER_NOTICE}))
     }
     pub async fn snapshot(&self, who: &str, since: &str) -> Result<Value> {
         let route;
@@ -243,6 +243,7 @@ impl Session {
                     a
                 }),
                 events: vec![],
+                first_event_seq: None,
                 stream: self.stream.read().unwrap().clone(),
                 sessions: vec![],
                 worker,
@@ -252,7 +253,7 @@ impl Session {
                 team: None,
             }
         };
-        view.events = self.store.events(None).await?;
+        (view.events, view.first_event_seq) = self.store.event_page(None).await?;
         if let Some(page) = page
             && let Some(last) = view.events.last_mut()
             && last.turn == page.turn

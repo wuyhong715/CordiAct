@@ -117,6 +117,34 @@ class Pty(unittest.TestCase):
         other.drain(.6)
         self.assertIn(b"48;2;24;27;28", other.output)
 
+    def test_history_stops_at_session_boundary(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        Client(p, session="other").control("set_plan", base="0", text="Other session")
+        owner = Client(p)
+        owner.control("set_plan", base="0", text="First entry")
+        for i in range(1, 101):
+            owner.control("set_plan", base=str(i), text=f"Revision {i}")
+        view = owner.snapshot()
+        self.assertEqual(len(view["events"]), 100)
+        older = owner.call("session.history", before=view["events"][0]["seq"])
+        self.assertEqual([e["seq"] for e in older], [view["first_event_seq"]])
+        self.assertNotEqual(view["first_event_seq"], "1")
+        owner.close()
+        Client(p, observe=True).wait(lambda v: not v["controller"])
+        t = Terminal(p)
+        self.addCleanup(t.close)
+        t.ready("描述任务")
+        t.send("\x1b[15~")  # F5
+        t.ready("更早")
+        t.output.clear()
+        t.send("h")
+        t.ready("First entry")
+        t.send("h")  # On the first page, this returns instead of requesting an empty page.
+        t.ready("描述任务")
+        self.assertNotIn("已到达最早记录".encode(), t.output)
+
     def test_memory_and_live_board_keys(self):
         from collaboration import board, submit
         p = Project()

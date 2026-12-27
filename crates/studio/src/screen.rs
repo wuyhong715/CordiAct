@@ -1,5 +1,5 @@
 use super::{Msg, Pane, Studio, design::*};
-use cordiact_protocol::{Appearance, PLAN_NOTICE};
+use cordiact_protocol::{Appearance, PLAN_NOTICE, TAKEOVER_NOTICE};
 use iced::{
     Alignment::Center,
     Fill, Length, Padding,
@@ -66,7 +66,7 @@ impl Studio {
             } else {
                 80
             };
-            let (fg, bg) = if self.notice == "已接管会话" {
+            let (fg, bg) = if self.notice == TAKEOVER_NOTICE {
                 (GREEN, PALE)
             } else {
                 (AMBER, HONEY)
@@ -393,6 +393,11 @@ impl Studio {
                     .align_y(Center),
                 ]
                 .spacing(6);
+                let mut recent =
+                    row![label("最近活动", 17., INK), space::horizontal()].align_y(Center);
+                if v.earlier_cursor(&v.events).is_some() {
+                    recent = recent.push(btn("更早的记录", Tone::Quiet, Msg::Earlier));
+                }
                 body = body
                     .push(
                         container(summary)
@@ -400,14 +405,7 @@ impl Studio {
                             .padding(15)
                             .style(surface(NAV, CLEAR, 12.)),
                     )
-                    .push(
-                        row![
-                            label("最近活动", 17., INK),
-                            space::horizontal(),
-                            btn("更早的记录", Tone::Quiet, Msg::Earlier)
-                        ]
-                        .align_y(Center),
-                    );
+                    .push(recent);
                 for e in v.events.iter().rev() {
                     body = body.push(self.event(e));
                 }
@@ -419,7 +417,9 @@ impl Studio {
                 "帮助与命令"
             }
             Pane::History => {
-                body = body.push(btn("更早的记录", Tone::Light, Msg::Earlier));
+                if v.earlier_cursor(&self.history).is_some() {
+                    body = body.push(btn("更早的记录", Tone::Light, Msg::Earlier));
+                }
                 for e in &self.history {
                     body = body.push(self.event(e));
                 }

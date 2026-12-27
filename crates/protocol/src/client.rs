@@ -169,7 +169,10 @@ impl Link {
                                             url: url.to_owned(),
                                             opened,
                                         })?;
-                                    } else if let Some(text) = value["info"].as_str() {
+                                    } else if let Some(text) = value["info"].as_str()
+                                        && !matches!(req, Request::Takeover { .. })
+                                    {
+                                        // Takeover feedback belongs to the next ownership snapshot.
                                         publish(Notice::Info(visible(text)))?;
                                     }
                                     revision.clear();
