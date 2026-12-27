@@ -232,6 +232,7 @@ function completed(item: InputItem, thread: string, turn: string, now: number) {
 }
 
 export class Rollout {
+  #at?: number;
   #ordinal = 0;
   #sequence = 0;
   #sampled = 0;
@@ -309,7 +310,7 @@ export class Rollout {
   }
   entry(type: string, payload: unknown, metadata?: Dict) {
     return this.copy({
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(this.#at ?? Date.now()).toISOString(),
       type,
       payload,
       metadata,
@@ -337,8 +338,72 @@ export class Rollout {
       },
     });
   }
+  // Old native logs put the original user message just before task_started
+  // and omitted item_completed. Preserve the original timestamps and all
+  // client-only events when materializing a paginated fork or migration.
+  *replay(rows: Dict[], legacy = false) {
+    const hidden = new Set<string>();
+    const time = (row: Dict) => {
+      const n = Date.parse(String(row.timestamp));
+      if (!Number.isFinite(n)) throw Error("invalid rollout timestamp");
+      return n;
+    };
+    try {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i]!;
+        const p = r.payload;
+        if (!legacy || !record(p) || r.ordinal != null) {
+          yield this.copy(r);
+          continue;
+        }
+        this.#at = time(r);
+        if (
+          r.type === "event_msg" &&
+          (p.type === "task_started" || p.type === "context_inputs")
+        ) {
+          const ids = p.type === "task_started" ? p.context_ids : p.ids;
+          if (Array.isArray(ids))
+            for (const id of ids) if (typeof id === "string") hidden.add(id);
+        }
+        if (r.type === "response_item" && typeof p.type === "string") {
+          const next = rows[i + 1];
+          const start =
+            next?.type === "event_msg" &&
+            record(next.payload) &&
+            next.payload.type === "task_started"
+              ? next.payload
+              : undefined;
+          let display: InputItem | undefined;
+          if (start && next && !start.user_shell_command && userRow(r)) {
+            i++;
+            if (Array.isArray(start.context_ids))
+              for (const id of start.context_ids)
+                if (typeof id === "string") hidden.add(id);
+            yield this.event(start);
+            if (typeof start.review_hint === "string")
+              display = {
+                type: "message",
+                role: "user",
+                content: [
+                  { type: "input_text", text: "/review " + start.review_hint },
+                ],
+              };
+          }
+          yield this.response(
+            p as InputItem,
+            typeof p.id === "string" && hidden.has(p.id),
+            display,
+          );
+        } else if (r.type === "event_msg") {
+          yield this.event(p);
+        } else yield this.copy(r);
+      }
+    } finally {
+      this.#at = undefined;
+    }
+  }
   event(payload: Dict) {
-    const now = Date.now();
+    const now = this.#at ?? Date.now();
     if (payload.type === "task_started") {
       payload = {
         ...payload,
@@ -376,7 +441,7 @@ export class Rollout {
         continue;
       }
       const command = item.argv[2] ?? item.command;
-      const now = Date.now();
+      const now = this.#at ?? Date.now();
       const duration =
         typeof item.durationMs === "number"
           ? Math.max(0, Math.floor(item.durationMs))
@@ -413,7 +478,7 @@ export class Rollout {
     const turn = this.#turn;
     const visible =
       turn && !context
-        ? completed(display ?? item, this.thread, turn, Date.now())
+        ? completed(display ?? item, this.thread, turn, this.#at ?? Date.now())
         : undefined;
     const input = visible && item.role === "user";
     if (item.role === "assistant" || item.type.endsWith("_call"))

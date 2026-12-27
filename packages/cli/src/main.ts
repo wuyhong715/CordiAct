@@ -31,6 +31,7 @@ import {
   type PendingCheckout,
 } from "./worktree.ts";
 import { changeDirectory, changeWorktree } from "./directory.ts";
+import { migrations } from "./migrate.ts";
 import { sandbox } from "./command.ts";
 import { exportBindings } from "./server/exports.ts";
 import { sendMessage } from "./server/debug.ts";
@@ -155,6 +156,8 @@ async function start(
   }
   if (args.route === "debug models")
     return void print(c.modelCatalog ?? modelCatalog());
+  if (command === "migrate-rollouts" || command === "migrate-nfs-db")
+    return migrations(args, system, c, signal);
   if (command === "sandbox") return sandbox(args, system, signal);
   if (command === "mcp") return mcp(args, c, system, signal, print);
   if (command === "plugin")
@@ -184,13 +187,88 @@ async function start(
     return;
   }
   if (command === "doctor") {
+    const probe = (v as Record<string, unknown>)["probe-filesystem-path"];
+    if (typeof probe === "string") {
+      try {
+        const path = resolve(probe);
+        const info = await lstat(path);
+        if (!info.isDirectory()) throw Error("not a directory");
+        const file = await open(
+          path,
+          constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+        );
+        await file.close();
+        if (v.json) print({ ok: true, path });
+        process.exitCode = 0;
+      } catch (error) {
+        if (v.json)
+          print({ ok: false, path: probe, error: safe(errorText(error)) });
+        process.exitCode = 1;
+      }
+      return;
+    }
+    const started = Date.now();
+    const endpoint = (c as Settings & { endpoint?: string }).endpoint;
     const test = await system.call<{ exit_code: number; output: string }>(
       "process/exec",
       { argv: ["/usr/bin/printf", "ready"], yield_time_ms: 5000 },
       signal,
     );
     const ready = test.exit_code === 0 && test.output === "ready";
+    const checks = [
+      {
+        id: "system",
+        category: "runtime",
+        status: ready ? "ok" : "fail",
+        summary: ready
+          ? "Rust system bridge is ready"
+          : "Rust system bridge failed",
+        details: ready ? [] : [safe(test.output)],
+        issues: ready ? [] : [{ severity: "fail", cause: safe(test.output) }],
+        remediation: ready ? null : "检查 cordiactd、运行时权限和沙盒配置",
+        durationMs: Date.now() - started,
+      },
+      {
+        id: "configuration",
+        category: "config",
+        status: "ok",
+        summary: "Configuration loaded",
+        details: [],
+        issues: [],
+        remediation: null,
+        durationMs: 0,
+      },
+      {
+        id: "provider",
+        category: "network",
+        status: v["network-only"] && !endpoint ? "warning" : "ok",
+        summary: endpoint
+          ? "Provider endpoint is configured"
+          : "Provider endpoint is local or deferred",
+        details: endpoint ? [safe(endpoint)] : [],
+        issues:
+          v["network-only"] && !endpoint
+            ? [
+                {
+                  severity: "warning",
+                  cause: "No remote provider endpoint is configured",
+                },
+              ]
+            : [],
+        remediation:
+          v["network-only"] && !endpoint
+            ? "配置模型服务后重试 --network-only"
+            : null,
+        durationMs: 0,
+      },
+    ];
+    const overall = checks.some((row) => row.status === "fail")
+      ? "fail"
+      : checks.some((row) => row.status === "warning")
+        ? "warning"
+        : "ok";
     const result = {
+      // Keep the historical fields consumed by CordiHost and guest diagnostics.
       cordiact: assets.version,
       codex: assets.codex,
       upstream: assets.commit,
@@ -201,16 +279,28 @@ async function start(
       provider: c.provider,
       root: c.root,
       home: c.home,
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
+      overallStatus: overall,
+      codexVersion: assets.codex,
+      checks,
     };
     if (v.json) print(result);
-    else
-      for (const [name, value] of Object.entries(result))
+    else {
+      for (const row of checks) {
+        const label = row.status === "ok" ? "OK" : row.status.toUpperCase();
         print(
-          safe(
-            name.padEnd(12) +
-              (typeof value === "object" ? JSON.stringify(value) : value),
-          ),
+          (v.ascii ? label : label === "OK" ? "✓" : "⚠") +
+            " " +
+            row.id +
+            "  " +
+            row.summary,
         );
+        if (v.all || !v.summary)
+          for (const detail of row.details) print("  " + safe(detail));
+      }
+      print((v.summary || v.ascii ? "" : "\n") + "Overall status  " + overall);
+    }
     if (!ready) {
       terminal.notice(test.output);
       process.exitCode = 1;
@@ -643,6 +733,8 @@ async function main() {
       "delete",
       "unarchive",
       "sandbox",
+      "migrate-rollouts",
+      "migrate-nfs-db",
       "sessions",
       "doctor",
       "models",

@@ -61,6 +61,28 @@ function validate(input: ReturnType<typeof tokens>) {
     )
       fail("请检查插件命令的位置参数");
   }
+  if (command === "migrate-rollouts") {
+    const mib = v["max-mib-per-second"];
+    if (
+      mib !== undefined &&
+      (!/^\+?[0-9]+$/.test(mib) ||
+        BigInt(mib) < 1n ||
+        BigInt(mib) > 18446744073709551615n)
+    )
+      fail("--max-mib-per-second 需要正整数");
+    for (const id of input.rolloutThreads) {
+      const value =
+        id.startsWith("{") && id.endsWith("}")
+          ? id.slice(1, -1)
+          : id.replace(/^urn:uuid:/i, "");
+      if (
+        !/^(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.test(
+          value,
+        )
+      )
+        fail("--thread 需要有效的会话 UUID");
+    }
+  }
   if (command === "queue") {
     if (v["no-daemon"] && !v.remote)
       throw Error("--no-daemon cannot be used with queue");
@@ -313,6 +335,7 @@ export function parse(argv: string[]) {
     command,
     resume,
     positional: words.join(" "),
+    rolloutThreads: parsed.rolloutThreads,
     words,
     loginStatus,
     maxSteps,

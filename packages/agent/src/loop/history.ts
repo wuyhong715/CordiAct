@@ -186,6 +186,7 @@ async function repairTail(path: string, file: FileHandle) {
 export async function readRows(
   path: string,
   limit: boolean | number = false,
+  strict = false,
 ): Promise<Dict[]> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   const rows: Dict[] = [];
@@ -201,6 +202,7 @@ export async function readRows(
         if (!record(parsed) || !record(parsed.payload)) throw Error();
         rows.push(parsed);
       } catch {
+        if (strict) throw Error("damaged session log");
         corrupt = true;
       }
       if (limit === true || (typeof limit === "number" && rows.length >= limit))
@@ -661,6 +663,7 @@ export class History {
   #file?: FileHandle;
   #rollout: Rollout;
   #foreign?: Dict;
+  #legacy = false;
   #lease?: string;
   #forkRows?: Dict[];
   readonly #system: Requests;
@@ -820,6 +823,7 @@ export class History {
       )
         throw Error("session metadata changed during resume");
       const foreign = externalHeader(header);
+      history.#legacy = !foreign && header.history_mode !== "paginated";
       if (!resume.fork) {
         for (const r of source) history.#rollout.observe(r);
         if (foreign) {
@@ -873,6 +877,51 @@ export class History {
     } catch (e) {
       await history.close();
       throw e;
+    }
+  }
+
+  // The pre-port client used a private five-record format with no
+  // cli_version. Never claim arbitrary failed official migrations as native.
+  static async migrateLegacy(
+    system: Requests,
+    settings: Settings,
+    path: string,
+    apply: boolean,
+  ) {
+    const id = fileName.exec(path.split("/").at(-1)!)?.[1];
+    if (!id) return;
+    const entry = (await listSessions(settings, 1, id, true))[0];
+    if (!entry || entry.path !== path || (await realpath(path)) !== path)
+      return;
+    const h = new History(system, entry, path);
+    try {
+      const first = (await readRows(path, true))[0]?.payload;
+      if (
+        !record(first) ||
+        first.originator !== "cordiact" ||
+        first.cli_version != null ||
+        first.id !== id ||
+        first.session_id !== id ||
+        typeof first.timestamp !== "string" ||
+        !Number.isFinite(Date.parse(first.timestamp)) ||
+        typeof first.model !== "string"
+      )
+        return;
+      if (!apply) return { status: "eligible", bytes_processed: 0 };
+      await h.#open(false);
+      const info = await h.#file!.stat();
+      if (info.nlink !== 1) throw Error("invalid legacy session file");
+      const [head, ...rows] = await readRows(path, false, true);
+      if (!isDeepStrictEqual(first, head?.payload))
+        throw Error("rollout changed during migration");
+      h.#legacy = true;
+      await h.#replace(rows, first as unknown as Meta);
+      return {
+        status: "migrated",
+        bytes_processed: info.size + (await h.#file!.stat()).size,
+      };
+    } finally {
+      await h.close();
     }
   }
 
@@ -1030,10 +1079,15 @@ export class History {
       return;
     }
     await this.#open(true);
+    if (this.#legacy && !this.#new) {
+      const [, ...rows] = await readRows(this.#path, false, true);
+      await this.#replace(rows, this.meta);
+    }
     const writer = this.#rollout.clone();
     let data = this.#new ? writer.header(this.meta) : "";
     if (this.#new && this.#forkRows)
-      for (const r of this.#forkRows) data += writer.copy(r);
+      for (const dataRow of writer.replay(this.#forkRows, this.#legacy))
+        data += dataRow;
     if (this.#memoryChanged && !this.#new)
       data += writer.event({
         type: "memory_mode",
@@ -1064,6 +1118,7 @@ export class History {
     if (data) await this.#append(data, writer);
     this.#hidden.length = 0;
     this.#new = false;
+    this.#legacy = false;
     this.#forkRows = undefined;
     this.#memoryChanged = false;
     this.#saved = this.items.length;
@@ -1114,13 +1169,26 @@ export class History {
             })
           : writer.header(meta),
       );
-      for (const r of rows) await file.appendFile(writer.copy(r));
+      for (const line of writer.replay(rows, this.#legacy))
+        await file.appendFile(line);
       await file.sync();
       const current = await stat(this.#path, { bigint: true });
       const acquired = await old.stat({ bigint: true });
       if (current.dev !== acquired.dev || current.ino !== acquired.ino)
         throw Error("history replaced by another process");
-      await rename(tmp, this.#path);
+      if (this.#legacy) {
+        const backup = join(
+          dir,
+          ".legacy-" + this.id + "-" + randomUUIDv7() + ".bak",
+        );
+        await link(this.#path, backup);
+        try {
+          await rename(tmp, this.#path);
+        } catch (e) {
+          await unlink(backup).catch(() => {});
+          throw e;
+        }
+      } else await rename(tmp, this.#path);
     } catch (e) {
       await file.close().catch(() => {});
       if (locked)
@@ -1131,6 +1199,7 @@ export class History {
       throw e;
     }
     this.#file = file;
+    this.#legacy = false;
     this.#rollout = writer;
     this.#lease = tmp;
     Object.assign(this.meta, meta);

@@ -153,6 +153,7 @@ export function tokens(argv: string[]) {
   const flags: Record<string, string | string[] | true> = v;
   const path: string[] = [];
   const positional: string[] = [];
+  const rolloutThreads: string[] = [];
   let route = "";
   let short = false,
     help = false,
@@ -198,7 +199,8 @@ export function tokens(argv: string[]) {
           break;
         }
         const paired = pairs.get(name);
-        const repeat = Object.hasOwn(many, name);
+        const filterThread = route === "migrate-rollouts" && name === "thread";
+        const repeat = filterThread || Object.hasOwn(many, name);
         if (!repeat && !paired && seen.get(name) === route)
           fail("参数不可重复使用 " + label);
         seen.set(name, route);
@@ -219,7 +221,8 @@ export function tokens(argv: string[]) {
             fail("缺少参数值 " + label);
           value = argv[++i]!;
         }
-        if (repeat) {
+        if (filterThread) rolloutThreads.push(value);
+        else if (repeat) {
           const target = (flags[name] ??= []) as string[];
           target.push(...(name === "image" ? value.split(",") : [value]));
           if (
@@ -290,5 +293,5 @@ export function tokens(argv: string[]) {
   const command = exec ? (path[1] ?? "chat") : (path[0] ?? "chat");
   const words = exec ? positional : [...path.slice(1), ...positional];
   if (help) v.help = true;
-  return { v, route, short, exec, command, words, positional };
+  return { v, route, short, exec, command, words, positional, rolloutThreads };
 }

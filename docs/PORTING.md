@@ -2,6 +2,10 @@
 
 基线为 [OpenAI Codex rust-v0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)，提交 [cc8ab2ea](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3)。版本号、发布日期、发布归档和代表性文件的摘要见 [release.json](../upstream/codex/release.json)。所有上游路径均相对于 `codex-rs/`。
 
+## 架构治理
+
+职责边界、禁止依赖、参数与提示词对照矩阵、发布门槛见 [架构治理](ARCHITECTURE_GOVERNANCE.md)。
+
 ## 分层
 
 ```text
@@ -12,7 +16,7 @@ cordiact (Rust 启动器)
        └─ 私有 stdin/stdout
             └─ cordiactd (Rust)
                  ├─ 登录与凭据 · Responses HTTP/SSE、WebSocket · MCP
-                 └─ 执行策略 · 沙盒 · PTY · 补丁 · 图片
+                 └─ 执行策略 · 沙盒 · PTY · 补丁 · 图片 · SQLite/WAL · rollout 迁移
 ```
 
 `cordiactd` 与客户端具有相同的用户权限。客户端用管道创建专属进程，关闭输入端即回收该进程及其子任务。它没有公共监听地址。单条请求包含递增的 `id`、`method` 和 `params`。模型流在同一 ID 下产生多个 `event`，最终仅返回一次 `result` 或 `error`。`cancel` 复用请求 ID。用户决定和工具参数分开传输。模型没有直接调用系统管道的接口。
@@ -122,5 +126,5 @@ cordiact (Rust 启动器)
 - 账户额度只读。自定义 `usage_url` 要求与模型服务同源，不跟随重定向。内置服务仅对普通 ChatGPT 登录查询，未接入其他专用部署、重置积分明细与兑换、Luna Reserve 或增购提示。
 - 记忆采用每个工作目录和提供方各自的 SQLite 基线及受限虚拟文件工具。生成前按发布版阈值检查 ChatGPT 额度。暂未接入全局跨项目检索和记忆引用的完整界面。详见[记忆说明](MEMORIES.md)。
 - Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。
-- 只在完整响应后分派工具。断流不会执行待确认的文件改动。恢复时给未完成的调用补中断回执。自定义会话元数据保存在自己的日志目录，不原地升级原版或历史版本的会话库。
+- 只在完整响应后分派工具。断流不会执行待确认的文件改动。恢复时给未完成的调用补中断回执。新日志使用官方 paginated JSONL。`migrate-rollouts` 默认只读，`--apply` 在 Rust writer lock 下迁移官方旧格式，旧 CordiAct 日志由受限转换器迁移并保留 `.legacy-*.bak`。`migrate-nfs-db` 复用官方 WAL 备份和权限检查。
 - 现有的 CordiHost 专用 SiWC、图形工作台、自研长期记忆、独立模型审批和团队插件保存在 [历史分支](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。这些功能的迁移须排在官方行为兼容工作之后。

@@ -184,6 +184,7 @@ jobs:
           /usr/bin/python3 tests/memories.py || failed=1
           /usr/bin/python3 tests/history.py || failed=1
           /usr/bin/python3 tests/rollouts.py || failed=1
+          /usr/bin/python3 tests/migration.py || failed=1
           /usr/bin/python3 tests/submissions.py || failed=1
           /usr/bin/python3 tests/forks.py || failed=1
           python3 tests/integration.py || failed=1
