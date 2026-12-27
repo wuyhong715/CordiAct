@@ -57,6 +57,12 @@ interface Bridge {
     method: string,
     params?: Record<string, unknown>,
   ) => Promise<unknown>;
+  subscribe?: (
+    listener: (event: {
+      method: string;
+      params: Record<string, unknown>;
+    }) => void,
+  ) => () => void;
 }
 
 declare global {
@@ -159,6 +165,7 @@ const state = {
   selectedSession: "main",
   connected: true,
 };
+let bridgeConnected = false;
 
 function icon(name: IconName, size = 18) {
   const paths: Record<IconName, string> = {
@@ -312,6 +319,46 @@ function render() {
   if (!root) throw Error("missing app root");
   root.innerHTML = renderMain();
   bindEvents(root);
+  connectBridge();
+}
+
+function connectBridge() {
+  if (bridgeConnected || !window.cordiact?.subscribe) return;
+  bridgeConnected = true;
+  window.cordiact.subscribe((event) => {
+    const { method, params } = event;
+    if (method === "item/agentMessageDelta") {
+      const delta = typeof params.delta === "string" ? params.delta : "";
+      const last = state.messages.at(-1);
+      if (last?.role === "assistant" && last.kind !== "approval")
+        last.text += delta;
+      else if (delta)
+        state.messages.push({
+          role: "assistant",
+          text: delta,
+          time: currentTime(),
+        });
+      render();
+    } else if (method === "approval/requested") {
+      state.messages.push({
+        role: "assistant",
+        kind: "approval",
+        text:
+          typeof params.reason === "string"
+            ? params.reason
+            : "需要你的确认后继续",
+        time: currentTime(),
+      });
+      render();
+    } else if (method === "turn/completed") {
+      render();
+    } else if (method === "plugin/updated" && typeof params.id === "string") {
+      const plugin = state.plugins.find((item) => item.id === params.id);
+      if (plugin && typeof params.enabled === "boolean")
+        plugin.enabled = params.enabled;
+      render();
+    }
+  });
 }
 
 function currentTime() {
