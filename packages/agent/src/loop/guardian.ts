@@ -2,7 +2,7 @@
 // instructions,circuit_breaker,settings}.rs and core/src/guardian (Apache-2.0).
 import { randomUUID, randomUUIDv7 } from "node:crypto";
 import type { GuardianApprovalReview } from "@codex-v2/GuardianApprovalReview";
-import { assets, modelInfo, prompt } from "../assets.ts";
+import { assets, modelInfo, prompt, catalogModels } from "../assets.ts";
 import { Plugins } from "../plugins.ts";
 import { Turn } from "../turn.ts";
 import { AgentGroup, closeSessions } from "../tools/agents.ts";
@@ -216,11 +216,11 @@ export async function assessAction(
       parent.model.auto_review_model_override ?? "codex-auto-review";
     if (
       auth.mode === "chatgpt" &&
-      assets.models.some((m) => m.slug === preferred)
+      catalogModels(parent.settings).some((m) => m.slug === preferred)
     )
       model = preferred;
   }
-  const info = modelInfo(model);
+  const info = modelInfo(model, parent.settings);
   const settings: Settings = {
     ...parent.settings,
     reviewer: "user",

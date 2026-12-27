@@ -8,7 +8,7 @@ export class InvalidPlan extends Error {}
 
 function fallback(state: SessionState, markdown: string) {
   const { settings, options } = state;
-  const model = modelInfo(options.model);
+  const model = modelInfo(options.model, settings);
   const limit = settings.model_context_window ?? model.context_window;
   const bytes = 4 * Math.min(10000, Math.floor((limit * 0.95) / 4));
   const policy = model.truncation_policy;

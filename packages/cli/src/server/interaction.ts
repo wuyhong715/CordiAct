@@ -112,7 +112,7 @@ export class ThreadUI implements Interaction {
       thread.reasoningEffort =
         options.effort ??
         settings.effort ??
-        modelInfo(options.model).default_reasoning_level ??
+        modelInfo(options.model, settings).default_reasoning_level ??
         null;
       thread.source = {
         subAgent: {
@@ -321,7 +321,7 @@ export class ThreadUI implements Interaction {
         const { settings, options } = this.agent.state;
         const window =
           settings.model_context_window ??
-          modelInfo(options.model).context_window;
+          modelInfo(options.model, settings).context_window;
         this.rpc.notify("thread/tokenUsage/updated", {
           ...this.ids,
           tokenUsage: {

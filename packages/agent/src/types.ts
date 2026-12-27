@@ -245,6 +245,8 @@ export interface SkillSelection {
   path: string;
 }
 export interface Settings {
+  modelCatalog?: import("./assets.ts").ModelCatalog | null;
+  chatgptCatalog?: boolean;
   skills?: {
     include_instructions?: boolean;
     bundled?: { enabled: boolean };

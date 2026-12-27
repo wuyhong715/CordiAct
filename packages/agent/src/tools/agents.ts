@@ -1,7 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/handlers/
 // multi_agents and multi_agents_v2, and exec/src/exec_events.rs (Apache-2.0).
 import { randomInt, randomUUIDv7 } from "node:crypto";
-import { assets, modelInfo } from "../assets.ts";
+import { assets, modelInfo, catalogModels } from "../assets.ts";
 import { agentVersion, agentLimit } from "../loop/agent-policy.ts";
 import { History } from "../loop/history.ts";
 import { message, text } from "../loop/context.ts";
@@ -57,7 +57,7 @@ function activity(
       kind === "started"
         ? (options.effort ??
           settings.effort ??
-          modelInfo(options.model).default_reasoning_level ??
+          modelInfo(options.model, settings).default_reasoning_level ??
           null)
         : null,
   });
@@ -317,7 +317,9 @@ export class AgentGroup {
         : string(request.model);
     if (
       request.model &&
-      !assets.models.some((m) => m.slug === model && m.visibility === "list")
+      !catalogModels(parent.settings).some(
+        (m) => m.slug === model && m.visibility === "list",
+      )
     )
       throw Error("unknown agent model");
     const effort =
@@ -625,7 +627,7 @@ export function agentTools(turn: Turn): Definition[] {
     parallel: true,
     run: async () =>
       answer({
-        models: assets.models
+        models: catalogModels(turn.settings)
           .filter((m) => m.visibility === "list")
           .map((m) => ({
             model: m.slug,

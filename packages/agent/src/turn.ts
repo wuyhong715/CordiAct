@@ -92,7 +92,7 @@ export class Turn {
     return this.state.settings;
   }
   get model() {
-    return modelInfo(this.options.model);
+    return modelInfo(this.options.model, this.settings);
   }
   get code() {
     return (

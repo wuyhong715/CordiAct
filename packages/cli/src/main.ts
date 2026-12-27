@@ -156,7 +156,8 @@ async function start(
     return login(system, args, terminal, signal);
   const originalSystem = system;
   let c = await system.call<Settings>("initialize", init, signal);
-  if (args.route === "debug models") return void print(modelCatalog());
+  if (args.route === "debug models")
+    return void print(c.modelCatalog ?? modelCatalog());
   if (command === "sandbox") return sandbox(args, system, signal);
   if (command === "mcp") return mcp(args, c, system, signal, print);
   if (command === "plugin")

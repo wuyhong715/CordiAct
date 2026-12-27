@@ -1,5 +1,6 @@
 //! Read only the user's selected home. Repository files cannot redirect credentials,
 //! select a sandbox, or register executable extensions.
+mod catalog;
 pub(super) mod document;
 mod merge;
 use crate::permissions::{Resolved, Selection, Workspaces};
@@ -405,9 +406,16 @@ impl Settings {
             !init.trust || saved_trust != Some(false),
             "project is marked as untrusted"
         );
+        let configured_catalog = c["model_catalog_json"].clone();
         for item in init.overrides {
             apply_override(&mut c, &item)?;
         }
+        let base = if configured_catalog == c["model_catalog_json"] {
+            home
+        } else {
+            root
+        };
+        let model_catalog = catalog::load(base, &c["model_catalog_json"])?;
         let name = if init.oss {
             let provider = init.provider.as_deref().or_else(|| c["oss_provider"].as_str())
                 .context("No default OSS provider configured. Use --local-provider=lmstudio or --local-provider=ollama")?;
@@ -523,7 +531,7 @@ impl Settings {
         let skills: Option<codex_config::types::SkillsConfig> =
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;
         let public = json!({
-            "root":root, "home":home, "trusted":trusted,
+            "root":root, "home":home, "trusted":trusted,"modelCatalog":model_catalog,
             "untrusted":saved_trust == Some(false) || project == Some(false),
             "service_tier":c["service_tier"],"search_options":c["tools"]["web_search"],
             "model":if init.oss {json!(if name=="ollama" {"gpt-oss:20b"} else {"openai/gpt-oss-20b"})} else {c["model"].clone()}, "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],

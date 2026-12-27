@@ -577,6 +577,7 @@ export class Session {
           options.model,
           input,
           controller.signal,
+          this.agent.state.settings,
         );
         await this.agent.runContent(
           content,

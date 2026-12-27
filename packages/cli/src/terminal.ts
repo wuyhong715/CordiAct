@@ -21,6 +21,7 @@ import {
   background,
   clean,
   modelInfo,
+  catalogModels,
   listSessions,
   errorText,
 } from "@cordiact/agent";
@@ -636,9 +637,11 @@ export class Terminal implements Interaction {
           if (!/^[\w./-]+$/.test(rest)) throw Error("无效模型名称");
           options.model = rest;
           options.effort = undefined;
-          this.notice("当前模型  " + modelInfo(rest).display_name);
+          this.notice("当前模型  " + modelInfo(rest, c).display_name);
         } else
-          for (const m of assets.models.filter((m) => m.visibility === "list"))
+          for (const m of catalogModels(c).filter(
+            (m) => m.visibility === "list",
+          ))
             this.notice(
               (m.slug === options.model ? "  ● " : "    ") +
                 m.slug +
@@ -698,7 +701,7 @@ export class Terminal implements Interaction {
         break;
       }
       case "/effort": {
-        const model = modelInfo(options.model);
+        const model = modelInfo(options.model, c);
         const levels = model.supported_reasoning_levels.map((r) => r.effort);
         if (!rest)
           this.notice(

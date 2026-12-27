@@ -159,7 +159,10 @@ async function extract(p: Pipeline, entry: Summary, key: string) {
     return;
   }
   const budget = Math.floor(
-    0.7 * 4 * (modelInfo(selectModel(p, true)).context_window || 150000),
+    0.7 *
+      4 *
+      (modelInfo(selectModel(p, true), state.settings).context_window ||
+        150000),
   );
   const body = evidence(rows, budget);
   if (!body) {

@@ -471,7 +471,7 @@ class Server {
           );
         return answer({ data: collaborationModes });
       case "model/list":
-        return answer(models(p));
+        return answer(models(p, this.settings));
       case "account/read":
         return this.accounts.read(p);
       case "account/rateLimits/read": {

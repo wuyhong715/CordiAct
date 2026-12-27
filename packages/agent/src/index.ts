@@ -18,7 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import { randomUUIDv7 } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assets, defaultModel } from "./assets.ts";
+import { assets, catalogDefault } from "./assets.ts";
 import {
   initialContext,
   instructions,
@@ -83,7 +83,14 @@ import {
 export * from "./types.ts";
 export { reviewTarget, reviewHint, type ReviewTarget } from "./loop/review.ts";
 export { System, appHome } from "./system.ts";
-export { assets, bundledModels, defaultModel, modelInfo } from "./assets.ts";
+export {
+  assets,
+  bundledModels,
+  defaultModel,
+  modelInfo,
+  catalogDefault,
+  catalogModels,
+} from "./assets.ts";
 export {
   History,
   listSessions,
@@ -193,7 +200,9 @@ export class Agent {
         input.resume?.fork && options.launch?.source === "appServer";
       if (!options.model)
         options.model =
-          (!serverFork && history.meta.model) || settings.model || defaultModel;
+          (!serverFork && history.meta.model) ||
+          settings.model ||
+          catalogDefault(settings);
       if (options.launch && !options.isolated) {
         const { source, threadSource, explicit = [] } = options.launch;
         if (!input.resume || input.resume.fork) {
@@ -390,6 +399,7 @@ export class Agent {
           : [{ type: "text" as const, text: prompt, text_elements: [] }]),
       ],
       signal,
+      this.state.settings,
     );
   }
 

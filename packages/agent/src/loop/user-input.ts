@@ -12,8 +12,9 @@ export async function resolveContent(
   modelName: string,
   input: UserInput[],
   signal: AbortSignal,
+  settings?: import("../types.ts").Settings,
 ) {
-  const model = modelInfo(modelName);
+  const model = modelInfo(modelName, settings);
   const content: Content[] = [];
   const kinds: string[] = [];
   let images = 0,

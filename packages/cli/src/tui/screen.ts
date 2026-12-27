@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import {
   assets,
   modelInfo,
+  catalogModels,
   proposalParts,
   timeline,
   textOf,
@@ -219,7 +220,7 @@ export class Screen extends Terminal {
     const agent = this.#agent?.state;
     const c = agent?.settings;
     const o = agent?.options;
-    const info = o && modelInfo(o.model);
+    const info = o && modelInfo(o.model, c);
     const model = o
       ? o.model +
         " · " +
@@ -809,10 +810,10 @@ export class Screen extends Terminal {
       value = key + " " + selected;
     }
     if (key === "/model" || key === "/effort") {
-      const model = modelInfo(options.model);
+      const model = modelInfo(options.model, agent.state.settings);
       const choices =
         key === "/model"
-          ? assets.models
+          ? catalogModels(agent.state.settings)
               .filter(
                 (m) => m.visibility === "list" || m.slug === options.model,
               )

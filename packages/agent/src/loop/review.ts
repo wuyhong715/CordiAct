@@ -3,7 +3,7 @@
 // (Apache-2.0). Keep the reviewer's transcript out of the parent conversation.
 import { randomUUIDv7 } from "node:crypto";
 import type { ReviewTarget } from "@codex-v2/ReviewTarget";
-import { assets, modelInfo, prompt } from "../assets.ts";
+import { assets, modelInfo, prompt, catalogModels } from "../assets.ts";
 import { Plugins } from "../plugins.ts";
 import { Turn } from "../turn.ts";
 import { AgentGroup, closeSessions } from "../tools/agents.ts";
@@ -233,13 +233,13 @@ async function reviewer(parent: Turn, input: string) {
   if (
     model !== parent.options.model &&
     effort &&
-    assets.models.some((m) => m.slug === model)
+    catalogModels(settings).some((m) => m.slug === model)
   ) {
-    const levels = modelInfo(model).supported_reasoning_levels;
+    const levels = modelInfo(model, settings).supported_reasoning_levels;
     if (!levels.some((l) => l.effort === effort))
       effort =
         levels[Math.floor((levels.length - 1) / 2)]?.effort ??
-        modelInfo(model).default_reasoning_level;
+        modelInfo(model, settings).default_reasoning_level;
   }
   const options: SessionOptions = {
     ...parent.options,

@@ -6,6 +6,9 @@ import type { ToolSpec } from "./types.ts";
 export interface Model {
   slug: string;
   synthetic?: boolean;
+  supported_in_api?: boolean;
+  base_instructions?: string;
+  available_access_programs?: import("@codex-v2/Model").Model["availableAccessPrograms"];
   supports_search_tool?: boolean;
   supports_image_detail_original?: boolean;
   use_responses_lite?: boolean;
@@ -91,8 +94,54 @@ const prefixes = assets.models.toSorted(
 export const defaultModel = assets.models.find(
   (m) => m.visibility === "list",
 )!.slug;
-export function modelInfo(slug: string): Model {
-  const match = (name: string) => prefixes.find((m) => name.startsWith(m.slug));
+export type ModelCatalog = { models: Assets["models"] };
+type Source = { modelCatalog?: ModelCatalog | null; chatgptCatalog?: boolean };
+const cache = new WeakMap<
+  ModelCatalog,
+  { all: Assets["models"]; match: Assets["models"]; api: Assets["models"] }
+>();
+function resolveCatalog(data: ModelCatalog) {
+  const old = cache.get(data);
+  if (old) return old;
+  const all = data.models
+    .map((m) => ({
+      ...m,
+      default_reasoning_level: m.default_reasoning_level ?? "none",
+      description: m.description ?? "",
+      model_messages: m.model_messages ?? {
+        instructions_template: m.base_instructions,
+      },
+      supports_parallel_tool_calls: m.supports_parallel_tool_calls ?? true,
+      supports_reasoning_summary_parameter:
+        m.supports_reasoning_summary_parameter ?? true,
+      context_window: m.context_window ?? 272000,
+      tool_mode: m.tool_mode ?? null,
+    }))
+    .sort((a, b) => a.priority - b.priority);
+  const result = {
+    all,
+    match: all.toSorted((a, b) => b.slug.length - a.slug.length),
+    api: all.filter((m) => m.supported_in_api !== false),
+  };
+  cache.set(data, result);
+  return result;
+}
+export function catalogModels(c?: Source) {
+  return c?.modelCatalog
+    ? resolveCatalog(c.modelCatalog)[c.chatgptCatalog ? "all" : "api"]
+    : assets.models;
+}
+export function catalogDefault(c?: Source) {
+  const rows = catalogModels(c);
+  return (
+    (rows.find((m) => m.visibility === "list") ?? rows[0])?.slug ?? defaultModel
+  );
+}
+export function modelInfo(slug: string, c?: Source): Model {
+  const choices = c?.modelCatalog
+    ? resolveCatalog(c.modelCatalog).match
+    : prefixes;
+  const match = (name: string) => choices.find((m) => name.startsWith(m.slug));
   const suffix = /^[a-zA-Z0-9_-]+\/([^/]+)$/.exec(slug)?.[1];
   const base = match(slug) ?? (suffix ? match(suffix) : undefined);
   if (base)

@@ -11,7 +11,8 @@ import type { ThreadStartResponse } from "@codex-v2/ThreadStartResponse";
 import type { ThreadItem } from "@codex-v2/ThreadItem";
 import {
   assets,
-  defaultModel,
+  catalogModels,
+  catalogDefault,
   integer,
   record,
   string,
@@ -106,9 +107,10 @@ export function itemPage(turns: Turn[], p: Dict) {
   return historyPage(data, p, (i) => i.turnId + "\0" + i.item.id);
 }
 
-export function models(args: Dict) {
+export function models(args: Dict, c?: Settings) {
+  const primary = catalogDefault(c);
   return page(
-    assets.models
+    catalogModels(c)
       .filter((m) => m.visibility === "list" || args.includeHidden === true)
       .map((m): Model => ({
         id: m.slug,
@@ -119,8 +121,8 @@ export function models(args: Dict) {
               model: m.upgrade.model,
               upgradeCopy: null,
               modelLink: null,
-              migrationMarkdown: m.upgrade.migration_markdown,
-              retirementAt: m.upgrade.retirement_at,
+              migrationMarkdown: m.upgrade.migration_markdown ?? null,
+              retirementAt: m.upgrade.retirement_at ?? null,
             }
           : null,
         availabilityNux: m.availability_nux ?? null,
@@ -139,8 +141,8 @@ export function models(args: Dict) {
         additionalSpeedTiers: m.additional_speed_tiers ?? [],
         serviceTiers: m.service_tiers ?? [],
         defaultServiceTier: m.default_service_tier ?? null,
-        availableAccessPrograms: null,
-        isDefault: m.slug === defaultModel,
+        availableAccessPrograms: m.available_access_programs ?? null,
+        isDefault: m.slug === primary,
       })),
     args,
   );

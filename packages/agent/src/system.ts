@@ -102,8 +102,18 @@ export class System implements Requests {
         this.#send(id, method, params);
         signal?.addEventListener("abort", cancel, { once: true });
       });
-      if (method === "initialize")
-        await activate(this, data as Settings, signal);
+      if (method === "initialize") {
+        const settings = data as Settings;
+        if (settings.modelCatalog && settings.provider === "openai") {
+          const auth = await this.call<{ mode: string | null }>(
+            "auth/status",
+            {},
+            signal,
+          );
+          settings.chatgptCatalog = auth.mode === "chatgpt";
+        }
+        await activate(this, settings, signal);
+      }
       return data;
     } finally {
       this.#pending.delete(id);
