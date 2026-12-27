@@ -1,6 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/codex-mcp/src/rmcp_client.rs
 // and codex-rs/rmcp-client (Apache-2.0). The TS layer owns discovery and routing.
 mod inputs;
+mod oauth;
 use crate::{Reply, config::endpoint};
 use anyhow::{Context, Result, bail, ensure};
 use codex_config::types::{McpServerConfig, McpServerTransportConfig, OAuthCredentialsStoreMode};
@@ -12,7 +13,7 @@ use std::collections::BTreeMap;
 use std::{env, path::Path, sync::Arc, time::Duration};
 use tokio::sync::OnceCell;
 
-pub struct Servers(BTreeMap<String, Server>);
+pub struct Servers(BTreeMap<String, Server>, oauth::Options);
 struct Connection {
     client: RmcpClient,
     info: Value,
@@ -21,12 +22,15 @@ struct Server {
     config: McpServerConfig,
     client: OnceCell<Connection>,
     inputs: Arc<inputs::Inputs>,
+    auth: oauth::Options,
+    redirects: oauth::Redirects,
 }
 
 impl Servers {
     pub fn parse(value: &Value) -> Result<Self> {
         let mut servers = BTreeMap::new();
-        if let Some(config) = value.as_object() {
+        let auth = oauth::Options::parse(value)?;
+        if let Some(config) = value["mcp_servers"].as_object() {
             for (name, entry) in config {
                 ensure!(
                     !name.is_empty()
@@ -44,11 +48,13 @@ impl Servers {
                         config,
                         client: OnceCell::new(),
                         inputs: Arc::default(),
+                        auth: auth.clone(),
+                        redirects: Default::default(),
                     },
                 );
             }
         }
-        Ok(Self(servers))
+        Ok(Self(servers, auth))
     }
     pub fn describe(&self) -> Value {
         Value::Array(self.0.iter().map(|(name,server)|{
@@ -69,11 +75,27 @@ impl Servers {
         params: Value,
         reply: &Reply,
     ) -> Result<Value> {
+        if method == "mcp/discover" {
+            return self.1.discover(&params).await;
+        }
+        if method == "mcp/describe" {
+            return Ok(Value::Array(
+                self.0
+                    .iter()
+                    .filter(|(name, _)| params["name"].as_str().is_none_or(|n| n == name.as_str()))
+                    .map(|(name, s)| s.cli_description(name, params["name"].is_string()))
+                    .collect(),
+            ));
+        }
         let name = params["server"].as_str().context("missing MCP server")?;
+
         let entry = self.0.get(name).context("unknown MCP server")?;
         ensure!(entry.config.enabled, "MCP server disabled");
         if matches!(method, "mcp/login" | "mcp/logout" | "mcp/authStatus") {
             return entry.oauth(name, method, &params, reply).await;
+        }
+        if method == "mcp/redirect" {
+            return entry.redirects.submit(params);
         }
         if method == "mcp/answer" {
             return entry.inputs.answer(params);
@@ -191,7 +213,11 @@ impl Server {
         };
         endpoint(url)?;
         let name = c.oauth_credential_name(name);
-        let store = OAuthCredentialsStoreMode::File;
+        let store = self.auth.store;
+        ensure!(
+            store != OAuthCredentialsStoreMode::Disabled,
+            "MCP OAuth credential storage is disabled"
+        );
         if method == "mcp/logout" {
             let removed = delete_oauth_tokens(&name, url, store, Default::default()).await?;
             return Ok(json!({"removed":removed}));
@@ -222,7 +248,31 @@ impl Server {
         let timeout = params["timeoutSecs"].as_i64().unwrap_or(300);
         ensure!((1..=3600).contains(&timeout), "invalid OAuth timeout");
         let callback = c.oauth.as_ref().and_then(|o| o.callback_url.as_deref());
+        let global = self.auth.callback.as_deref();
+        let port = c.oauth_callback_port(self.auth.port);
         let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+        if params["manual"] == true {
+            let result = codex_rmcp_client::perform_oauth_login_with_callback_input(
+                &name,
+                url,
+                store,
+                Default::default(),
+                http_headers.clone(),
+                env_http_headers.clone(),
+                &scopes,
+                c.oauth.as_ref(),
+                registration,
+                c.oauth_resource.as_deref(),
+                port,
+                callback,
+                global,
+                Arc::new(RouteAwareHttpClient::new(factory)),
+                |url| self.redirects.receive(reply, url),
+            )
+            .await;
+            result.map_err(|_| anyhow::anyhow!("MCP authorization did not complete"))?;
+            return Ok(json!({}));
+        }
         let login = perform_oauth_login_return_url(
             &name,
             url,
@@ -235,9 +285,9 @@ impl Server {
             registration,
             c.oauth_resource.as_deref(),
             Some(timeout),
-            c.oauth_callback_port(None),
+            port,
             callback,
-            None,
+            global,
             Arc::new(RouteAwareHttpClient::new(factory)),
             StreamableHttpRedirectMode::Disabled,
         )
@@ -298,7 +348,7 @@ impl Server {
                     bearer,
                     http_headers.clone(),
                     env_http_headers.clone(),
-                    OAuthCredentialsStoreMode::File,
+                    self.auth.store,
                     Default::default(),
                     Arc::new(RouteAwareHttpClient::new(factory)),
                     None,

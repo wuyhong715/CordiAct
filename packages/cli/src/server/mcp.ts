@@ -1,5 +1,8 @@
 // Port of Codex rust-v0.180.0 app-server/src/request_processors/mcp_processor.rs
 // and mcp_server_status notifications (Apache-2.0).
+import { randomUUIDv7 } from "node:crypto";
+import type { Authorization } from "../mcp-login.ts";
+import type { McpServerOauthLoginCompletedNotification } from "@codex-v2/McpServerOauthLoginCompletedNotification";
 import {
   callMcp,
   mcpCatalog,
@@ -171,6 +174,19 @@ export class McpEditor {
       if (this.agent) row.runtimeStatus = "failed";
       row.toolsError = "MCP tool discovery failed";
     }
+    if (
+      server.transport === "streamable_http" &&
+      row.authStatus === "unknown"
+    ) {
+      const state = await this.system
+        .call<Pick<Status, "authStatus">>(
+          "mcp/authStatus",
+          { server: name },
+          this.signal,
+        )
+        .catch(() => undefined);
+      if (state) row.authStatus = state.authStatus;
+    }
     this.signal.throwIfAborted();
     return row;
   }
@@ -214,7 +230,67 @@ export class McpEditor {
     );
   }
 
+  #authorize(p: Dict) {
+    const name = string(p.name);
+    const server = this.servers.find((s) => s.name === name);
+    if (
+      !server?.enabled ||
+      server.transport !== "streamable_http" ||
+      p.environmentId != null
+    )
+      throw new RpcError(
+        -32600,
+        "OAuth requires an enabled streamable HTTP server",
+      );
+    const registration = string(p.clientRegistration ?? "auto");
+    if (!["cimd", "dcr", "auto"].includes(registration))
+      throw Error("invalid clientRegistration");
+    if (
+      p.scopes != null &&
+      (!Array.isArray(p.scopes) || p.scopes.some((s) => typeof s !== "string"))
+    )
+      throw Error("invalid scopes");
+    const timeoutSecs = integer(p.timeoutSecs, 300, 1, 3600);
+    const loginId = randomUUIDv7();
+    const started = Promise.withResolvers<{
+      authorizationUrl: string;
+      loginId: string;
+    }>();
+    let issued = false;
+    const complete = (success: boolean) => {
+      if (this.signal.aborted) return;
+      if (!issued) {
+        started.reject(
+          new RpcError(-32603, "could not initialize MCP authorization"),
+        );
+        return;
+      }
+      this.rpc.notify("mcpServer/oauthLogin/completed", {
+        name,
+        threadId: this.agent?.id ?? null,
+        loginId,
+        success,
+        error: success ? undefined : "MCP authorization did not complete",
+      } satisfies McpServerOauthLoginCompletedNotification);
+    };
+    void this.system
+      .call<unknown, Authorization>(
+        "mcp/login",
+        { server: name, registration, scopes: p.scopes, timeoutSecs },
+        this.signal,
+        ({ authorizationUrl }) => {
+          issued = true;
+          started.resolve({ authorizationUrl, loginId });
+        },
+      )
+      .then(
+        () => complete(true),
+        () => complete(false),
+      );
+    return answer(started.promise);
+  }
   handle(method: string, p: Dict) {
+    if (method === "mcpServer/oauth/login") return this.#authorize(p);
     if (method === "mcpServerStatus/list") return this.#list(p);
     const name = string(p.server, "server");
     const server = this.servers.find((s) => s.name === name);

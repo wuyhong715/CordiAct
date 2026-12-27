@@ -486,7 +486,7 @@ impl Settings {
         // Match the exact cwd first, then the nearest repository, as in
         // codex-config. A nested repository must not inherit outer trust.
         let trusted = init.trust || trust(&c, root)? == Some(true);
-        let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
+        let mcp = crate::mcp::Servers::parse(&c)?;
         let skills: Option<codex_config::types::SkillsConfig> =
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;
         let public = json!({

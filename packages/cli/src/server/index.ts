@@ -428,6 +428,7 @@ class Server {
         return this.accounts.cancel(p);
       case "account/logout":
         return this.accounts.logout();
+      case "mcpServer/oauth/login":
       case "mcpServerStatus/list":
       case "mcpServer/tool/call":
       case "mcpServer/resource/read": {

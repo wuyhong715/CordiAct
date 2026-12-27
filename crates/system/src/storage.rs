@@ -199,7 +199,7 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
             } else {
                 ensure!(!servers.contains_key(name), "MCP server already exists");
                 let entry = &args["entry"];
-                Servers::parse(&json!({(name):entry}))?;
+                Servers::parse(&json!({"mcp_servers":{(name):entry}}))?;
                 if let Some(url) = entry["url"].as_str() {
                     endpoint(url)?;
                 }
