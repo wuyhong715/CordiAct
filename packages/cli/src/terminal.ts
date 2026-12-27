@@ -44,6 +44,8 @@ const slash = [
   "/stop",
   "/clean",
   "/new",
+  "/clear",
+  "/rollout",
   "/side",
   "/btw",
   "/back",
@@ -87,7 +89,9 @@ export const hints = [
   ["/ps", "查看当前会话的后台终端"],
   ["/stop", "停止当前会话的后台终端（也可用 /clean）"],
   ["/compact", "压缩会话上下文"],
-  ["/new", "新对话"],
+  ["/new [名称]", "开始新对话"],
+  ["/clear [名称]", "清屏并开始新对话，保留已保存的记录"],
+  ["/rollout", "查看当前会话的日志路径"],
   ["/side [问题]", "从当前上下文开启临时旁聊"],
   ["/btw [问题]", "临时旁聊，等同 /side"],
   ["/back", "结束旁聊并返回主会话"],
@@ -512,6 +516,24 @@ export class Terminal implements Interaction {
       this.notice("已返回主会话");
     };
   }
+  protected clearScreen() {
+    if (process.stderr.isTTY && process.env.TERM !== "dumb")
+      process.stderr.write("\x1b[3J\x1b[2J\x1b[H");
+  }
+  startSession(agent: Agent, clear = false) {
+    this.inputTokens = this.outputTokens = 0;
+    this.proposal = undefined;
+    this.#reported = false;
+    if (clear) {
+      this.#history = [];
+      this.clearScreen();
+    }
+    for (const { usage } of agent.state.history.savedTurns) {
+      this.inputTokens += usage?.input_tokens ?? 0;
+      this.outputTokens += usage?.output_tokens ?? 0;
+    }
+    this.header(agent);
+  }
   header(agent: Agent) {
     const { settings: c, options } = agent.state;
     this.#directory = c.root;
@@ -605,6 +627,15 @@ export class Terminal implements Interaction {
         await agent.state.history.name(rest);
         this.notice("会话名  " + rest);
         break;
+      case "/rollout": {
+        const { history } = agent.state;
+        this.notice(
+          history.persisted && history.path
+            ? "会话日志  " + history.path
+            : "当前会话还没有可用的日志文件",
+        );
+        break;
+      }
       case "/usage":
         this.notice(
           "已用 " +

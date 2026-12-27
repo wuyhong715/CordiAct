@@ -739,8 +739,7 @@ export class Screen extends Terminal {
         this.#draft.history = [];
         this.#queue.length = 0;
         this.#steer.length = 0;
-        this.inputTokens = this.outputTokens = 0;
-        this.header(agent);
+        this.startSession(agent);
         this.#draft.set(textOf(draft));
         this.#flash(
           draft.content?.some((c) => c.type === "input_image")
@@ -874,6 +873,14 @@ export class Screen extends Terminal {
       restore();
     };
   }
+  protected override clearScreen() {
+    // The alternate screen belongs to CordiAct. Leave the outer terminal
+    // scrollback alone and repaint every row in the new conversation.
+    this.#lastFrames = [];
+    this.#draft.history = [];
+    this.#details = false;
+    this.#hold = this.#primedUntil = this.#exitBy = 0;
+  }
   override header(agent: Agent) {
     this.#open();
     if (this.#agent !== agent) {
@@ -902,11 +909,7 @@ export class Screen extends Terminal {
           } else this.#append({ kind: item.role, text: value });
           if (item.role === "user") this.#draft.history.unshift(value);
         }
-        if (t.usage) {
-          this.inputTokens += t.usage.input_tokens ?? 0;
-          this.outputTokens += t.usage.output_tokens ?? 0;
-          this.#usage = t.usage;
-        }
+        if (t.usage) this.#usage = t.usage;
         if (t.error) this.#append({ kind: "error", text: t.error });
       }
       this.#draft.history = [...new Set(this.#draft.history)].slice(0, 100);

@@ -246,13 +246,16 @@ async function start(
   };
   const create = (
     resume?: Resume,
-    plan?: { options: SessionOptions; markdown: string },
+    initial?: { options: SessionOptions; markdown?: string; name?: string },
   ) =>
     Agent.open({
       system,
       settings: c,
-      options: { ...(plan?.options ?? options) },
-      approvedPlan: plan?.markdown,
+      options: { ...(initial?.options ?? options) },
+      seed: initial?.name
+        ? (history) => history.name(initial.name!)
+        : undefined,
+      approvedPlan: initial?.markdown,
       interaction: metaCommand
         ? {
             event: () => {},
@@ -318,7 +321,7 @@ async function start(
         await lastMessage(v["output-last-message"], answer);
       return;
     }
-    terminal.header(current);
+    terminal.startSession(current);
     let images = v.image ?? [];
     for (;;) {
       let input = prompt || (await terminal.prompt(signal));
@@ -351,7 +354,7 @@ async function start(
         if (
           !openSide &&
           side &&
-          /^\/(?:archive|rename|new|fork|resume|trust)(?:\s|$)/.test(
+          /^\/(?:archive|rename|new|clear|fork|resume|trust)(?:\s|$)/.test(
             input.trim(),
           )
         )
@@ -374,7 +377,7 @@ async function start(
               await prev.close();
             } finally {
               await oldSystem.close();
-              terminal.header(current);
+              terminal.startSession(current);
               terminal.notice("工作目录已切换  " + c.root);
             }
           }
@@ -386,7 +389,7 @@ async function start(
           const prev = current;
           current = await create();
           await prev.close();
-          terminal.header(current);
+          terminal.startSession(current);
           await moveSession(system, c, prev.id, true);
           terminal.notice(
             "已归档  " +
@@ -396,10 +399,21 @@ async function start(
           );
           continue;
         }
+        const fresh =
+          !openSide && /^\/(new|clear)(?:\s+([\s\S]*))?$/.exec(input.trim());
+        if (fresh) {
+          const previous = current;
+          current = await create(undefined, {
+            options: previous.state.options,
+            name: fresh[2]?.trim(),
+          });
+          await previous.close();
+          terminal.startSession(current, fresh[1] === "clear");
+          continue;
+        }
         if (
           !openSide &&
-          (input.trim() === "/new" ||
-            input.trim() === "/fork" ||
+          (input.trim() === "/fork" ||
             input.trim() === "/resume" ||
             input.startsWith("/resume ") ||
             input.startsWith("/fork "))
@@ -410,16 +424,16 @@ async function start(
             : input.trim() === "/resume"
               ? await terminal.session(c, false, active)
               : input.slice(8).trim();
-          if (!id && input.trim() !== "/new") continue;
+          if (!id) continue;
           if (!fork && id === current.id) {
             terminal.notice("已在此会话中");
             continue;
           }
-          const resume = id ? { id, fork } : undefined;
+          const resume = { id, fork };
           const prev = current;
           current = await create(resume);
           await prev.close();
-          terminal.header(current);
+          terminal.startSession(current);
           continue;
         }
         if (!openSide && input.startsWith("!")) {
@@ -462,7 +476,7 @@ async function start(
               markdown: plan.markdown,
             });
             await prev.close();
-            terminal.header(current);
+            terminal.startSession(current);
           } else Object.assign(current.state.options, next);
           prompt = assets.prompts["collaboration/implement"]!;
         }

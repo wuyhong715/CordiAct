@@ -221,6 +221,62 @@ class Terminal(unittest.TestCase):
             self.assertEqual(api.requests[0]["reasoning"]["effort"],"high")
             ui.exit()
 
+    def test_named_new_clear_usage_and_rollout(self):
+        with Api(reply) as api:
+            with Tty(api) as ui:
+                ui.expect("开始编程对话")
+                ui.send("/rollout\r")
+                ui.expect("还没有可用的日志")
+                ui.send("/new 现场调查\r")
+                ui.expect("现场调查")
+                ui.idle()
+                ui.send("first topic\r")
+                ui.expect("中文回答1")
+                ui.idle()
+                ui.send("/usage\r")
+                ui.expect("已用 10 输入")
+                ui.send("/rollout\r")
+                ui.expect("会话日志")
+                ui.expect("rollout-")
+                ui.send("/clear next topic\r")
+                ui.expect("next topic")
+                ui.expect("开始编程对话")
+                ui.send("/usage\r")
+                ui.expect("已用 0 输入")
+                ui.send("independent\r")
+                ui.expect("中文回答2")
+                ui.exit()
+            self.assertNotIn("first topic",users(api.requests[-1]))
+            self.assertEqual(len(api.requests),2)
+            api.run(BIN,"exec","resume","现场调查","resume first")
+            self.assertIn("first topic",users(api.requests[-1]))
+            self.assertNotIn("independent",users(api.requests[-1]))
+            self.assertIn("next topic",api.run(BIN,"sessions").stdout)
+
+    def test_inline_clear_and_failed_naming_preserves_session(self):
+        with Api(reply) as api,Tty(api,"--no-alt-screen","--ephemeral") as ui:
+            ui.expect("› ")
+            ui.send("keep me\r")
+            ui.expect("中文回答1")
+            ui.expect("› ")
+            ui.send("/clear cannot save\r")
+            ui.expect("ephemeral threads")
+            ui.expect("› ")
+            ui.send("retained\r")
+            ui.expect("中文回答2")
+            ui.expect("› ")
+            ui.send("/clear\r")
+            ui.expect("\x1b[3J\x1b[2J\x1b[H")
+            ui.expect("› ")
+            ui.send("new conversation\r")
+            ui.expect("中文回答3")
+            ui.expect("› ")
+            ui.send("/exit\r")
+            self.assertEqual(ui.proc.wait(timeout=8),0)
+            self.assertIn("keep me",users(api.requests[1]))
+            self.assertNotIn("keep me",users(api.requests[2]))
+            self.assertFalse(list((api.codex/"sessions").rglob("*.jsonl")))
+
     def test_backtrack_rename_and_archive(self):
         with Api(reply) as api:
             with Tty(api) as ui:
