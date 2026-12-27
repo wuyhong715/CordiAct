@@ -88,6 +88,28 @@ function stringConstant(source, name) {
     throw Error("invalid release text " + name);
   return value;
 }
+for (const [file, constants] of [
+  [
+    "permissions_instructions",
+    ["REQUEST_PERMISSIONS_TOOL", "AUTO_REVIEW_SUFFIX"],
+  ],
+  [
+    "model_messages/permissions",
+    [
+      "WRITABLE_ROOT_TEMPLATE",
+      "WRITABLE_ROOTS_TEMPLATE",
+      "DENIED_READS_TEMPLATE",
+    ],
+  ],
+  [
+    "permissions_instructions/path_warnings",
+    ["DENIED_READS_POLICY", "OMITTED_PERMISSION_PATHS"],
+  ],
+]) {
+  const source = await upstream("prompts/src/" + file + ".rs");
+  for (const name of constants)
+    prompts["permissions/" + name] = stringConstant(source, name);
+}
 prompts["recap/prefix"] = stringConstant(
   await upstream("context-fragments/src/recap_prompt.rs"),
   "PROMPT_PREFIX",

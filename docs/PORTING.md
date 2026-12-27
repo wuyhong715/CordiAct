@@ -35,6 +35,8 @@ cordiact (Rust 启动器)
 | `tui/src/app/transcript_export.rs`、`tui/src/clipboard_copy.rs` | [transcript.ts](../packages/cli/src/transcript.ts)、[export.rs](../crates/system/src/export.rs) | TS 从会话日志提取用户可见内容并对照官方 Markdown 快照。Rust 验证目录和文件身份并原子保存。终端剪贴板限 100,000 字节 |
 | `tui/src/get_git_diff.rs` | [git-diff.ts](../packages/cli/src/git-diff.ts)、[diff-pager.ts](../packages/cli/src/tui/diff-pager.ts) | 当前沙盒内查看暂存、工作树和未跟踪文件。只读本地 Git 数据，禁用外部差异程序、可执行过滤器和延迟抓取 |
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
+| `prompts/src/permissions_instructions.rs`、`prompts/src/model_messages/permissions.rs` | [permission-prompt.ts](../packages/agent/src/loop/permission-prompt.ts) | 读取已解析的权限档案和发布版模板，按模型、审核方式和临时权限工具选择提示，对路径和通配模式共用字节预算 |
+| `core/src/responses_metadata.rs`、`codex-api/src/requests/headers.rs` | [api.rs](../crates/system/src/api.rs)、[model.ts](../packages/agent/src/loop/model.ts) | 复用原版请求头构造函数。区分会话、线程、审核请求与缓存标识，HTTP 和 WebSocket 建连传递相同的关联字段 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
 | `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | TS 比对请求参数、上下文与已完成输出。Rust 核对账号绑定和连接后只发送新增输入。握手失败回退到 HTTP |
 | `app-server/src/request_processors/mcp_processor.rs`、`codex-mcp/src/client_tool_catalog.rs` | [mcp.ts](../packages/cli/src/server/mcp.ts)、[mcp-catalog.ts](../packages/agent/src/tools/mcp-catalog.ts) | TS 处理启动事件、目录、资源和编辑器直接调用。连接归属当前线程，隔离线程不会启动 MCP |
@@ -68,7 +70,7 @@ cordiact (Rust 启动器)
 4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/review.py` 对照审查规则、CLI 结果、编辑器事件和目标模板。`tests/websocket.py` 对照跨回合增量与切换模型，验证工具回执、拒绝升级、断流重连、权限和项目指令变化。
 5. `tests/accounts.py`、`tests/integration.py` 和 `tests/tui.py` 额外覆盖模拟登录、回调取消和账号隔离、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
 6. `tests/app_server.py` 使用 Python `jsonschema` 对照官方 stdio 服务，检查请求与通知结构、命令、拒绝、提问、中断、插话、分页、跨工作区恢复和并发线程。
-7. `tests/permissions.py` 对照权限工具声明与拒绝回执，对照会话内沙盒切换与跨回合行为，验证受限路径、命名档案、网络策略、授权交集、切换回收和过期。
+7. `tests/permissions.py` 对照权限工具声明与拒绝回执，对照会话内沙盒切换与跨回合行为，验证受限路径、命名档案、网络策略、授权交集、切换回收和过期。另对照十种权限组合的模型提示。
 8. `tests/commands.py` 直接对照原版沙盒与编辑器命令的输出和退出状态。额外覆盖字节流、终端缩放、中止与超时。
 9. `tests/guardian.py` 比较原版审核指令、工具、判断及 v2 通知。验证沙盒只读、历史隔离、超时、非法回复、连续拒绝和显式人工覆盖。
 10. `tests/memories.py` 对照四个官方记忆工具，覆盖默认关闭、空闲筛选、跨进程互斥、v1 与 v2、隐私隔离和失败后恢复。

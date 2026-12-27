@@ -217,8 +217,36 @@ async fn authorize(home: &Path, config: &Settings) -> Result<(String, Headers)> 
             }
         }
     }
-    headers.insert("originator", HeaderValue::from_static("cordiact"));
     Ok((url.to_owned(), Headers(headers)))
+}
+
+// Adapted from core/src/client.rs and core/src/responses_metadata.rs. The
+// Responses cache key can differ from the session (for example Guardian).
+// Only copy known, bounded compatibility fields into the transport.
+fn response_headers(body: &Value) -> Result<HeaderMap> {
+    let meta = &body["client_metadata"];
+    let mut headers = codex_api::build_session_headers(
+        meta["session_id"].as_str().map(str::to_owned),
+        meta["thread_id"].as_str().map(str::to_owned),
+    );
+    headers.insert("originator", HeaderValue::from_static("cordiact"));
+    if let Some(thread) = headers.get("thread-id").cloned() {
+        headers.insert("x-client-request-id", thread);
+    }
+    for key in [
+        "x-codex-window-id",
+        "x-codex-parent-thread-id",
+        "x-openai-subagent",
+        "x-codex-turn-metadata",
+    ] {
+        if let Some(value) = meta[key].as_str()
+            && value.len() <= 8192
+            && value.is_ascii()
+        {
+            headers.insert(key, HeaderValue::from_str(value)?);
+        }
+    }
+    Ok(headers)
 }
 
 // Avoid passing HTTP bodies, request metadata and credentials back to the client.
@@ -274,10 +302,7 @@ pub async fn stream(
         },
         stream_idle_timeout: Duration::from_millis(config.idle_ms),
     };
-    let mut headers = HeaderMap::new();
-    if let Some(session) = body["prompt_cache_key"].as_str() {
-        headers.insert("session_id", HeaderValue::from_str(session)?);
-    }
+    let headers = response_headers(&body)?;
     if websocket {
         ensure!(
             config.public["websockets"] == true,

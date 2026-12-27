@@ -6,7 +6,7 @@ import struct
 import unittest
 from app_server import Editor
 from parity import BIN, REFERENCE, code
-from responses import Api, Handler, function, message, sse
+from responses import Api, Handler, function, message, sse, check_headers
 
 
 class Upgrade(Handler):
@@ -125,12 +125,15 @@ class Websocket(unittest.TestCase):
             self.assertEqual(len(api.requests),2,result.stdout[-500:])
             path, headers=api.server.seen[0]
             self.assertEqual(path,"/v1/responses")
+            check_headers(headers,api.requests[0])
             self.assertEqual(headers["authorization"],"Bearer fixture-ws-marker")
             self.assertEqual(headers["openai-beta"],"responses_websockets=2026-02-06")
             self.assertNotIn("fixture-ws-marker",json.dumps(api.requests)+result.stdout+result.stderr)
             self.assertIn("finished",result.stdout)
             if refuse:
                 self.assertEqual(len(api.headers),2)
+                for hdr, body in zip(api.headers,api.requests,strict=True):
+                    check_headers(hdr,body)
                 self.assertIn("HTTP",result.stderr)
                 for r in api.requests:
                     self.assertFalse({"previous_response_id","continuation","request"}.intersection(r))

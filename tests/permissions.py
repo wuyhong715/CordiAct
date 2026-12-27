@@ -47,7 +47,37 @@ def discover(binary):
 FEATURES = {"features.request_permissions_tool": True}
 
 
+def permission_prompts(binary):
+    cases = [
+        {},
+        dict(sandbox="workspace-write"),
+        dict(sandbox="danger-full-access"),
+        dict(approvalPolicy="on-request"),
+        dict(approvalPolicy="on-request", sandbox="workspace-write", approvalsReviewer="auto_review"),
+        dict(approvalPolicy="on-request", config={"features.exec_permission_approvals": True}),
+        dict(approvalPolicy="on-request", config={**FEATURES, "features.exec_permission_approvals": True}),
+        dict(approvalPolicy="on-request", config=FEATURES),
+        dict(approvalPolicy="untrusted", config=FEATURES),
+        dict(approvalPolicy="on-request", model="gpt-6.2-sol", approvalsReviewer="auto_review"),
+    ]
+    results = []
+    with Api(lambda _r, n: sse([message("ok", item="m"+str(n))], n)) as api, Editor(api, binary) as e:
+        e.initialize()
+        for args in cases:
+            tid = e.start(**args)
+            e.turn(tid)
+            e.complete()
+            parts = [p["text"] for i in api.requests[-1]["input"] if i.get("role") == "developer"
+                     for p in i.get("content", []) if p.get("text", "").startswith("<permissions instructions>")]
+            assert len(parts) == 1, args
+            results.append(parts[0].replace(str(api.ws), "<project>"))
+    return results
+
+
 class Permissions(unittest.TestCase):
+    def test_resolved_permissions_match_release_prose(self):
+        self.assertEqual(permission_prompts(BIN), permission_prompts(REFERENCE))
+
     def test_official_search_and_noninteractive_denial(self):
         result = discover(BIN)
         self.assertEqual(result[2], {"permissions":{"file_system":None, "network":None}, "scope":"turn"})

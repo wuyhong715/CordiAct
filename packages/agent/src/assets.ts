@@ -32,6 +32,8 @@ export interface Model {
   apply_patch_tool_type?: string;
   truncation_policy: { mode: string; limit: number };
   model_messages: {
+    permissions?: Record<string, string | null> | null;
+    approvals?: Record<string, string | null> | null;
     multi_agent?: {
       role?: { root?: string | null; subagent?: string | null } | null;
       mode?: {

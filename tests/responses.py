@@ -89,6 +89,21 @@ def system_path():
     return ((helper+":") if helper else "")+"/usr/bin:/bin"
 
 
+def check_headers(headers, body):
+    """Only compare correlation fields, never provider-specific request metadata."""
+    meta = body["client_metadata"]
+    assert headers["session-id"] == meta["session_id"]
+    assert headers["thread-id"] == headers["x-client-request-id"] == meta["thread_id"]
+    assert headers["originator"] == meta["originator"]
+    assert "session_id" not in headers
+    for key in ["x-codex-window-id", "x-openai-subagent", "x-codex-parent-thread-id"]:
+        assert headers.get(key) == meta.get(key)
+    direct = json.loads(headers["x-codex-turn-metadata"])
+    payload = json.loads(meta["x-codex-turn-metadata"])
+    for key in ["installation_id", "thread_id", "turn_id"]:
+        assert direct[key] == payload[key]
+
+
 class Api:
     """Use distinct temporary homes. Never read caller accounts or Codex configuration."""
     def __init__(self, callback):

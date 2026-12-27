@@ -115,7 +115,10 @@ export function modelRequest(
       "x-codex-window-id": history.id + ":0",
       "x-codex-turn-metadata": JSON.stringify({
         installation_id: turn.state.installation,
+        session_id: turn.state.group.root,
         thread_id: history.id,
+        root_turn_id: turn.state.rootTurnId ?? turn.id,
+        window_id: history.id + ":0",
         turn_id: turn.id,
       }),
     },

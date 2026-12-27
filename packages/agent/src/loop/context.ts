@@ -7,7 +7,8 @@ import { lstat, open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { skills, skillLines } from "./skills.ts";
 export { skills } from "./skills.ts";
-import { prompt, type Model } from "../assets.ts";
+import type { Model } from "../assets.ts";
+import { permissionText } from "./permission-prompt.ts";
 import type { Content, InputItem, SessionOptions, Settings } from "../types.ts";
 
 export const text = (value: string): Content => ({
@@ -111,39 +112,6 @@ function catalog(lines: string[]): string {
   ].join("\n");
 }
 
-export function permissionText(c: Settings, options: SessionOptions) {
-  const full = c.sandbox === "danger-full-access";
-  const mode = prompt(
-    "permissions/sandbox_mode/" + c.sandbox.replaceAll("-", "_"),
-  ).replaceAll(
-    "{{ network_access }}",
-    full || c.permissions?.network_access ? "enabled" : "restricted",
-  );
-  const policy =
-    (!options.interactive && c.reviewer !== "auto_review") ||
-    c.approval === "never"
-      ? full
-        ? "never_full_access"
-        : "never"
-      : c.approval === "untrusted"
-        ? "unless_trusted"
-        : "on_request";
-  const guidance = prompt("permissions/approval_policy/" + policy);
-  return [
-    "<permissions instructions>",
-    mode,
-    guidance,
-    ...(policy === "on_request" && c.features?.exec_permission_approvals
-      ? [
-          prompt(
-            "permissions/approval_policy/on_request_rule_request_permission",
-          ),
-        ]
-      : []),
-    "</permissions instructions>",
-  ].join("\n");
-}
-
 export function environment(c: Settings, disabled = false): string {
   const root = xml(c.root);
   const paths = c.permissions?.workspace_roots ?? [c.root];
@@ -226,7 +194,8 @@ export async function initialContext(
     c.skills?.max_context_tokens,
   );
   if (rows.length) parts.push(text(catalog(rows)));
-  parts.push(text(permissionText(c, options)));
+  const permissions = permissionText(c, options, model);
+  if (permissions) parts.push(text(permissions));
   const mode = collaboration(c, options, model);
   if (mode) parts.push(text(mode));
   if (c.instructions) parts.push(text(c.instructions));

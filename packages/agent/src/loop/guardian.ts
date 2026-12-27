@@ -18,7 +18,8 @@ import {
   type InputItem,
   type Settings,
 } from "../types.ts";
-import { environment, message, permissionText, text } from "./context.ts";
+import { environment, message, text } from "./context.ts";
+import { permissionText } from "./permission-prompt.ts";
 import { History } from "./history.ts";
 import { sample } from "./model.ts";
 
@@ -252,7 +253,7 @@ export async function assessAction(
           : parent.options.effort,
         reviewerFor: { threadId: parent.history.id, turnId: parent.id },
       },
-      group: new AgentGroup(history.id),
+      group: new AgentGroup(parent.state.group.root),
       rootTurnId: parent.id,
       path: "/guardian",
       processes: new Map(),
@@ -270,9 +271,10 @@ export async function assessAction(
     signal,
   );
   try {
+    const policy = permissionText(settings, review.options, info);
     review.context = [
       message("developer", text(instructions(parent.settings))),
-      message("developer", text(permissionText(settings, review.options))),
+      ...(policy ? [message("developer", text(policy))] : []),
       message("user", text(environment(settings))),
     ];
     history.items.push(evidence(parent, request));

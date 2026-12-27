@@ -5,7 +5,7 @@ import unittest
 from app_server import Editor
 from parity import BIN, PATCH, REFERENCE
 from permissions import cmd, reply, request, sequence
-from responses import Api, message, patch, sse
+from responses import Api, message, patch, sse, check_headers
 
 
 def ask(key="run", command="printf hi"):
@@ -27,6 +27,9 @@ def result(binary, allow):
         primary, review, followup = api.requests
         assert primary["prompt_cache_key"] != review["prompt_cache_key"]
         assert review["prompt_cache_key"] == "guardian:"+tid
+        assert review["client_metadata"]["session_id"] == tid
+        for hdr, body in zip(api.headers, api.requests, strict=True):
+            check_headers(hdr, body)
         assert review["client_metadata"]["x-openai-subagent"]=="guardian"
         assert review["client_metadata"]["parent_turn_id"]==turn
         assert review["client_metadata"]["thread_id"]!=tid
