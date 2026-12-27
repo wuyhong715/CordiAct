@@ -3,6 +3,7 @@
 mod api;
 mod command;
 mod config;
+mod daemon;
 mod export;
 mod mcp;
 mod patch;
@@ -72,6 +73,12 @@ impl Host {
                     .set(Mutex::new(Arc::new(settings)))
                     .map_err(|_| anyhow::anyhow!("already initialized"))?;
                 return Ok(res);
+            }
+            method @ ("daemon/acquire" | "daemon/release") => {
+                return self.writers.request(&self.home, method, params);
+            }
+            method @ ("daemon/inspect" | "daemon/stop") => {
+                return daemon::control(&self.home, method, params);
             }
             "transport/auth" => {
                 self.auth

@@ -30,6 +30,26 @@ impl Writers {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("session lock unavailable"))?;
+        if method.starts_with("daemon/") {
+            ensure!(
+                path == home.join("app-server-daemon"),
+                "invalid daemon root"
+            );
+            if method == "daemon/release" {
+                writers.remove(path);
+                return Ok(Value::Null);
+            }
+            let dir = open_private(path)?;
+            ensure!(dir.metadata()?.is_dir(), "invalid daemon directory");
+            if let Err(error) = dir.try_lock() {
+                return match error {
+                    std::fs::TryLockError::WouldBlock => Ok(Value::Bool(false)),
+                    std::fs::TryLockError::Error(e) => Err(e.into()),
+                };
+            }
+            writers.insert(path.to_owned(), dir);
+            return Ok(Value::Bool(true));
+        }
         if method.starts_with("plugins/") {
             ensure!(path == home.join("plugins"), "invalid plugin root");
             if method == "plugins/release" {
