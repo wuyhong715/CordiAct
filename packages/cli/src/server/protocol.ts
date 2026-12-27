@@ -16,6 +16,7 @@ import {
   record,
   string,
   interrupted,
+  proposalParts,
   textOf,
   type SavedTurn,
   type Agent,
@@ -326,8 +327,16 @@ export function replay(saved: SavedTurn): Turn {
           content.push({ type: "image", url: part.image_url });
       }
       t.items.push({ type: "userMessage", id: key, clientId: null, content });
-    } else if (item.role === "assistant")
-      t.items.push(assistant(key, textOf(item), item.phase));
+    } else if (item.role === "assistant") {
+      const raw = textOf(item);
+      if (!saved.planMode) t.items.push(assistant(key, raw, item.phase));
+      else {
+        const { visible, plan } = proposalParts(raw);
+        if (plan !== undefined)
+          t.items.push({ type: "plan", id: key + "-plan", text: plan });
+        if (visible.trim()) t.items.push(assistant(key, visible, item.phase));
+      }
+    }
   }
   return t;
 }

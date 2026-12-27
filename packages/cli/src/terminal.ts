@@ -164,6 +164,10 @@ export class Terminal implements Interaction {
     this.#break();
     process.stderr.write(safe(s) + "\n");
   }
+  plan(event: import("@cordiact/agent").ProposedPlanEvent) {
+    if (event.type === "complete" && this.args.interactive)
+      this.notice("\n◇ 拟议方案\n" + event.text);
+  }
   delta(s: string) {
     if (!this.args.interactive) return;
     if (!this.#streamed) process.stderr.write("\n" + this.accent("◆ "));

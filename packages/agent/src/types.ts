@@ -91,6 +91,9 @@ export interface ApprovalRequest {
   explanation?: string;
   unsandboxed: boolean;
 }
+export type ProposedPlanEvent = { id: string } & (
+  { type: "start" } | { type: "delta" | "complete"; text: string }
+);
 export type SummaryEvent = { id: string } & (
   | { type: "start" }
   | { type: "part"; index: number }
@@ -121,6 +124,7 @@ export interface Interaction {
   elicit?(request: McpInput, signal: AbortSignal): Promise<Dict | undefined>;
   diff?(value: string): void;
   summary?(event: SummaryEvent): void;
+  plan?(event: ProposedPlanEvent): void;
   dynamic?(
     request: import("@codex-v2/DynamicToolCallParams").DynamicToolCallParams,
     signal: AbortSignal,
@@ -136,7 +140,7 @@ export interface Interaction {
       details?: DisplayDetails;
     },
   ): void;
-  delta(value: string, sourceId?: string): void;
+  delta(value: string, sourceId?: string, phase?: string): void;
   notice(value: string): void;
   drain?(): Content[][];
   permissions?(
@@ -297,7 +301,7 @@ export interface SessionOptions {
 export type StreamEvent =
   | { type: "created"; id: string }
   | { type: "model"; model: string }
-  | { type: "added"; kind: string; id?: string | null }
+  | { type: "added"; kind: string; id?: string | null; phase?: string | null }
   | { type: "delta"; text: string }
   | { type: "summary_part"; index: number }
   | { type: "summary_delta"; text: string; index: number }

@@ -173,11 +173,27 @@ export class ThreadUI implements Interaction {
       diff,
     } satisfies import("@codex-v2/TurnDiffUpdatedNotification").TurnDiffUpdatedNotification);
   }
-  delta(value: string, id?: string) {
+  plan(event: import("@cordiact/agent").ProposedPlanEvent) {
+    if (!this.active) return;
+    const { id } = event;
+    if (event.type === "complete") {
+      this.#end({ type: "plan", id, text: event.text });
+      return;
+    }
+    if (!this.#pending.has(id)) this.#start({ type: "plan", id, text: "" });
+    if (event.type === "delta")
+      this.rpc.notify("item/plan/delta", {
+        threadId: this.id,
+        turnId: this.active.id,
+        itemId: id,
+        delta: event.text,
+      } satisfies import("@codex-v2/PlanDeltaNotification").PlanDeltaNotification);
+  }
+  delta(value: string, id?: string, phase?: string) {
     this.#answer = id ?? this.#answer ?? randomUUIDv7();
     this.#streamIds.add(this.#answer);
     if (!this.#pending.has(this.#answer))
-      this.#start(assistant(this.#answer, ""));
+      this.#start(assistant(this.#answer, "", phase));
     this.rpc.notify("item/agentMessage/delta", {
       ...this.ids,
       itemId: this.#answer,

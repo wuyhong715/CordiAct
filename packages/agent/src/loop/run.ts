@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/session/turn.rs,
 // core/src/stream_events_utils.rs and core/src/compact.rs (Apache-2.0).
+import { proposalParts } from "./proposal.ts";
 import { prompt } from "../assets.ts";
 import type { Turn } from "../turn.ts";
 import {
@@ -19,9 +20,13 @@ import { interrupted, normalize } from "./history.ts";
 
 function display(turn: Turn, item: InputItem) {
   if (item.type === "message" && item.role === "assistant") {
-    const value = textOf(item);
-    if (!value) return;
-    turn.last = value;
+    const raw = textOf(item);
+    const { visible: value, plan } =
+      turn.options.planMode && turn.ui.plan
+        ? proposalParts(raw)
+        : { visible: raw, plan: undefined };
+    if (plan || value) turn.last = plan || value;
+    if (!value || (turn.options.planMode && !value.trim())) return;
     turn.item(
       "item.completed",
       {
@@ -198,6 +203,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
       turn.id,
       undefined,
       injections,
+      turn.options.planMode,
     );
     started = true;
     let compacted = false;

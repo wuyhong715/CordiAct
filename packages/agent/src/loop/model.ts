@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/model_request.rs
 // and core/src/session/turn.rs::try_run_sampling_request (Apache-2.0).
+import { ProposalStream } from "./proposal.ts";
 import { assets } from "../assets.ts";
 import { randomUUIDv7 } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
@@ -7,6 +8,7 @@ import type { Turn } from "../turn.ts";
 import {
   addUsage,
   summaryParts,
+  textOf,
   errorText,
   isCall,
   type StreamEvent,
@@ -140,6 +142,9 @@ export async function sample(
     let streamed = false;
     let messageId: string | undefined;
     let summaryId: string | undefined;
+    let phase: string | undefined;
+    let plan: ProposalStream | undefined;
+    const planning = !compact && turn.options.planMode && turn.ui.plan;
     try {
       const complete = await turn.system.call<Complete, StreamEvent>(
         ws ? "responses/websocket" : "responses/stream",
@@ -148,7 +153,12 @@ export async function sample(
         (event) => {
           switch (event.type) {
             case "added":
-              if (event.kind === "message") messageId = event.id ?? undefined;
+              if (event.kind === "message") {
+                messageId = event.id ?? undefined;
+                phase = event.phase ?? undefined;
+                if (planning)
+                  plan = new ProposalStream(turn.ui, messageId, phase);
+              }
               if (!compact && event.kind === "reasoning" && turn.ui.summary) {
                 summaryId = event.id || "rs_" + randomUUIDv7();
                 turn.ui.summary({ type: "start", id: summaryId });
@@ -181,11 +191,24 @@ export async function sample(
             case "delta":
               if (!compact && event.text) {
                 streamed = true;
-                turn.ui.delta(event.text, messageId);
+                if (planning)
+                  (plan ??= new ProposalStream(turn.ui, messageId, phase)).push(
+                    event.text,
+                  );
+                else turn.ui.delta(event.text, messageId, phase);
               }
               break;
             case "item":
               items.push(event.item);
+              if (event.item.type === "message") {
+                if (planning)
+                  (
+                    plan ?? new ProposalStream(turn.ui, messageId, phase)
+                  ).complete(textOf(event.item));
+                plan = undefined;
+                messageId = undefined;
+                phase = undefined;
+              }
               if (
                 !compact &&
                 event.item.type === "reasoning" &&

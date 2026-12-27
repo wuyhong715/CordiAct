@@ -145,6 +145,7 @@ jobs:
           /usr/bin/python3 tests/websocket.py
           /usr/bin/python3 tests/summaries.py
           /usr/bin/python3 tests/models.py
+          /usr/bin/python3 tests/proposals.py
           /usr/bin/python3 tests/app_server.py
           /usr/bin/python3 tests/accounts.py
           /usr/bin/python3 tests/review.py

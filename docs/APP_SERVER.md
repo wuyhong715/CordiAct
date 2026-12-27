@@ -75,6 +75,8 @@
 
 默认在新线程使用新配置。批量写入时 `reloadUserConfig: true` 会刷新已有线程的技能、压缩提示词、审查模型和项目指令文件选项。账号、模型服务、信任和权限的修改请在新会话使用，服务级账号状态在重启编辑器服务后更新。
 
+规划模式下，模型用独占一行的 `<proposed_plan>` 和 `</proposed_plan>` 标记方案。编辑器会收到类型为 `plan` 的条目，按 `item/plan/delta` 流式展示。最终以 `item/completed` 的 `text` 为准，可能只保留最后一版。普通文本仍走消息事件。任务清单的 `turn/plan/updated` 是另一类通知。
+
 ## MCP 请求
 
 使用 `mcpServerStatus/list` 查询本地配置的服务。带 `threadId` 时复用会话连接，接受 `serverName`、`cursor`、`limit` 和 `connectorId`。使用 `detail: "toolsAndAuthOnly"` 可以跳过资源列表。连接建立时会发送 `mcpServer/startupStatus/updated`，包括服务名和启动状态。用户配置的服务没有单独的 `environmentId`。HTTP 服务只公开来源地址，`httpUrl` 为空。查询目录可能启动受信任配置里的程序，启动前请核实用户设置。

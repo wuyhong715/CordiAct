@@ -5,6 +5,7 @@ import {
   assets,
   modelInfo,
   listSessions,
+  proposalParts,
   textOf,
   text,
   aborted,
@@ -90,6 +91,7 @@ export class Screen extends Terminal {
   #failed = false;
   #usage?: Partial<Usage>;
   #stream?: Block;
+  #proposal?: Block;
   #summary = "";
   #redraw?: NodeJS.Timeout;
   #tick?: NodeJS.Timeout;
@@ -779,7 +781,13 @@ export class Screen extends Terminal {
           if (item.role !== "assistant" && item.role !== "user") continue;
           const value = textOf(item);
           if (!value) continue;
-          this.#append({ kind: item.role, text: value });
+          if (t.planMode && item.role === "assistant") {
+            const { visible, plan } = proposalParts(value);
+            if (visible.trim())
+              this.#append({ kind: "assistant", text: visible });
+            if (plan !== undefined)
+              this.#append({ kind: "plan", text: "拟议方案\n" + plan });
+          } else this.#append({ kind: item.role, text: value });
           if (item.role === "user") this.#draft.history.unshift(value);
         }
         if (t.usage) {
@@ -842,6 +850,18 @@ export class Screen extends Terminal {
     }
     this.#schedule();
   }
+  override plan(event: import("@cordiact/agent").ProposedPlanEvent) {
+    this.#status = "整理方案";
+    this.#proposal ??= this.#append({ kind: "plan", text: "拟议方案\n" });
+    this.#proposal.cache = undefined;
+    if (event.type === "delta") this.#proposal.text += event.text;
+    if (event.type === "complete") {
+      this.#proposal.text = "拟议方案\n" + event.text;
+      this.#proposal = undefined;
+      this.#status = "思考中";
+    }
+    this.#schedule();
+  }
   override delta(value: string) {
     this.#status = "输出中";
     this.#stream ??= this.#append({ kind: "assistant", text: "" });
@@ -851,6 +871,12 @@ export class Screen extends Terminal {
   }
   override event(event: ThreadEvent, meta?: { lastUsage?: Partial<Usage> }) {
     this.account(event);
+    if (
+      event.type === "turn.started" ||
+      event.type === "turn.completed" ||
+      event.type === "turn.failed"
+    )
+      this.#proposal = undefined;
     if (meta?.lastUsage) this.#usage = meta.lastUsage;
     switch (event.type) {
       case "turn.started":

@@ -267,6 +267,7 @@ export async function moveSession(
 // Keep a UI-independent transcript of prior turns. Compaction affects the
 // model context, never the user's ability to inspect previous messages.
 export interface SavedTurn {
+  planMode?: boolean;
   id: string;
   messages: InputItem[];
   start?: number;
@@ -318,7 +319,12 @@ function transcript(rows: Dict[]) {
       }
       if (typeof p.review_hint === "string")
         input = message("user", text("/review " + p.review_hint));
-      current = { id: p.turn_id, messages: input ? [input] : [], start: at };
+      current = {
+        id: p.turn_id,
+        messages: input ? [input] : [],
+        start: at,
+        planMode: p.plan_mode === true,
+      };
       turns.set(current.id, current);
       input = undefined;
     } else if (
@@ -684,6 +690,7 @@ export class History {
     turn: string,
     reviewHint?: string,
     injections: InputItem[] = [],
+    planMode?: boolean,
   ) {
     const refreshTitle = !!this.#file && !this.meta.title;
     if (!this.meta.title)
@@ -703,6 +710,7 @@ export class History {
       type: "task_started",
       turn_id: turn,
       review_hint: reviewHint,
+      plan_mode: planMode || undefined,
       context_ids: injections.length ? injections.map((i) => i.id) : undefined,
     });
     if (injections.length) {

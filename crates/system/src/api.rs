@@ -308,7 +308,7 @@ pub(super) async fn forward(mut stream: ResponseStream, reply: &Reply) -> Result
             ResponseEvent::ServerModel(model) => json!({"type":"model", "model":model}),
             ResponseEvent::OutputItemAdded(item) => {
                 let item = serde_json::to_value(item)?;
-                json!({"type":"added", "kind":item["type"],"id":item["id"]})
+                json!({"type":"added", "kind":item["type"],"id":item["id"],"phase":item["phase"]})
             }
             ResponseEvent::OutputTextDelta(delta) => json!({"type":"delta", "text":delta}),
             ResponseEvent::ReasoningSummaryPartAdded { summary_index } => {
