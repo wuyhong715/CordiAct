@@ -37,6 +37,29 @@ for (const name of [
 ]) {
   prompts[name] = await upstream("prompts/templates/" + name + ".md");
 }
+// The fallback role bodies, shared guidance and modes are Rust string
+// constants in this release. Preserve trailing newlines in raw literals.
+const roles = await upstream("prompts/src/model_messages/multi_agent.rs");
+const hints = await upstream("prompts/src/multi_agent_instructions.rs");
+for (const [key, source, name] of [
+  ["root", roles, "DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT"],
+  ["subagent", roles, "DEFAULT_MULTI_AGENT_V2_SUBAGENT_USAGE_HINT_TEXT"],
+  ["explicit", roles, "EXPLICIT_REQUEST_ONLY_MULTI_AGENT_MODE_TEXT"],
+  ["proactive", roles, "PROACTIVE_MULTI_AGENT_MODE_TEXT"],
+  ["shared", hints, "DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT"],
+  ["wait", hints, "DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT"],
+  ["overrides", hints, "DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT"],
+]) {
+  const body = source.split("const " + name + ": &str =")[1]?.trimStart();
+  if (!body?.startsWith('r#"') && !body?.startsWith('"'))
+    throw Error("missing multi-agent text " + key);
+  const value = body.startsWith('r#"')
+    ? body.slice(3).split('"#;')[0]
+    : JSON.parse(body.split("\n")[0].slice(0, -1));
+  if (!value || value.length > 8192)
+    throw Error("invalid multi-agent text " + key);
+  prompts["agents/" + key] = value;
+}
 const review = await upstream("prompts/src/review_request.rs");
 for (const name of [
   "UNCOMMITTED_PROMPT",

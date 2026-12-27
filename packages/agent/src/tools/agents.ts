@@ -2,6 +2,7 @@
 // multi_agents and multi_agents_v2, and exec/src/exec_events.rs (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
 import { assets } from "../assets.ts";
+import { agentVersion, agentLimit } from "../loop/agent-policy.ts";
 import { History } from "../loop/history.ts";
 import { message, text } from "../loop/context.ts";
 import { Turn, type SessionState } from "../turn.ts";
@@ -133,12 +134,21 @@ export class AgentGroup {
       throw Error("unknown agent " + target);
     return child;
   }
+  #capacity(parent: Turn, existing?: Member) {
+    const v2 = agentVersion(parent) === "v2";
+    const used = this.members.filter(
+      (m) => m !== existing && (v2 ? m.run != null : m.status !== "shutdown"),
+    ).length;
+    if (used >= agentLimit(parent) || (!existing && this.members.length >= 64))
+      throw Error("agent limit reached");
+  }
   #start(agent: Member, parent: Turn, task: string, first: boolean) {
     if (this.#closed || agent.run) throw Error("agent is busy");
+    this.#capacity(parent, agent);
     const controller = (agent.controller = new AbortController());
     const signal = AbortSignal.any([controller.signal, parent.signal]);
     const worker = new Turn(agent.state, signal);
-    const v2 = parent.code;
+    const v2 = agent.state.options.agentVersion === "v2";
     if (v2)
       worker.initial = packet(
         first ? "NEW_TASK" : "MESSAGE",
@@ -183,15 +193,17 @@ export class AgentGroup {
     agent.run = run();
   }
   async spawn(parent: Turn, request: Dict) {
-    if (this.#closed || parent.state.path !== "/root")
+    if (this.#closed) throw aborted();
+    const version = agentVersion(parent);
+    if (version === "disabled") throw Error("subagents are disabled");
+    const v2 = version === "v2";
+    const config = parent.settings.agents;
+    const depth = parent.state.path.split("/").length - 2;
+    if (!v2 && depth >= (config?.max_depth ?? 1))
       throw Error("maximum agent depth reached");
-    if (
-      this.members.filter((m) => m.status !== "shutdown").length >= 6 ||
-      this.members.length >= 64
-    )
-      throw Error("agent limit reached");
+    this.#capacity(parent);
     const task = body(request);
-    const name = parent.code
+    const name = v2
       ? string(request.task_name, "task_name")
       : "agent_" + (this.#members.size + 1);
     if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) throw Error("invalid task_name");
@@ -203,15 +215,25 @@ export class AgentGroup {
       !["all", "none"].includes(string(request.fork_turns))
     )
       throw Error("invalid fork_turns");
-    const fork = parent.code
+    const fork = v2
       ? request.fork_turns !== "none"
       : request.fork_context === true;
     if (fork && (request.model || request.reasoning_effort))
       throw Error(
         "a full fork inherits its parent's model and reasoning effort",
       );
+    if (
+      v2 &&
+      config?.model_overrides === false &&
+      (request.model != null || request.reasoning_effort != null)
+    )
+      throw Error("model overrides are disabled");
     const model =
-      request.model == null ? parent.options.model : string(request.model);
+      request.model == null
+        ? fork
+          ? parent.options.model
+          : (config?.default_model ?? parent.options.model)
+        : string(request.model);
     if (
       request.model &&
       !assets.models.some((m) => m.slug === model && m.visibility === "list")
@@ -219,14 +241,18 @@ export class AgentGroup {
       throw Error("unknown agent model");
     const effort =
       request.reasoning_effort == null
-        ? parent.options.effort
+        ? fork
+          ? parent.options.effort
+          : (config?.default_effort ?? parent.options.effort)
         : string(request.reasoning_effort);
-    const options = {
+    const options: SessionState["options"] = {
       ...parent.options,
+      agentVersion: version,
+      parent: { threadId: parent.history.id, turnId: parent.id },
       effort,
       model,
       ephemeral: true,
-      subagents: false,
+      subagents: v2 || depth + 1 < (config?.max_depth ?? 1),
       schema: undefined,
     };
     const history = await History.create(
@@ -244,7 +270,7 @@ export class AgentGroup {
       options,
       history,
       path,
-      rootTurnId: parent.id,
+      rootTurnId: parent.state.rootTurnId ?? parent.id,
       interaction: agentUI(parent, path),
       processes: new Map(),
       storage: new Map(),
@@ -258,13 +284,18 @@ export class AgentGroup {
       message: null,
       status: "pending_init",
     };
+    // Other branches can spawn while the history is being opened. Check
+    // capacity and reserve the canonical path in the same synchronous step.
+    if (this.members.some((m) => m.path === path))
+      throw Error("duplicate task_name");
+    this.#capacity(parent);
     this.#members.set(member.id, member);
     this.#start(member, parent, task, true);
     return member;
   }
   async wait(turn: Turn, agents: Member[], ms: number) {
     const finished = () =>
-      turn.code
+      agentVersion(turn) === "v2"
         ? !!this.#queues.get(turn.history.id)?.length
         : agents.some((m) => !m.run);
     if (finished()) return true;
@@ -290,7 +321,7 @@ export class AgentGroup {
   }
   async invoke(turn: Turn, name: string, request: Dict): Promise<Outcome> {
     const path = turn.state.path;
-    const v2 = turn.code;
+    const v2 = agentVersion(turn) === "v2";
     if (name === "list_agents") {
       const prefix =
         typeof request.path_prefix === "string" ? request.path_prefix : "";
@@ -358,7 +389,16 @@ export class AgentGroup {
         if (!v2 && !targets.length) throw Error("targets cannot be empty");
         item.receiver_thread_ids = targets.map((m) => m.id);
         report();
-        const ms = integer(request.timeout_ms, 30000, 1, 3600000);
+        const c = turn.settings.agents;
+        const duration = integer(
+          request.timeout_ms,
+          v2 ? (c?.wait_default ?? 30000) : 30000,
+          0,
+        );
+        const ms = Math.max(
+          v2 ? (c?.wait_min ?? 10000) : 10000,
+          Math.min(v2 ? (c?.wait_max ?? 3600000) : 3600000, duration),
+        );
         const ready = await this.wait(turn, targets, ms);
         success = true;
         if (v2) {
@@ -389,6 +429,13 @@ export class AgentGroup {
         return answer({ delivered: true });
       }
       const agent = this.#resolve(target, turn);
+      if (
+        (name === "interrupt_agent" ||
+          name === "close_agent" ||
+          request.interrupt === true) &&
+        path.startsWith(agent.path + "/")
+      )
+        throw Error("cannot interrupt an ancestor");
       item.receiver_thread_ids = [agent.id];
       report();
       let result: unknown;
@@ -445,16 +492,19 @@ export class AgentGroup {
 }
 
 export function agentTools(turn: Turn): Definition[] {
-  if (!turn.options.subagents || turn.settings.features?.multi_agent === false)
-    return [];
+  const version = agentVersion(turn);
+  const v2 = version === "v2";
+  const config = turn.settings.agents;
+  if (version === "disabled" || (v2 && config?.disable_native_tools)) return [];
+  const direct = turn.code && v2;
   const { list, collaboration, deferred } = assets.auxiliary;
-  const ns = turn.code
+  const ns = v2
     ? collaboration
     : deferred.find((n) => n.name === "multi_agent_v1")!;
   const describe: Definition = {
     spec: list,
-    code: turn.code,
-    namespace: turn.code ? "functions" : undefined,
+    code: direct,
+    namespace: direct ? "functions" : undefined,
     parallel: true,
     run: async () =>
       answer({
@@ -470,12 +520,34 @@ export function agentTools(turn: Turn): Definition[] {
   };
   return [
     describe,
-    ...ns.tools!.map((spec): Definition => ({
-      spec,
-      namespace: ns.name,
-      code: turn.code,
-      deferred: !turn.code,
-      run: (raw) => turn.state.group.invoke(turn, spec.name!, object(raw)),
-    })),
+    ...ns
+      .tools!.filter(
+        (t) =>
+          !(
+            v2 &&
+            ((t.name === "wait_agent" && config?.wait_enabled === false) ||
+              (t.name === "send_message" && config?.disable_direct_message))
+          ),
+      )
+      .map((original) => {
+        const spec = structuredClone(original);
+        if (
+          v2 &&
+          spec.name === "spawn_agent" &&
+          config?.model_overrides === false
+        ) {
+          const props = object(object(spec.parameters).properties);
+          delete props.model;
+          delete props.reasoning_effort;
+        }
+        return spec;
+      })
+      .map((spec): Definition => ({
+        spec,
+        namespace: ns.name,
+        code: direct,
+        deferred: !v2,
+        run: (raw) => turn.state.group.invoke(turn, spec.name!, object(raw)),
+      })),
   ];
 }

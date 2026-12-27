@@ -28,6 +28,7 @@ codex-secrets = { path = "../../.upstream/codex-rs/secrets" }
 sha2 = "0.10"
 similar = "2.7"
 codex-config = { path = "../../.upstream/codex-rs/config" }
+codex-features = { path = "../../.upstream/codex-rs/features" }
 codex-exec-server = { path = "../../.upstream/codex-rs/exec-server" }
 codex-file-search = { path = "../../.upstream/codex-rs/file-search" }
 codex-execpolicy = { path = "../../.upstream/codex-rs/execpolicy" }

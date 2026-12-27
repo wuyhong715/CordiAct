@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/session/turn.rs,
 // core/src/stream_events_utils.rs and core/src/compact.rs (Apache-2.0).
+import { agentContext } from "./agent-policy.ts";
 import { proposalParts } from "./proposal.ts";
 import { prompt } from "../assets.ts";
 import type { Turn } from "../turn.ts";
@@ -140,7 +141,7 @@ export async function prepare(turn: Turn) {
   turn.router = new Router(turn, await turn.state.plugins.definitions(turn));
   const namespaces = [
     ...new Set(turn.router.deferred().map((def) => def.namespace!)),
-  ];
+  ].sort();
   const parts = turn.context.findLast((i) => i.role === "developer")?.content;
   if (turn.state.path === "/root" && !turn.options.reviewerFor)
     for (const part of turn.state.memory?.instructions ?? [])
@@ -158,21 +159,16 @@ export async function prepare(turn: Turn) {
         ].join("\n"),
       ),
     );
-  if (turn.options.subagents && turn.settings.features?.multi_agent !== false) {
-    parts?.push(
-      text(
-        "<multi_agent_mode>Delegate only when the user or applicable project instructions explicitly request sub-agents, delegation, or parallel agent work. A child inherits this session's permissions.</multi_agent_mode>",
-      ),
+  // Role and mode are independent developer messages before the environment.
+  const roles = agentContext(turn);
+  if (roles.length) {
+    const firstUser = turn.context.findIndex((i) => i.role === "user");
+    turn.context.splice(
+      firstUser < 0 ? turn.context.length : firstUser,
+      0,
+      ...roles,
     );
   }
-  if (turn.state.path !== "/root")
-    parts?.push(
-      text(
-        "<multi_agent_role>You are " +
-          turn.state.path +
-          ". Work on the assigned task and report your result to the parent agent. You share the project files.</multi_agent_role>",
-      ),
-    );
 }
 export async function runTurn(turn: Turn, input: Content[]) {
   const { history, options } = turn;

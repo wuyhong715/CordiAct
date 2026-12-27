@@ -79,6 +79,16 @@ export function modelRequest(
     ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
     ...(Object.keys(text).length ? { text } : {}),
     client_metadata: {
+      ...(options.parent &&
+      !options.reviewerFor &&
+      !options.codeReviewFor &&
+      !options.memoryFor
+        ? {
+            "x-openai-subagent": "collab_spawn",
+            "x-codex-parent-thread-id": options.parent.threadId,
+            parent_turn_id: options.parent.turnId,
+          }
+        : {}),
       ...(options.reviewerFor
         ? {
             "x-openai-subagent": "guardian",

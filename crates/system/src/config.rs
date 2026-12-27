@@ -144,6 +144,55 @@ fn memories(home: &Path, config: &Value) -> Result<Option<MemoriesConfig>> {
     Ok(Some(options.into()))
 }
 
+// Use the pinned release's input types and expose only the settings the TS
+// scheduler needs. Role files and provider secrets stay out of this projection.
+fn agents(config: &Value) -> Result<Value> {
+    use codex_config::config_toml::AgentsToml;
+    use codex_features::{FeatureToml, MultiAgentV2ConfigToml};
+
+    let agents = serde_json::from_value::<Option<AgentsToml>>(config["agents"].clone())
+        .context("invalid agents configuration")?
+        .unwrap_or_default();
+    let feature = serde_json::from_value::<Option<FeatureToml<MultiAgentV2ConfigToml>>>(
+        config["features"]["multi_agent_v2"].clone(),
+    )
+    .context("invalid multi_agent_v2 configuration")?;
+    let enabled = feature.as_ref().and_then(FeatureToml::enabled);
+    let v2 = match feature {
+        Some(FeatureToml::Config(value)) => value,
+        _ => MultiAgentV2ConfigToml::default(),
+    };
+    ensure!(
+        agents.max_concurrent_threads_per_session != Some(0)
+            && v2.max_concurrent_threads_per_session != Some(0),
+        "agent concurrency must be at least 1"
+    );
+    let min = v2.min_wait_timeout_ms.unwrap_or(10000);
+    let max = v2.max_wait_timeout_ms.unwrap_or(3600000);
+    let default = v2.default_wait_timeout_ms.unwrap_or(30000);
+    ensure!(
+        min >= 0 && min <= default && default <= max && max <= 3600000,
+        "invalid agent wait timeout range"
+    );
+    Ok(json!({
+        "enabled":agents.enabled,
+        "max_threads":agents.max_concurrent_threads_per_session,
+        "max_depth":agents.max_depth,
+        "default_model":agents.default_subagent_model,
+        "default_effort":agents.default_subagent_reasoning_effort,
+        "v2_enabled":enabled,
+        "v2_slots":v2.max_concurrent_threads_per_session,
+        "root_text":v2.root_agent_usage_hint_text,
+        "child_text":v2.subagent_usage_hint_text,
+        "mode_hint":v2.multi_agent_mode_hint_text,
+        "wait_enabled":v2.wait_agent_enabled,
+        "model_overrides":v2.expose_spawn_agent_model_overrides,
+        "disable_native_tools":v2.disable_native_tools,
+        "disable_direct_message":v2.disable_direct_message,
+        "wait_min":min, "wait_max":max, "wait_default":default
+    }))
+}
+
 fn validate_approval(approval: &str) -> Result<()> {
     ensure!(
         matches!(
@@ -333,7 +382,7 @@ impl Settings {
             "model_context_window":c["model_context_window"], "model_auto_compact_token_limit":c["model_auto_compact_token_limit"],
             "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
             "stream_retries":p["stream_max_retries"].as_u64().unwrap_or(5).min(10),
-            "features":c["features"], "history":c["history"]["persistence"],
+            "features":c["features"], "agents":agents(&c)?, "history":c["history"]["persistence"],
             "update_plan":c["tools"]["update_plan"]["enabled"],
             "user_input":c["tools"]["experimental_request_user_input"]["enabled"],
             "memories":memories(home, &c)?, "mcp_servers":mcp.describe(),

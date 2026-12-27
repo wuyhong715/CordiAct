@@ -53,7 +53,7 @@ class Cell {
     this.id = id;
     this.turn = turn;
     const catalog = turn.router
-      .nestedSpecs()
+      .nestedSpecs(true)
       .map(({ name, description }) => ({ name, description }));
     this.#worker = new Worker(workerUrl, {
       env: {},
@@ -326,5 +326,22 @@ export function codeTools(turn: Turn): Definition[] {
       },
     },
   ];
-  return turn.options.isolated ? definitions.slice(0, 2) : definitions;
+  if (turn.options.isolated) return definitions.slice(0, 2);
+  const optional = new Set(turn.model.experimental_supported_tools);
+  return definitions.filter(({ spec }) => {
+    if (spec.name === "sleep" || spec.name === "clock__curr_time")
+      return optional.has("clock");
+    if (spec.name === "request_user_input_async")
+      return (
+        turn.state.path === "/root" &&
+        (optional.has("request_user_input_async") ||
+          optional.has("send_user_message_async"))
+      );
+    if (spec.name === "send_message_to_user_async")
+      return (
+        turn.state.path === "/root" &&
+        optional.has("send_message_to_user_async")
+      );
+    return true;
+  });
 }

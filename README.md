@@ -176,7 +176,8 @@ cordiact sandbox -P artifacts -- sh -c 'printf ok > out/result'
 ## 规划、子代理和目标
 
 - 终端里用 `/plan 问题` 进入规划模式，模型可以提问并等待你的选择或自由输入。`/default` 返回默认模式。规划和任务清单可分开使用，任务清单默认关闭，在用户配置加入 `[tools.update_plan]` 和下一行 `enabled = true`，或临时指定 `--enable plan_tool`。规划模式约束模型行为，沙盒档位仍由 `-s` 指定。
-- 要拆分工作时，在提示中明确要求使用子代理。子代理拥有单独的线程，和主线程共享项目文件及权限。`--no-subagents` 禁用派发。
+- 提示中可以明确要求使用子代理。子代理拥有单独的模型历史和进程句柄，和主线程共享项目文件及基础权限。临时授权不会传给子代理。可用 `--no-subagents` 禁用派发。
+- v2 默认为主代理和 3 个并发子代理，支持多层任务。v1 默认最多打开 6 个子线程，深度为 1。在 `[agents]` 里设置 `max_concurrent_threads_per_session` 调整子线程数量，`max_depth` 仅限制 v1。使用 v2 的 `ultra` 思考强度时，官方模式提示允许模型主动分派子任务。子代理会产生额外模型用量。
 - `/goal 目标内容` 设置持续目标，`/goal` 查看进度，`/goal pause`、`/goal resume`、`/goal clear` 管理目标。活跃目标会继续调用模型并产生用量。`--max-steps` 限制整次请求的采样轮数，`--disable goals` 关闭目标工具及续跑。
 - `/trust` 可确认或撤销当前工作目录的指令和技能信任。它不会授权提升系统权限。撤销后可用 `/new` 开始新会话。
 

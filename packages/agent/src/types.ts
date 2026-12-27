@@ -256,6 +256,25 @@ export interface Settings {
   project_doc_fallback_filenames: string[] | null;
   stream_retries: number;
   websockets: boolean;
+  agents?: {
+    enabled?: boolean | null;
+    max_depth?: number | null;
+    max_threads?: number | null;
+    default_model?: string | null;
+    default_effort?: string | null;
+    disable_native_tools?: boolean | null;
+    disable_direct_message?: boolean | null;
+    v2_slots?: number | null;
+    v2_enabled?: boolean | null;
+    root_text?: string | null;
+    child_text?: string | null;
+    mode_hint?: string | null;
+    wait_enabled?: boolean | null;
+    model_overrides?: boolean | null;
+    wait_min?: number | null;
+    wait_max?: number | null;
+    wait_default?: number | null;
+  };
   update_plan?: boolean | null;
   user_input?: boolean | null;
   features: Record<string, boolean> | null;
@@ -294,6 +313,8 @@ export interface SessionOptions {
   interactive: boolean;
   ephemeral: boolean;
   subagents: boolean;
+  agentVersion?: "v1" | "v2";
+  parent?: { threadId: string; turnId: string };
   schema?: Dict;
   maxSteps?: number;
   serviceTier?: string;

@@ -311,7 +311,7 @@ function resources(turn: Turn, servers: McpServer[]): Definition[] {
 
 export async function mcpTools(turn: Turn): Promise<Definition[]> {
   const enabled = (turn.settings.mcp_servers ?? []).filter((s) => s.enabled);
-  if (!enabled.length) return [];
+  if (!enabled.length && !turn.code) return [];
   const groups = await Promise.all(
     enabled.map(async (s) => {
       try {

@@ -231,7 +231,6 @@ export function controlTools(turn: Turn): Definition[] {
         );
       tools.push({
         spec,
-        code: turn.code,
         deferred: true,
         namespace: ns.name,
         run: async (raw, inv) => {

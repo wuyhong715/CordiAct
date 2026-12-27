@@ -79,6 +79,7 @@ export function functionSpec(
 export class Router {
   readonly turn: Turn;
   readonly #all = new Map<string, Definition>();
+  readonly #nested = new Map<string, Definition>();
   readonly #lane = new Lane();
   constructor(turn: Turn, definitions: Definition[]) {
     this.turn = turn;
@@ -125,6 +126,12 @@ export class Router {
     const key = def.namespace ? def.namespace + "." + name : name;
     if (!key || this.#all.has(key)) throw Error("duplicate tool " + key);
     this.#all.set(key, def);
+    if (this.turn.code && !def.code && !def.hidden && name) {
+      const nested = def.namespace ? def.namespace + "__" + name : name;
+      if (this.#nested.has(nested))
+        throw Error("duplicate code mode tool " + nested);
+      this.#nested.set(nested, def);
+    }
   }
   describe(name: string) {
     for (const def of this.#all.values())
@@ -132,10 +139,13 @@ export class Router {
         return def.namespaceDescription;
     return namespaceDescription(name);
   }
-  nestedSpecs() {
-    return [...this.#all.values()]
-      .filter((t) => !t.code && !t.hidden && !t.deferred)
-      .map((t) => t.spec);
+  nestedSpecs(includeDeferred = false): ToolSpec[] {
+    const items = [...this.#nested].flatMap(([name, d]) =>
+      d.deferred && !includeDeferred ? [] : [{ ...d.spec, name }],
+    );
+    return includeDeferred
+      ? items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      : items;
   }
   deferred() {
     return [...this.#all.values()].filter((d) => d.deferred && !d.hidden);
@@ -240,9 +250,8 @@ export class Router {
     callId: string,
     signal: AbortSignal,
   ) {
-    const def = this.#all.get(name);
-    if (!def || def.code || def.hidden)
-      throw Error("unsupported call: " + name);
+    const def = this.#nested.get(name);
+    if (!def) throw Error("unsupported call: " + name);
     const result = await this.#invoke(def, input, {
       signal,
       callId,

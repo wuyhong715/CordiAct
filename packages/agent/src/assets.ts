@@ -13,6 +13,7 @@ export interface Model {
   display_name: string;
   description: string;
   input_modalities: ("text" | "image" | "audio")[];
+  experimental_supported_tools?: string[] | null;
   multi_agent_version?: "v1" | "v2" | "disabled";
   additional_speed_tiers?: string[];
   service_tiers?: { id: string; name: string; description: string }[];
@@ -31,6 +32,14 @@ export interface Model {
   apply_patch_tool_type?: string;
   truncation_policy: { mode: string; limit: number };
   model_messages: {
+    multi_agent?: {
+      role?: { root?: string | null; subagent?: string | null } | null;
+      mode?: {
+        explicit?: string | null;
+        proactive?: string | null;
+        hint_text?: string | null;
+      } | null;
+    } | null;
     instructions_template?: string;
     collaboration_modes?: Record<string, string | null> | null;
   };
