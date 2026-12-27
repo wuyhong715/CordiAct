@@ -50,7 +50,12 @@ cordiact review --uncommitted
 | 搜索输入历史、切换计划模式 | Ctrl+R、Shift+Tab |
 | 展开工具输出、回看对话 | Ctrl+T、PgUp / PgDn |
 | 中断当前回合、关闭弹窗 | Esc |
+| 选择较早的一轮对话并重新编辑 | 空输入时连按两次 Esc |
 | 退出 | 空输入时 Ctrl+D 或 `/exit` |
+
+回退从选中的用户消息开始移除后续对话，保留工作区文件。回合中的插话不能单独回退。希望保留完整历史时，先使用 `/fork`。已传给模型的内容及先前生成的独立记忆不随之删除。图片需重新附加。
+
+可用 `/rename 名称` 命名，`cordiact resume 名称` 恢复最近活动的同名会话。`/archive` 归档当前会话并开启新对话，也可以运行 `cordiact archive ID`、`cordiact sessions --archived` 和 `cordiact unarchive ID`。
 
 审批使用独立输入框。手动键入 `yes` 仅授权本次操作，直接回车或按 Esc 拒绝。粘贴内容和普通输入历史无法确认审批。临时权限请求使用 `turn` 或 `session`，可在确认前翻页查看详情。
 

@@ -18,7 +18,10 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
   cordiact mcp list | get 名称 | remove 名称
   cordiact mcp add 名称 [--env 键=值] -- 程序 [参数...]
   cordiact mcp add 名称 --url 地址 [--bearer-token-env-var 环境变量]
-  cordiact models | sessions | skills | plugins | doctor
+  cordiact archive ID|--last
+  cordiact unarchive ID|--last
+  cordiact sessions [--archived] [--json]
+  cordiact models | skills | plugins | doctor
 
   -C, --cd 目录                工作目录
   -m, --model 名称             指定模型
@@ -83,6 +86,7 @@ export function parse(argv: string[]) {
       search: bool,
       color: str,
       "no-alt-screen": bool,
+      archived: bool,
       "with-api-key": bool,
       "device-auth": bool,
       last: bool,
@@ -114,6 +118,8 @@ export function parse(argv: string[]) {
           "logout",
           "models",
           "sessions",
+          "archive",
+          "unarchive",
           "skills",
           "plugins",
           "doctor",

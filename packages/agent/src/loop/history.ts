@@ -3,14 +3,18 @@
 import { randomUUIDv7 } from "node:crypto";
 import { constants } from "node:fs";
 import {
+  link,
   mkdir,
+  realpath,
+  rename,
+  unlink,
   open,
   readdir,
   stat,
   writeFile,
   type FileHandle,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import {
   isCall,
   record,
@@ -30,6 +34,7 @@ interface Meta {
   model: string;
   forked_from_id?: string;
   title?: string;
+  name?: string;
   model_provider?: string;
   memory_scope?: string;
   memory_mode?: "enabled" | "disabled" | "polluted";
@@ -189,9 +194,12 @@ export async function listSessions(
   limit = 20,
   match = "",
   allRoots = false,
+  archived = false,
 ): Promise<Summary[]> {
   const found: Summary[] = [];
-  for await (const path of files(join(settings.home, "sessions"))) {
+  const base = join(settings.home, "sessions", archived ? "archived" : "");
+  if ((await realpath(base).catch(() => null)) !== base) return found;
+  for await (const path of files(base)) {
     if (match && !path.endsWith("-" + match + ".jsonl")) continue;
     const meta = (await readRows(path, true).catch(() => []))[0];
     if (meta?.type !== "session_meta" || !record(meta.payload)) continue;
@@ -215,6 +223,45 @@ export async function listSessions(
   }
   return found;
 }
+// Archive under an unscanned sibling tree within sessions/. A hard link gives
+// no-clobber semantics on the private filesystem, including concurrent moves.
+export async function moveSession(
+  system: Requests,
+  c: Settings,
+  id: string,
+  archive: boolean,
+) {
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw Error("invalid thread id");
+  const entry = (await listSessions(c, 1, id, true, !archive))[0];
+  if (!entry) throw Error("unknown thread");
+  const normal = join(c.home, "sessions");
+  const archived = join(normal, "archived");
+  const target = join(
+    archive ? archived : normal,
+    relative(archive ? normal : archived, entry.path),
+  );
+  const dir = dirname(target);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if ((await realpath(dir)) !== dir) throw Error("invalid archive directory");
+  const path = entry.path;
+  await system.call("session/acquire", { path });
+  try {
+    const file = await stat(path, { bigint: true });
+    if (!file.isFile() || file.nlink !== 1n)
+      throw Error("invalid session path");
+    await link(path, target);
+    try {
+      await unlink(path);
+    } catch (e) {
+      await unlink(target).catch(() => {});
+      throw e;
+    }
+  } finally {
+    await system.call("session/release", { path });
+  }
+  return { ...entry, path: target };
+}
+
 // Keep a UI-independent transcript of prior turns. Compaction affects the
 // model context, never the user's ability to inspect previous messages.
 export interface SavedTurn {
@@ -295,7 +342,8 @@ export class History {
   goal?: Goal;
   readonly savedTurns: SavedTurn[] = [];
   #file?: FileHandle;
-  #locked = false;
+  #lease?: string;
+  #forkRows?: Dict[];
   readonly #system: Requests;
   #path?: string;
   #saved = 0;
@@ -352,11 +400,12 @@ export class History {
       model_provider: c.provider,
     };
     if (!resume) return new History(system, meta, save ? path : undefined);
-    if (resume.id !== "last" && !/^[0-9a-f-]{36}$/.test(resume.id))
-      throw Error("invalid session id");
+    const byId = /^[0-9a-f-]{36}$/.test(resume.id);
     const previous = (
-      await listSessions(c, 1, resume.id === "last" ? "" : resume.id)
-    )[0];
+      await listSessions(c, byId ? 1 : 5000, byId ? resume.id : "")
+    )
+      .filter((s) => byId || resume.id === "last" || s.name === resume.id)
+      .sort((a, b) => b.updatedAt! - a.updatedAt!)[0];
     if (!previous) throw Error("no saved session in this directory");
     const { path: oldPath, ...oldMeta } = previous;
     const history = resume.fork
@@ -377,41 +426,54 @@ export class History {
       if (!resume.fork && save) await history.#open(false);
       if (history.#file) await repairTail(oldPath, history.#file);
       const rows = await readRows(oldPath);
-      history.savedTurns.push(...transcript(rows));
-      const items: InputItem[] = [];
-      for (const r of rows) {
-        const p = r.payload;
-        if (!record(p)) continue;
-        if (
-          r.type === "event_msg" &&
-          p.type === "memory_mode" &&
-          (p.mode === "disabled" || p.mode === "polluted")
-        )
-          history.meta.memory_mode = p.mode;
-        if (
-          !resume.fork &&
-          r.type === "event_msg" &&
-          p.type === "thread_goal_updated"
-        ) {
-          history.goal =
-            record(p.goal) && p.goal.threadId === previous.id
-              ? (p.goal as unknown as Goal)
-              : undefined;
-        }
-        if (r.type === "response_item" && typeof p.type === "string")
-          items.push(p as InputItem);
-        if (r.type === "compacted" && Array.isArray(p.replacement_history)) {
-          items.length = 0;
-          items.push(...(p.replacement_history as InputItem[]));
-        }
-      }
-      history.items = normalize(items);
-      history.#saved = resume.fork ? 0 : items.length;
+      history.#restore(rows);
+      // A fork retains turn boundaries and compaction records. Its goal,
+      // writer lease and temporary grants belong to the new thread only.
+      if (resume.fork && save)
+        history.#forkRows = rows.filter(
+          (r) =>
+            r.type !== "session_meta" &&
+            !(
+              r.type === "event_msg" &&
+              record(r.payload) &&
+              r.payload.type === "thread_goal_updated"
+            ),
+        );
       return history;
     } catch (e) {
       await history.close();
       throw e;
     }
+  }
+
+  #restore(rows: Dict[]) {
+    this.savedTurns.length = 0;
+    this.savedTurns.push(...transcript(rows));
+    const items: InputItem[] = [];
+    this.goal = undefined;
+    for (const r of rows) {
+      const p = r.payload;
+      if (!record(p)) continue;
+      if (
+        r.type === "event_msg" &&
+        p.type === "memory_mode" &&
+        (p.mode === "disabled" || p.mode === "polluted")
+      )
+        this.meta.memory_mode = p.mode;
+      if (r.type === "event_msg" && p.type === "thread_goal_updated")
+        this.goal =
+          record(p.goal) && p.goal.threadId === this.id
+            ? (p.goal as unknown as Goal)
+            : undefined;
+      if (r.type === "response_item" && typeof p.type === "string")
+        items.push(p as InputItem);
+      if (r.type === "compacted" && Array.isArray(p.replacement_history)) {
+        items.length = 0;
+        items.push(...(p.replacement_history as InputItem[]));
+      }
+    }
+    this.items = normalize(items);
+    this.#saved = items.length;
   }
 
   async #open(fresh: boolean) {
@@ -427,10 +489,13 @@ export class History {
     );
     try {
       await this.#system.call("session/acquire", { path: this.#path });
-      this.#locked = true;
+      this.#lease = this.#path;
+      const current = await stat(this.#path, { bigint: true });
+      const acquired = await this.#file.stat({ bigint: true });
+      if (current.ino !== acquired.ino || current.dev !== acquired.dev)
+        throw Error("session changed during resume, retry");
     } catch (e) {
-      await this.#file.close();
-      this.#file = undefined;
+      await this.close();
       throw e;
     }
     this.#new = fresh;
@@ -448,6 +513,8 @@ export class History {
           source: this.meta.source ?? "cli",
         })
       : "";
+    if (this.#new && this.#forkRows)
+      data += this.#forkRows.map((r) => JSON.stringify(r) + "\n").join("");
     if (this.#memoryChanged && !this.#new)
       data += row("event_msg", {
         type: "memory_mode",
@@ -457,19 +524,141 @@ export class History {
     if (event) data += row("event_msg", event);
     if (data) await this.#file!.appendFile(data);
     this.#new = false;
+    this.#forkRows = undefined;
     this.#memoryChanged = false;
     this.#saved = this.items.length;
+  }
+  // Keep the old inode locked until a fully synced, already locked replacement
+  // is visible. session/release uses the original acquisition key even after a
+  // rename. At no point can a second process acquire the live history.
+  async #replace(rows: Dict[], meta: Meta) {
+    if (!this.#path || !this.#file || !this.#lease)
+      throw Error("missing writable session");
+    const dir = dirname(this.#path);
+    const tmp = join(dir, ".rewrite-" + randomUUIDv7() + ".jsonl");
+    const file = await open(
+      tmp,
+      constants.O_RDWR |
+        constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_APPEND |
+        constants.O_NOFOLLOW,
+      0o600,
+    );
+    const old = this.#file;
+    const lease = this.#lease;
+    let locked = false;
+    try {
+      await this.#system.call("session/acquire", { path: tmp });
+      locked = true;
+      await file.appendFile(
+        row("session_meta", {
+          ...meta,
+          session_id: this.id,
+          originator: "cordiact",
+          source: meta.source ?? "cli",
+        }),
+      );
+      for (const r of rows) await file.appendFile(JSON.stringify(r) + "\n");
+      await file.sync();
+      const current = await stat(this.#path, { bigint: true });
+      const acquired = await old.stat({ bigint: true });
+      if (current.dev !== acquired.dev || current.ino !== acquired.ino)
+        throw Error("history replaced by another process");
+      await rename(tmp, this.#path);
+    } catch (e) {
+      await file.close().catch(() => {});
+      if (locked)
+        await this.#system
+          .call("session/release", { path: tmp })
+          .catch(() => {});
+      await unlink(tmp).catch(() => {});
+      throw e;
+    }
+    this.#file = file;
+    this.#lease = tmp;
+    Object.assign(this.meta, meta);
+    await old.close().catch(() => {});
+    await this.#system.call("session/release", { path: lease }).catch(() => {});
+    const directory = await open(dir, "r").catch(() => undefined);
+    if (directory) {
+      try {
+        await directory.sync().catch(() => {});
+      } finally {
+        await directory.close();
+      }
+    }
+  }
+
+  async name(value: string) {
+    const name = value.trim();
+    if (!name || name.length > 256 || /[\x00-\x1f\x7f-\x9f]/.test(name))
+      throw Error("invalid thread name");
+    if (!this.#path)
+      throw Error("ephemeral threads do not support thread/name/set");
+    if (!this.#file) {
+      this.meta.name = name;
+      await this.flush();
+    } else {
+      const [, ...rows] = await readRows(this.#path);
+      await this.#replace(rows, { ...this.meta, name });
+    }
+  }
+
+  async turns() {
+    if (!this.#file || !this.#path) return [];
+    return transcript(await readRows(this.#path));
+  }
+
+  async revert(beforeTurnId: string) {
+    if (!this.#path)
+      throw Error("ephemeral threads do not support thread/revert");
+    if (!this.#file) throw Error("turn not found: " + beforeTurnId);
+    const rows = await readRows(this.#path);
+    const start = rows.findIndex(
+      (r) =>
+        r.type === "event_msg" &&
+        record(r.payload) &&
+        r.payload.type === "task_started" &&
+        r.payload.turn_id === beforeTurnId,
+    );
+    if (start < 1) throw Error("turn not found: " + beforeTurnId);
+    // The launcher writes the user message immediately before task_started.
+    // A steer inside a turn never constitutes a separate backtrack target.
+    const input = rows[start - 1];
+    if (
+      input?.type !== "response_item" ||
+      !record(input.payload) ||
+      input.payload.role !== "user"
+    )
+      throw Error("missing turn input boundary");
+    const prefix = rows.slice(1, start - 1);
+    const first = !prefix.some(
+      (r) =>
+        r.type === "event_msg" &&
+        record(r.payload) &&
+        r.payload.type === "task_started",
+    );
+    const meta = { ...this.meta, title: first ? undefined : this.meta.title };
+    await this.#replace(prefix, meta);
+    this.#restore(prefix);
+    return input.payload as InputItem;
   }
   async saveGoal() {
     await this.flush({ type: "thread_goal_updated", goal: this.goal ?? null });
   }
   async start(input: InputItem, turn: string) {
+    const refreshTitle = !!this.#file && !this.meta.title;
     if (!this.meta.title)
       this.meta.title = input.content
         ?.flatMap((v) => (v.type === "input_text" ? [v.text] : []))
         .join(" ")
         .replace(/\s+/g, " ")
         .slice(0, 100);
+    if (refreshTitle && this.#path && this.meta.title) {
+      const [, ...rows] = await readRows(this.#path);
+      await this.#replace(rows, this.meta);
+    }
     this.items.push(input);
     await this.flush({ type: "task_started", turn_id: turn });
   }
@@ -508,11 +697,11 @@ export class History {
     try {
       await this.#file?.close();
     } finally {
-      if (this.#locked)
+      if (this.#lease)
         await this.#system
-          .call("session/release", { path: this.#path })
+          .call("session/release", { path: this.#lease })
           .catch(() => {});
-      this.#locked = false;
+      this.#lease = undefined;
       this.#file = undefined;
     }
   }

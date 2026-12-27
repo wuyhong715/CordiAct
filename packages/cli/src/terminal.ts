@@ -64,6 +64,8 @@ export const hints = [
   ["/diff", "查看 Git 差异"],
   ["/compact", "压缩会话上下文"],
   ["/new", "新对话"],
+  ["/rename 名称", "为当前会话命名"],
+  ["/archive", "归档当前会话并开启新会话"],
   ["/resume [ID]", "列出或恢复会话"],
   ["/fork", "从当前会话分支"],
   ["/skills", "查看技能"],
@@ -96,7 +98,7 @@ export class Terminal implements Interaction {
     }
     const answer = await this.ask(
       "选择会话，直接回车返回",
-      sessions.map((r) => r.id + "  " + line(r.title ?? "")),
+      sessions.map((r) => r.id + "  " + line(r.name ?? r.title ?? "")),
       signal,
     );
     return sessions.find((s) => answer?.startsWith(s.id))?.id;
@@ -392,6 +394,10 @@ export class Terminal implements Interaction {
                 m.default_reasoning_level,
             );
         break;
+      case "/rename":
+        await agent.state.history.name(rest);
+        this.notice("会话名  " + rest);
+        break;
       case "/usage":
         this.notice(
           "已用 " +
@@ -538,7 +544,7 @@ export class Terminal implements Interaction {
         break;
       case "/resume":
         for (const r of await listSessions(c))
-          this.notice(r.id + "  " + line(r.title ?? ""));
+          this.notice(r.id + "  " + line(r.name ?? r.title ?? ""));
         break;
       case "/diff": {
         const diff = await agent.state.system.call<{ output: string }>(

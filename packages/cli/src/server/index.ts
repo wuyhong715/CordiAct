@@ -14,13 +14,22 @@ import {
   string,
   System,
   listSessions,
+  moveSession,
+  History,
   type Dict,
   type Settings,
 } from "@cordiact/agent";
 import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
 import { answer, Connection, RpcError } from "./connection.ts";
-import { describe, models, page, replay } from "./protocol.ts";
+import {
+  describe,
+  models,
+  page,
+  replay,
+  itemPage,
+  turnPage,
+} from "./protocol.ts";
 import { type Host, Session } from "./session.ts";
 
 class Server {
@@ -36,7 +45,13 @@ class Server {
     this.settings = c;
   }
   async #summary(p: Dict) {
-    const all = await listSessions(this.settings, 10000, "", true);
+    const all = await listSessions(
+      this.settings,
+      10000,
+      "",
+      true,
+      p.archived === true,
+    );
     const result = new Map(
       all.map((s) => [
         s.id,
@@ -44,15 +59,20 @@ class Server {
       ]),
     );
     for (const s of this.sessions.values())
-      if (!s.ephemeral) result.set(s.id, s.ui.describe(false));
-    let rows = p.archived === true ? [] : [...result.values()];
+      if (!s.ephemeral && p.archived !== true)
+        result.set(s.id, s.ui.describe(false));
+    let rows = [...result.values()];
     if (p.cwd != null) {
       const roots = Array.isArray(p.cwd) ? p.cwd : [p.cwd];
       rows = rows.filter((s) => roots.includes(s.cwd));
     }
     if (p.searchTerm != null) {
       const search = string(p.searchTerm).toLowerCase();
-      rows = rows.filter((s) => s.preview.toLowerCase().includes(search));
+      rows = rows.filter(
+        (s) =>
+          s.preview.toLowerCase().includes(search) ||
+          s.name?.toLowerCase().includes(search),
+      );
     }
     if (Array.isArray(p.sourceKinds) && p.sourceKinds.length) {
       const sources = p.sourceKinds;
@@ -138,7 +158,9 @@ class Server {
     const active = this.sessions.get(id);
     const include = p.includeTurns === true;
     if (active) return active.ui.describe(include);
-    const entry = await this.#find(id);
+    const entry =
+      (await listSessions(this.settings, 1, id, true, true))[0] ??
+      (await this.#find(id));
     const turns = include ? (await readTranscript(entry)).map(replay) : [];
     return describe(this.settings, entry, entry.path, null, turns, {
       type: "notLoaded",
@@ -249,14 +271,73 @@ class Server {
         return answer(page([...this.sessions.keys()], p));
       case "thread/read":
         return answer({ thread: await this.#read(p), readState: null });
+      case "thread/items/list":
       case "thread/turns/list": {
         const { turns } = await this.#read({ ...p, includeTurns: true });
-        const values = p.sortDirection === "asc" ? turns : turns.toReversed();
-        return answer({
-          ...page(values, p),
-          backwardsCursor: null,
-          itemsRevision: null,
-        });
+        return answer(
+          method === "thread/items/list"
+            ? itemPage(turns, p)
+            : turnPage(turns, p),
+        );
+      }
+      case "thread/name/set": {
+        const threadId = string(p.threadId);
+        const name = string(p.name).trim();
+        const loaded = this.sessions.get(threadId);
+        if (loaded) {
+          await loaded.ready();
+          await loaded.agent.state.history.name(name);
+        } else {
+          const entry = await this.#find(threadId);
+          const history = await History.create(
+            this.system,
+            { ...this.settings, root: entry.cwd, history: null },
+            entry.model,
+            false,
+            { id: threadId, fork: false },
+          );
+          try {
+            await history.name(name);
+          } finally {
+            await history.close();
+          }
+        }
+        return answer({}, () =>
+          rpc.notify("thread/name/updated", { threadId, threadName: name }),
+        );
+      }
+      case "thread/archive":
+      case "thread/unarchive": {
+        const threadId = string(p.threadId);
+        const archive = method === "thread/archive";
+        const s = this.sessions.get(threadId);
+        if (s) {
+          if (!archive || s.ephemeral)
+            throw Error("cannot move this loaded thread");
+          await s.ready();
+          await s.agent.state.history.flush();
+          await s.close();
+          this.sessions.delete(threadId);
+        }
+        const moved = await moveSession(
+          this.system,
+          this.settings,
+          threadId,
+          archive,
+        );
+        return answer(
+          archive
+            ? {}
+            : {
+                thread: describe(this.settings, moved, moved.path, null, [], {
+                  type: "notLoaded",
+                }),
+              },
+          () =>
+            rpc.notify(archive ? "thread/archived" : "thread/unarchived", {
+              threadId,
+            }),
+        );
       }
       case "thread/unsubscribe": {
         const id = string(p.threadId);
@@ -273,6 +354,7 @@ class Server {
         "turn/interrupt",
         "turn/steer",
         "thread/compact/start",
+        "thread/revert",
         "thread/goal/get",
         "thread/goal/set",
         "thread/goal/clear",
@@ -285,6 +367,7 @@ class Server {
     if (method === "turn/interrupt") return s.interrupt(p);
     if (method === "turn/steer") return s.steer(p);
     if (method === "thread/compact/start") return s.compact();
+    if (method === "thread/revert") return s.revert(p);
     return s.goals(method, p);
   }
   async close() {

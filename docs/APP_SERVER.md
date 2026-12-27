@@ -40,10 +40,13 @@
 | 初始化、账号与目录 | `initialize`、`initialized`、`account/read`、`model/list`、`skills/list` |
 | 独立命令 | `command/exec`、`command/exec/write`、`command/exec/resize`、`command/exec/terminate` |
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
+| 历史与归档 | `thread/items/list`、`thread/name/set`、`thread/revert`、`thread/archive`、`thread/unarchive` |
 | 生成与补充指令 | `turn/start`、`turn/steer`、`turn/interrupt`、`thread/compact/start` |
 | 目标 | `thread/goal/get`、`thread/goal/set`、`thread/goal/clear` |
 
 - `command/exec` 接受 `command` 字符串数组，默认 10 秒超时，stdout 和 stderr 各保留最多 1 MiB。传入唯一的 `processId` 可启用 `streamStdin`、`streamStdoutStderr` 或 `tty`。命令运行期间通过 `command/exec/outputDelta` 通知传递 Base64 字节，结束时原请求返回退出码。示例见 [tests/commands.py](../tests/commands.py)。
+- `thread/revert` 传入 `threadId` 和 `beforeTurnId`。中断正在执行的回合，将持久化历史替换成指定回合之前的内容，清空临时授权和代码单元。工作区文件保持原样。返回的 `thread.turns` 为空，使用返回的游标按降序读取保留的回合和条目。临时线程不支持回退。
+- `thread/turns/list` 默认倒序，`thread/items/list` 默认正序，均支持 `limit`、`cursor`、`sortDirection`。按回合读取条目时可以提供 `turnId` 和排除指定条目的 `{"type":"item","itemId":"..."}` 游标。已归档的会话需要在 `thread/list` 指定 `archived: true` 后才会列出。
 - `turn/start` 接受文本、本地图片和内嵌图片。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
 - 日志按 CordiAct 私有目录隔离。CLI 会话可恢复用户及助手消息，编辑器会话还保留工具条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。
 - 支持 v2 的这部分字段与事件。原版的账户工作区信息、远程 WebSocket 监听、部分订阅通知、实验性参数和批量管理接口仍未移植。变更线程的沙盒或审批模式需要重新建立会话。未知请求方法返回 `-32601`。

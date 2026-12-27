@@ -146,6 +146,7 @@ jobs:
           /usr/bin/python3 tests/commands.py
           /usr/bin/python3 tests/guardian.py
           /usr/bin/python3 tests/memories.py
+          /usr/bin/python3 tests/history.py
       - name: Exercise sandbox, authentication, sessions, cancellation and interactive CLI
         run: |
           python3 tests/integration.py

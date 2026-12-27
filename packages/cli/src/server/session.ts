@@ -13,6 +13,7 @@ import {
   integer,
   text,
   addUsage,
+  zeroUsage,
   type Dict,
   type Content,
   type Settings,
@@ -155,11 +156,7 @@ export class Session {
         addUsage(ui.cumulative, saved.usage);
       }
       // A fresh fork is immediately addressable even before its first prompt.
-      if (resume?.fork) {
-        await history.flush();
-        for (const entry of ui.turns)
-          await history.flush({ type: "app_turn", turn: entry });
-      }
+      if (resume?.fork) await history.flush();
       return session;
     } catch (e) {
       await agent?.close();
@@ -302,6 +299,42 @@ export class Session {
     if (!this.ui.active || p.turnId !== this.ui.active.id)
       throw Error("turn id does not match an active turn");
     return answer({}, () => this.#cancel?.abort());
+  }
+  async revert(p: Dict) {
+    const before = string(p.beforeTurnId, "beforeTurnId");
+    if (this.ephemeral)
+      throw new RpcError(
+        -32600,
+        "ephemeral threads do not support thread/revert",
+      );
+    if (
+      !this.ui.turns.some((t) => t.id === before) &&
+      this.ui.active?.id !== before
+    )
+      throw Error("turn not found: " + before);
+    this.#cancel?.abort();
+    await this.#job;
+    await this.agent.revert(before);
+    this.ui.turns.length = 0;
+    Object.assign(this.ui.cumulative, zeroUsage());
+    for (const saved of this.agent.state.history.savedTurns) {
+      this.ui.turns.push(replay(saved));
+      addUsage(this.ui.cumulative, saved.usage);
+    }
+    const available = this.ui.turns.length > 0;
+    return answer(
+      {
+        thread: this.ui.describe(false),
+        turnsBackwardsCursor: available ? "0" : null,
+        itemsBackwardsCursor: this.ui.turns.some((t) => t.items.length > 0)
+          ? "0"
+          : null,
+      } satisfies import("@codex-v2/ThreadRevertResponse").ThreadRevertResponse,
+      () => {
+        this.ui.rpc.notify("thread/reverted", { threadId: this.id });
+        this.ui.notifyGoal();
+      },
+    );
   }
   async compact() {
     await this.ready();

@@ -13,6 +13,7 @@ import {
   reviewContext,
   reviewRequest,
   System,
+  moveSession,
   type Resume,
   type SessionOptions,
   type Settings,
@@ -122,13 +123,33 @@ async function start(
   const c = await system.call<Settings>("initialize", init, signal);
   if (command === "sandbox") return sandbox(args, system, signal);
   if (command === "mcp") return mcp(args, c, system, signal, print);
+  if (command === "archive" || command === "unarchive") {
+    const archive = command === "archive";
+    const id = v.last
+      ? (await listSessions(c, 5000, "", false, !archive)).sort(
+          (a, b) => b.updatedAt! - a.updatedAt!,
+        )[0]?.id
+      : args.words[0];
+    if (!id || args.words.length > (v.last ? 0 : 1))
+      throw Error("请提供会话 ID 或 --last");
+    const moved = await moveSession(system, c, id, archive);
+    print(
+      v.json
+        ? { id: moved.id, archived: archive }
+        : (archive ? "已归档  " : "已恢复  ") + moved.id,
+    );
+    return;
+  }
   if (command === "sessions") {
-    const sessions = (await listSessions(c)).map((s) => ({
-      id: s.id,
-      title: s.title,
-      timestamp: s.timestamp,
-      model: s.model,
-    }));
+    const sessions = (await listSessions(c, 5000, "", false, !!v.archived))
+      .sort((a, b) => b.updatedAt! - a.updatedAt!)
+      .slice(0, 20)
+      .map((s) => ({
+        id: s.id,
+        title: s.name ?? s.title,
+        timestamp: s.timestamp,
+        model: s.model,
+      }));
     if (v.json) print(sessions);
     else
       for (const s of sessions)
@@ -203,7 +224,7 @@ async function start(
     Agent.open({
       system,
       settings,
-      options,
+      options: { ...options },
       interaction: metaCommand
         ? {
             event: () => {},
@@ -270,6 +291,22 @@ async function start(
       process.on("SIGINT", stop);
       const active = AbortSignal.any([signal, cancel.signal]);
       try {
+        if (input.trim() === "/archive") {
+          if (!current.state.history.path) throw Error("临时会话无法归档");
+          await current.state.history.flush();
+          const prev = current;
+          current = await create();
+          await prev.close();
+          terminal.header(current);
+          await moveSession(system, c, prev.id, true);
+          terminal.notice(
+            "已归档  " +
+              prev.id +
+              " · 恢复可运行 cordiact unarchive " +
+              prev.id,
+          );
+          continue;
+        }
         if (
           input.trim() === "/new" ||
           input.trim() === "/fork" ||

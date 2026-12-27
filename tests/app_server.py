@@ -20,6 +20,7 @@ from responses import Api, function, message, patch, sse
 SCHEMAS = ROOT / ".upstream/codex-rs/app-server-protocol/schema/json"
 SPECIAL = {
     "initialize": "v1/InitializeResponse",
+    "thread/name/set":"v2/ThreadSetNameResponse",
     "item/autoApprovalReview/started": "v2/ItemGuardianApprovalReviewStartedNotification",
     "item/autoApprovalReview/completed": "v2/ItemGuardianApprovalReviewCompletedNotification",
     "account/read": "v2/GetAccountResponse",

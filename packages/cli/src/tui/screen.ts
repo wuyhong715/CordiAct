@@ -76,6 +76,8 @@ export class Screen extends Terminal {
   #note = "";
   #hold = 0;
   #exitBy = 0;
+  #primedUntil = 0;
+  #backtracking = false;
   #running?: () => void;
   #start = 0;
   #status = "";
@@ -250,7 +252,9 @@ export class Screen extends Terminal {
       color: this.color,
       title:
         "CordiAct" +
-        (c && columns > 50 ? "  /  " + (basename(c.root) || "/") : ""),
+        (c && columns > 50
+          ? "  /  " + (agent?.history.meta.name || basename(c.root) || "/")
+          : ""),
       directory: c?.root ?? this.args.root,
       policy: c
         ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
@@ -268,7 +272,7 @@ export class Screen extends Terminal {
           ? "↑↓ 选择   Tab 补全   Enter 使用   Esc 关闭"
           : busy
             ? "Esc 中断   Enter 补充   Tab 排队   PgUp 回看"
-            : "/ 命令   Ctrl+R 历史   Shift+Tab 模式   Ctrl+T 详情   Ctrl+D 退出",
+            : "/ 命令   Ctrl+R 历史   Shift+Tab 模式   Ctrl+T 详情   Esc Esc 回退   Ctrl+D 退出",
       hint: dialog
         ? dialog.question
           ? "输入答复"
@@ -297,7 +301,12 @@ export class Screen extends Terminal {
   #key(key: Key) {
     if (!this.#started || this.#signal.aborted) return;
     this.#schedule();
-    const name = key.name;
+    let name = key.name;
+    if (name !== "escape") this.#primedUntil = 0;
+    if (this.#backtracking) {
+      if (name === "left") name = "down";
+      if (name === "right") name = "up";
+    }
     const dialog = this.#dialog;
     const editor = dialog?.editor ?? this.#draft;
     const choices = this.#choices();
@@ -372,7 +381,15 @@ export class Screen extends Terminal {
         this.#exitBy = Date.now() + 1800;
         return this.#flash("再按一次 Ctrl+C 退出", 1800);
       }
-      if (!editor.value) this.#flash("Ctrl+R 检索历史消息");
+      if (!editor.value && this.#nextInput) {
+        if (this.#primedUntil > Date.now()) {
+          this.#primedUntil = 0;
+          this.#nextInput("/rewind");
+        } else {
+          this.#primedUntil = Date.now() + 3000;
+          this.#flash("再按 Esc 编辑之前的消息", 3000);
+        }
+      }
       return;
     }
     this.#exitBy = 0;
@@ -522,7 +539,7 @@ export class Screen extends Terminal {
       (a, b) => b.updatedAt! - a.updatedAt!,
     );
     const choices = sessions.map((r) => ({
-      label: r.title || r.id,
+      label: r.name || r.title || r.id,
       hint:
         new Date(r.updatedAt! * 1000)
           .toISOString()
@@ -546,6 +563,46 @@ export class Screen extends Terminal {
   override async command(agent: Agent, value: string, signal: AbortSignal) {
     const options = agent.state.options;
     const key = value.trim();
+    if (key === "/rewind") {
+      const { history } = agent.state;
+      if (!history.path) throw Error("临时会话不支持回退");
+      const choices = (await history.turns()).toReversed().flatMap((t) => {
+        const input = t.messages[0];
+        if (input?.role !== "user") return [];
+        const label = line(textOf(input));
+        return label ? [{ label, value: t.id }] : [];
+      });
+      if (!choices.length) {
+        this.#flash("暂无可编辑的历史输入");
+        return;
+      }
+      this.#backtracking = true;
+      try {
+        const id = await this.#choose(
+          "回退到所选消息之前 · 保留文件改动",
+          choices,
+          signal,
+        );
+        if (!id) return;
+        signal.throwIfAborted();
+        const draft = await agent.revert(id);
+        this.#agent = undefined;
+        this.#draft.history = [];
+        this.#queue.length = 0;
+        this.#steer.length = 0;
+        this.inputTokens = this.outputTokens = 0;
+        this.header(agent);
+        this.#draft.set(textOf(draft));
+        this.#flash(
+          draft.content?.some((c) => c.type === "input_image")
+            ? "已回退 · 请重新附加图片"
+            : "已回退对话，工作区文件未变",
+        );
+      } finally {
+        this.#backtracking = false;
+      }
+      return;
+    }
     if (key === "/model" || key === "/effort") {
       const model = modelInfo(options.model);
       const choices =

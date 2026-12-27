@@ -29,7 +29,9 @@ export * from "./types.ts";
 export { System, appHome } from "./system.ts";
 export { assets, defaultModel, modelInfo } from "./assets.ts";
 export {
+  History,
   listSessions,
+  moveSession,
   readTranscript,
   interrupted,
   type SavedTurn,
@@ -202,6 +204,21 @@ export class Agent {
       throw Error("目标功能已禁用");
     if (value) await userGoal(this.state.history, value);
     return this.state.history.goal;
+  }
+  async revert(beforeTurnId: string) {
+    if (this.#busy) throw Error("a turn is already active");
+    this.#busy = true;
+    try {
+      const prompt = await this.state.history.revert(beforeTurnId);
+      await this.state.group.close();
+      await closeSessions(this.state);
+      this.state.group = new AgentGroup(this.id);
+      this.state.storage.clear();
+      this.state.grants.length = 0;
+      return prompt;
+    } finally {
+      this.#busy = false;
+    }
   }
   async compact(signal: AbortSignal) {
     return this.#run(signal, async (turn) => {

@@ -35,6 +35,75 @@ export function page<T>(data: T[], args: Dict) {
     nextCursor: i + limit < data.length ? String(i + limit) : null,
   };
 }
+// Anchor history pages to item identities. New turns inserted ahead of a
+// descending page must not duplicate or drop the next page of older messages.
+function historyPage<T>(data: T[], p: Dict, id: (r: T) => string) {
+  const token = (v: T) => "at:" + Buffer.from(id(v)).toString("base64url");
+  const cursor = p.cursor == null ? "0" : string(p.cursor, "cursor");
+  const offset =
+    cursor === "0" ? 0 : data.findIndex((row) => token(row) === cursor);
+  if (offset < 0) throw Error("unknown history cursor");
+  const limit = integer(p.limit, 100, 1, 1000);
+  const rows = data.slice(offset, offset + limit);
+  const next = data[offset + limit];
+  return {
+    data: rows,
+    nextCursor: next ? token(next) : null,
+    backwardsCursor: rows.length ? token(rows[0]!) : null,
+  };
+}
+
+export function turnPage(turns: Turn[], p: Dict) {
+  const view = string(p.itemsView ?? "summary");
+  if (!["summary", "notLoaded", "full"].includes(view))
+    throw Error("unknown itemsView");
+  const ordered = p.sortDirection === "asc" ? turns : turns.toReversed();
+  const page = historyPage(ordered, p, (t) => t.id);
+  return {
+    ...page,
+    itemsRevision: null,
+    data: page.data.map((t) => ({
+      ...t,
+      items: view === "notLoaded" ? [] : t.items,
+      itemsView: view,
+    })),
+  };
+}
+
+export function itemPage(turns: Turn[], p: Dict) {
+  const id = p.turnId == null ? null : string(p.turnId, "turnId");
+  const visible = id === null ? turns : turns.filter((t) => t.id === id);
+  if (id !== null && !visible.length) throw Error("turn not found: " + id);
+  const data = visible.flatMap((t) =>
+    t.items.map(
+      (item) =>
+        ({
+          turnId: t.id,
+          item,
+          startedAtMs: null,
+          completedAtMs: null,
+        }) satisfies import("@codex-v2/ThreadItemEntry").ThreadItemEntry,
+    ),
+  );
+  if (p.sortDirection === "desc") data.reverse();
+  if (record(p.cursor)) {
+    if (p.cursor.type !== "item" || !id)
+      throw Error("an item cursor requires a turnId");
+    const key = string(p.cursor.itemId);
+    const at = data.findIndex((i) => i.item.id === key);
+    if (at < 0) throw Error("unknown item anchor");
+    const next = data[at + 1];
+    if (!next) return { data: [], nextCursor: null, backwardsCursor: null };
+    p = {
+      ...p,
+      cursor:
+        "at:" +
+        Buffer.from(next.turnId + "\0" + next.item.id).toString("base64url"),
+    };
+  }
+  return historyPage(data, p, (i) => i.turnId + "\0" + i.item.id);
+}
+
 export function models(args: Dict) {
   return page(
     assets.models
@@ -147,7 +216,7 @@ export function describe(
     agentNickname: null,
     agentRole: null,
     gitInfo: null,
-    name: null,
+    name: meta.name ?? null,
     turns,
   };
   return {

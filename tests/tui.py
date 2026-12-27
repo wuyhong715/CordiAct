@@ -178,6 +178,35 @@ class Terminal(unittest.TestCase):
             self.assertEqual(api.requests[0]["reasoning"]["effort"],"high")
             ui.exit()
 
+    def test_backtrack_rename_and_archive(self):
+        with Api(reply) as api:
+            with Tty(api) as ui:
+                ui.expect("开始编程对话")
+                ui.send("original task\r")
+                ui.expect("中文回答1")
+                ui.send("wrong approach\r")
+                ui.expect("中文回答2")
+                ui.send("\x1b\x1b")
+                ui.expect("回退到所选消息之前")
+                ui.send("\r")
+                ui.expect("已回退对话")
+                ui.send("\x15replacement\r")
+                ui.expect("中文回答3")
+                self.assertNotIn("wrong approach",users(api.requests[-1]))
+                self.assertIn("original task",users(api.requests[-1]))
+                self.assertEqual(users(api.requests[-1])[-1],"replacement")
+                ui.send("/rename project notes\r")
+                ui.expect("会话名  project notes")
+                ui.send("/archive\r")
+                ui.expect("已归档")
+                ui.exit()
+            self.assertNotIn("project notes",api.run(BIN,"sessions").stdout)
+            self.assertIn("project notes",api.run(BIN,"sessions","--archived").stdout)
+            api.run(BIN,"unarchive","--last")
+            api.run(BIN,"exec","resume","project notes","continue")
+            self.assertIn("replacement",users(api.requests[-1]))
+            self.assertNotIn("wrong approach",users(api.requests[-1]))
+
     def test_no_alt_screen(self):
         with Api(reply) as api,Tty(api,"--no-alt-screen") as ui:
             ui.expect("›")

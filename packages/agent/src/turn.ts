@@ -36,7 +36,7 @@ export interface SessionState {
   >;
   readonly nextItem: () => string;
   readonly installation: string;
-  readonly group: AgentGroup;
+  group: AgentGroup;
   readonly path: string;
   readonly rootTurnId?: string;
 }
