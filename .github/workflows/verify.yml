@@ -139,6 +139,7 @@ jobs:
           python3 tests/parity.py
           python3 tests/agents.py
           python3 tests/mcp.py
+          /usr/bin/python3 tests/elicitation.py
           python3 tests/goals.py
           /usr/bin/python3 tests/websocket.py
           /usr/bin/python3 tests/summaries.py

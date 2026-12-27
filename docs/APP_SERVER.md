@@ -75,6 +75,12 @@
 
 默认在新线程使用新配置。批量写入时 `reloadUserConfig: true` 会刷新已有线程的技能、压缩提示词、审查模型和项目指令文件选项。账号、模型服务、信任和权限的修改请在新会话使用，服务级账号状态在重启编辑器服务后更新。
 
+## MCP 请求
+
+工具调用期间，外部服务可通过 `mcpServer/elicitation/request` 发起表单或网址确认。以 `threadId` 和 `turnId` 关联，确认服务名 `serverName`，按 `mode` 分别渲染 `requestedSchema` 或显示完整的 HTTPS 网址。字段标题和网址均来自外部服务。不要自动提交或打开链接。用户提交时可回复 `{"id":"server-1","result":{"action":"accept","content":{"label":"example"},"_meta":null}}`。网址确认时 `content` 传 `null`。拒绝或取消用 `decline` 或 `cancel`，不附表单数据。
+
+输入期间线程带有 `waitingOnApproval` 标记。客户端收到对应的 `serverRequest/resolved` 后应关闭表单。必填项、类型、枚举或取值范围校验失败均视为拒绝。每个请求最多 64 个字段，输入和输出各限 64 KiB，等待最多 10 分钟。
+
 ## 客户端动态工具
 
 编辑器在 `initialize` 声明 `capabilities.experimentalApi: true` 后，可以通过 `thread/start.dynamicTools` 对单个会话注册函数或命名空间。如下声明会把工具交给当前编辑器处理。
@@ -102,6 +108,7 @@
 
 | 功能 | 方法 |
 |---|---|
+| MCP 提问 | `mcpServer/elicitation/request` 的 `form` 与 `url` |
 | 动态工具 | `thread/start.dynamicTools`、`thread/start.isolatedDynamicTools`、`item/tool/call` |
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |

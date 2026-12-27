@@ -32,7 +32,7 @@ cordiact (Rust 启动器)
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
 | `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | TS 比对请求参数、上下文与已完成输出。Rust 核对账号绑定和连接后只发送新增输入。握手失败回退到 HTTP |
-| `rmcp-client`、`core/src/mcp_tool_call.rs` | [mcp.rs](../crates/system/src/mcp.rs)、[mcp.ts](../packages/agent/src/tools/mcp.ts) | 官方 stdio 和 Streamable HTTP 传输，TS 处理发现、过滤、资源、审批与回执 |
+| `rmcp-client`、`core/src/mcp_tool_call.rs` | [mcp.rs](../crates/system/src/mcp.rs)、[mcp.ts](../packages/agent/src/tools/mcp.ts) | 官方 stdio 和 Streamable HTTP 传输，TS 处理发现、过滤、资源、审批、标准表单与回执 |
 | `core/src/tools/handlers`、`ext/goal` | [agents.ts](../packages/agent/src/tools/agents.ts)、[control.ts](../packages/agent/src/tools/control.ts) | 子线程、消息、等待、状态、目标、预算、自动续跑与规划提问 |
 | `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
 | `core/src/session/turn.rs`、`stream_events_utils.rs`、`model_request.rs` | [loop](../packages/agent/src/loop) | TS 管理重试、请求、工具回执、追问、用量与中断 |
@@ -65,7 +65,8 @@ cordiact (Rust 启动器)
 16. `tests/diffs.py` 对照应用结果、回合累计差异与撤销，另测大补丁、敏感上下文隔离和部分写入。`tests/tui.py` 使用 PTY 测试 `/diff` 翻页与过滤器处理。
 17. `tests/environments.py` 对照空环境、跨回合选择、指令来源与线程设置。覆盖重启、Code Mode 和嵌套仓库的信任边界。
 18. `tests/summaries.py` 对照公开摘要的分段、顺序与 JSONL 输出。另测 WebSocket 增量、断流去重、终端和私有字段隔离。
-19. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+19. `tests/elicitation.py` 对照 MCP 表单、网址确认、取消和拒绝，另测非法字段、中断、非交互模式及终端提交流程。
+20. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
@@ -73,7 +74,7 @@ cordiact (Rust 启动器)
 - 文件改动通知在开始时显示原始提议的补丁段，完成时使用实际文本差异。终端 `/diff` 的暂存和工作区预览各限制在 4 MiB，最多比较 256 个未跟踪文件，遇到截断会提示。
 - 本地技能限定为普通文件，拒绝符号链接。每个技能根目录最多遍历 1,024 个目录、6 层，最多发现 256 个有效技能，点名读入前 8,000 字节。暂不加载云端目录、插件市场和随原版安装的系统技能。
 - 支持 HTTP Responses 和 WebSocket。WebSocket 仅在同一连接、相同采样选项及完整前缀一致时使用 `previous_response_id`。未启用原版的预热请求、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
-- MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
+- MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、专用身份验证提示或动态 HTTP 请求头助手。使用协议 `2025-06-18`，同一连接中存在多次并行工具调用时拒绝无法定位来源的提问。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
 - 自动审核默认关闭，需要明确启用。实现本地同步审核，尚未接入托管策略、影子评估、历史检索、异步 Guardian v2/v3 与在线可用性目录。ChatGPT 使用发布版的审核模型目录，其他提供方使用当前模型开启独立会话。审核证据限制在近期的文本记录，读取工具最多连续采样八次，严格解析单个 JSON 判断。审批和用户请求的输入可能分别产生用量。
 - 记忆采用每个工作目录和提供方各自的 SQLite 基线及受限虚拟文件工具。暂未接入后台额度查询、全局跨项目检索和记忆引用的完整界面。详见[记忆说明](MEMORIES.md)。
 - Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。

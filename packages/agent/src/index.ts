@@ -25,6 +25,7 @@ import { controlTools, continuation, userGoal } from "./tools/control.ts";
 import { codeTools } from "./tools/code.ts";
 import { dynamicCatalog, dynamicTools } from "./tools/dynamic.ts";
 export { dynamicCatalog };
+export { mcpChoices, validMcpField } from "./tools/elicitation.ts";
 import { editTools, planTools } from "./tools/edit.ts";
 import { mcpTools } from "./tools/mcp.ts";
 import { permissionTools } from "./tools/permissions.ts";

@@ -206,6 +206,8 @@ approval_mode = "prompt"
 
 `auto` 根据工具的只读、破坏性和外部访问标注选择是否审批，`writes` 对非只读调用询问，`prompt` 每次询问，`approve` 允许调用。服务方提供的标注需要自行判断是否可信。可用 `disabled_tools` 禁用指定工具。需要强制服务可用时，设置 `required = true`。
 
+部分 MCP 服务会在工具运行中显示表单或请求网址确认。终端里按提示填写，可选项用 `/skip` 跳过，最后手动输入 `yes` 提交。网址需自行核实，程序不会打开浏览器。不要在表单输入密码、密钥或验证码。答复直接返回服务，CordiAct 不会把表单答复写入对话历史。服务返回的工具结果仍会发送给模型。非交互运行和 `-a never` 会拒绝这类请求。
+
 ## 源码开发
 
 安装 Rust 1.101、Node 26.15.1、pnpm 11.28.5、Python 3.11+、C/C++ 工具链、CMake、pkg-config、libssl-dev、Git、curl 和 bubblewrap。首次拉取会验证 Codex 的提交与归档摘要。

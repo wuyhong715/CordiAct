@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/mcp_tool_call.rs,
 // tools/handlers/mcp_resource.rs and codex-mcp (Apache-2.0).
+import { callMcp } from "./elicitation.ts";
 import { assets } from "../assets.ts";
 import { text } from "../loop/context.ts";
 import type { Turn } from "../turn.ts";
@@ -224,10 +225,23 @@ async function discover(turn: Turn, server: McpServer): Promise<Definition[]> {
               ))
             )
               throw Error("MCP tool call rejected by user");
-            return turn.system.call<Dict>(
-              "mcp/call",
-              { server: server.name, tool, arguments: args },
+            const interactive =
+              turn.options.interactive &&
+              turn.settings.approval !== "never" &&
+              turn.ui.elicit;
+            return callMcp(
+              turn.system,
+              server.name,
+              tool,
+              args,
               inv.signal,
+              interactive
+                ? {
+                    threadId: turn.history.id,
+                    turnId: turn.id,
+                    elicit: interactive.bind(turn.ui),
+                  }
+                : undefined,
             );
           },
           false,

@@ -16,6 +16,7 @@ import {
   text,
   type Agent,
   type Interaction,
+  type McpInput,
   type ApprovalRequest,
   type Permissions,
   type ReviewEvent,
@@ -48,7 +49,10 @@ export class ThreadUI implements Interaction {
   readonly originator: string;
   readonly turns: Turn[] = [];
   readonly cumulative = zeroUsage();
-  readonly waiting = new Set<"waitingOnApproval" | "waitingOnUserInput">();
+  readonly waiting = new Map<
+    symbol,
+    "waitingOnApproval" | "waitingOnUserInput"
+  >();
   readonly #pending = new Map<string, ThreadItem>();
   readonly #messages: string[] = [];
   #startTime = 0;
@@ -69,7 +73,7 @@ export class ThreadUI implements Interaction {
   }
   get status(): Thread["status"] {
     return this.active
-      ? { type: "active", activeFlags: [...this.waiting] }
+      ? { type: "active", activeFlags: [...new Set(this.waiting.values())] }
       : { type: "idle" };
   }
   get ids() {
@@ -328,12 +332,13 @@ export class ThreadUI implements Interaction {
     signal: AbortSignal,
     flag: "waitingOnApproval" | "waitingOnUserInput",
   ) {
-    this.waiting.add(flag);
+    const key = Symbol();
+    this.waiting.set(key, flag);
     this.changed();
     try {
       return await this.rpc.request(method, params, signal);
     } finally {
-      this.waiting.delete(flag);
+      this.waiting.delete(key);
       this.changed();
     }
   }
@@ -415,6 +420,20 @@ export class ThreadUI implements Interaction {
         req.cwd,
       ),
     };
+  }
+  async elicit(request: McpInput, signal: AbortSignal) {
+    if (
+      !this.active ||
+      this.id !== request.threadId ||
+      this.active.id !== request.turnId
+    )
+      return;
+    return this.#request(
+      "mcpServer/elicitation/request",
+      request,
+      signal,
+      "waitingOnApproval",
+    );
   }
   async approve(req: ApprovalRequest, signal: AbortSignal) {
     const common = {

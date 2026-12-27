@@ -110,7 +110,14 @@ export interface DisplayDetails {
   explanation?: string;
   cwd?: string;
 }
+export type McpInput = Extract<
+  import("@codex-v2/McpServerElicitationRequestParams").McpServerElicitationRequestParams,
+  { mode: "form" | "url" }
+>;
+export type McpField =
+  import("@codex-v2/McpElicitationPrimitiveSchema").McpElicitationPrimitiveSchema;
 export interface Interaction {
+  elicit?(request: McpInput, signal: AbortSignal): Promise<Dict | undefined>;
   diff?(value: string): void;
   summary?(event: SummaryEvent): void;
   dynamic?(

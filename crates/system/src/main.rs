@@ -131,7 +131,7 @@ impl Host {
             "patch/apply" => process::apply(self, config, params).await,
             "image/read" => process::image(self, config, params).await,
             method if method.starts_with("mcp/") => {
-                config.mcp.request(&self.root, method, params).await
+                config.mcp.request(&self.root, method, params, reply).await
             }
             _ => bail!("unknown system method"),
         }

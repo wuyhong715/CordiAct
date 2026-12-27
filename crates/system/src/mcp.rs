@@ -1,13 +1,12 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/codex-mcp/src/rmcp_client.rs
 // and codex-rs/rmcp-client (Apache-2.0). The TS layer owns discovery and routing.
-use crate::config::endpoint;
+mod inputs;
+use crate::{Reply, config::endpoint};
 use anyhow::{Context, Result, bail, ensure};
 use codex_config::types::{McpServerConfig, McpServerTransportConfig, OAuthCredentialsStoreMode};
 use codex_exec_server::RouteAwareHttpClient;
 use codex_http_client::{HttpClientFactory, OutboundProxyPolicy};
-use codex_rmcp_client::{
-    ElicitationAction, ElicitationResponse, LocalStdioServerLauncher, RmcpClient,
-};
+use codex_rmcp_client::{LocalStdioServerLauncher, RmcpClient};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::{env, path::Path, sync::Arc, time::Duration};
@@ -17,6 +16,7 @@ pub struct Servers(BTreeMap<String, Server>);
 struct Server {
     config: McpServerConfig,
     client: OnceCell<RmcpClient>,
+    inputs: Arc<inputs::Inputs>,
 }
 
 impl Servers {
@@ -39,6 +39,7 @@ impl Servers {
                     Server {
                         config,
                         client: OnceCell::new(),
+                        inputs: Arc::default(),
                     },
                 );
             }
@@ -57,10 +58,19 @@ impl Servers {
                 "enabled_tools":c.enabled_tools,"disabled_tools":c.disabled_tools,"tools":c.tools})
         }).collect())
     }
-    pub async fn request(&self, root: &Path, method: &str, params: Value) -> Result<Value> {
+    pub async fn request(
+        &self,
+        root: &Path,
+        method: &str,
+        params: Value,
+        reply: &Reply,
+    ) -> Result<Value> {
         let name = params["server"].as_str().context("missing MCP server")?;
         let entry = self.0.get(name).context("unknown MCP server")?;
         ensure!(entry.config.enabled, "MCP server disabled");
+        if method == "mcp/answer" {
+            return entry.inputs.answer(params);
+        }
         let startup = entry
             .config
             .startup_timeout_sec
@@ -119,13 +129,15 @@ impl Servers {
                     "MCP tool disabled"
                 );
                 ensure!(params["arguments"].is_object(), "missing tool arguments");
-                let result = client
-                    .call_tool(
-                        tool,
-                        Some(params["arguments"].clone()),
-                        |_| Ok(None),
-                        timeout,
-                    )
+                let operation = client.call_tool(
+                    tool,
+                    Some(params["arguments"].clone()),
+                    |_| Ok(None),
+                    timeout,
+                );
+                let result = entry
+                    .inputs
+                    .during(reply, params["interactive"] == true, operation)
                     .await?;
                 Ok(serde_json::to_value(result)?)
             }
@@ -197,23 +209,11 @@ impl Server {
             }
         };
         let info = serde_json::from_value(json!({
-           "protocolVersion":"2025-06-18","capabilities":{},
+           "protocolVersion":"2025-06-18","capabilities":{"elicitation":{"form":{},"url":{}}},
            "clientInfo":{"name":"cordiact","version":env!("CARGO_PKG_VERSION")}
         }))?;
         client
-            .initialize(
-                info,
-                Some(timeout),
-                Box::new(|_, _| {
-                    Box::pin(async {
-                        Ok(ElicitationResponse {
-                            action: ElicitationAction::Decline,
-                            content: None,
-                            meta: None,
-                        })
-                    })
-                }),
-            )
+            .initialize(info, Some(timeout), self.inputs.handler())
             .await?;
         Ok(client)
     }

@@ -4,6 +4,28 @@ import os
 import sys
 
 
+def elicit(mode, word):
+    params = {"mode":mode, "message":"Confirm the label for "+word}
+    if mode=="url":
+        params.update(url="https://example.invalid/confirm",elicitationId="verify-id")
+    else:
+        params.update(requestedSchema={"type":"object","properties":{
+            "label":{"type":"string","minLength":2,"maxLength":30},
+            "locale":{"type":"string","enum":["en","zh"]},
+            "pinned":{"type":"boolean"},
+            "rank":{"type":"integer","minimum":1,"maximum":3}},"required":["label"]})
+    print(json.dumps({"jsonrpc":"2.0","id":"ask-"+word,"method":"elicitation/create",
+                      "params":params}),flush=True)
+    for line in sys.stdin:
+        reply=json.loads(line)
+        if reply.get("id")=="ask-"+word and "method" not in reply:
+            data=reply.get("result",{})
+            with open(os.environ["LOG"]+".reply","a") as file:
+                file.write(json.dumps(data)+"\n")
+            return data.get("action","error")
+    raise EOFError()
+
+
 def respond(request):
     req_id = request.get("id")
     if req_id is None:
@@ -31,6 +53,8 @@ def respond(request):
         if args["name"]!="count_letters":
             raise ValueError("unexpected tool")
         content=str(len(args["arguments"]["word"]))
+        if "ELICIT" in os.environ:
+            content=elicit(os.environ["ELICIT"],args["arguments"]["word"])
         result={"content":[{"type":"text","text":content}],"isError":False}
     elif method == "resources/list":
         result = {"resources":[{"name":"sample","uri":"fixture://notes","mimeType":"text/plain"}]}

@@ -22,6 +22,8 @@ import {
   errorText,
 } from "@cordiact/agent";
 import type { Args } from "./args.ts";
+import { terminalInput } from "./elicitation.ts";
+import type { McpInput } from "@cordiact/agent";
 import { gitDiff } from "./git-diff.ts";
 
 // Strip untrusted terminal control bytes, OSC, and bidirectional overrides even
@@ -340,6 +342,10 @@ export class Terminal implements Interaction {
     const scope = reply?.trim();
     if (scope !== "turn" && scope !== "session") return;
     return { scope: scope as "turn" | "session", permissions: req.permissions };
+  }
+  async elicit(request: McpInput, signal: AbortSignal) {
+    if (!this.args.interactive) return;
+    return terminalInput(request, signal, this.ask.bind(this), line);
   }
   async approve(req: ApprovalRequest, signal: AbortSignal) {
     if (!this.args.interactive) return false;
