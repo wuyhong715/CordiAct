@@ -175,21 +175,27 @@ export function started(agent: Agent, thread: Thread) {
     reasoningEffort: options.effort ?? c.effort,
     sandbox:
       c.sandbox === "read-only"
-        ? { type: "readOnly", networkAccess: false }
+        ? {
+            type: "readOnly",
+            networkAccess: c.permissions?.network_access ?? false,
+          }
         : c.sandbox === "workspace-write"
           ? {
               type: "workspaceWrite",
-              writableRoots: [c.root],
-              networkAccess: false,
-              excludeTmpdirEnvVar: false,
-              excludeSlashTmp: false,
+              writableRoots: c.permissions?.rules
+                ? c.permissions.writable_roots
+                : [c.root],
+              networkAccess: c.permissions?.network_access ?? false,
+              excludeTmpdirEnvVar:
+                c.permissions?.exclude_tmpdir_env_var ?? false,
+              excludeSlashTmp: c.permissions?.exclude_slash_tmp ?? false,
             }
           : { type: "dangerFullAccess" },
   };
   return {
     ...common,
     runtimeWorkspaceRoots: [c.root],
-    activePermissionProfile: null,
+    activePermissionProfile: c.permissions?.active ?? null,
     multiAgentMode: options.subagents ? "explicitRequestOnly" : "disabled",
   };
 }

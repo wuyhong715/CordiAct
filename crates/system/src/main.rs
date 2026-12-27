@@ -3,6 +3,7 @@
 mod api;
 mod config;
 mod mcp;
+mod permissions;
 mod process;
 mod storage;
 mod websocket;
@@ -83,9 +84,10 @@ impl Host {
             "process/exec" => self.processes.start(self, config, params).await,
             "process/write" => self.processes.write(params).await,
             "process/close" => self.processes.close(params).await,
-            "patch/parse" => process::changes(self, params),
+            "permissions/intersect" => permissions::intersect(self, config, params),
+            "patch/parse" => process::changes(self, config, params),
             "patch/apply" => process::apply(self, config, params).await,
-            "image/read" => process::image(self, params).await,
+            "image/read" => process::image(self, config, params).await,
             method if method.starts_with("mcp/") => {
                 config.mcp.request(&self.root, method, params).await
             }

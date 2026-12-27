@@ -16,6 +16,11 @@ import {
   type Agent,
   type Interaction,
   type ApprovalRequest,
+  type Permissions,
+  type PermissionRequest,
+  type PermissionDecision,
+  parsePermissions,
+  describePermissions,
   type Dict,
   type ThreadEvent,
 } from "@cordiact/agent";
@@ -29,6 +34,13 @@ import {
   usage,
 } from "./protocol.ts";
 
+function toProfile(value: Permissions) {
+  const fs = value.file_system;
+  return {
+    network: value.network,
+    fileSystem: fs ? { read: fs.read ?? null, write: fs.write ?? null } : null,
+  };
+}
 export class ThreadUI implements Interaction {
   readonly rpc: Connection;
   readonly originator: string;
@@ -270,11 +282,52 @@ export class ThreadUI implements Interaction {
       this.changed();
     }
   }
+  async permissions(
+    req: PermissionRequest,
+    signal: AbortSignal,
+  ): Promise<PermissionDecision | undefined> {
+    const result = await this.#request(
+      "item/permissions/requestApproval",
+      {
+        ...this.ids,
+        itemId: req.callId,
+        environmentId: "local",
+        startedAtMs: Date.now(),
+        cwd: req.cwd,
+        reason: req.reason ?? null,
+        permissions: toProfile(req.permissions),
+      },
+      signal,
+      "waitingOnApproval",
+    );
+    if (
+      result.strictAutoReview === true ||
+      !record(result.permissions) ||
+      (result.scope !== "turn" && result.scope !== "session")
+    )
+      return;
+    const value = result.permissions;
+    return {
+      scope: result.scope,
+      permissions: parsePermissions(
+        { network: value.network, file_system: value.fileSystem },
+        req.cwd,
+      ),
+    };
+  }
   async approve(req: ApprovalRequest, signal: AbortSignal) {
     const common = {
       ...this.ids,
       itemId: req.sourceId ?? randomUUIDv7(),
-      reason: req.explanation ? req.title + " · " + req.explanation : req.title,
+      reason: [
+        req.title,
+        req.explanation,
+        req.permissions
+          ? "仅此命令\n" + describePermissions(req.permissions)
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       startedAtMs: Date.now(),
     };
     if (req.kind === "mcp") {
@@ -305,8 +358,11 @@ export class ThreadUI implements Interaction {
             ...common,
             kind: "command",
             environmentId: "local",
-            command: req.detail.split("\n").slice(0, -1).join("\n"),
-            cwd: req.detail.split("\n").at(-1),
+            command: req.command ?? req.detail,
+            cwd: req.cwd ?? this.agent.state.settings.root,
+            ...(req.permissions
+              ? { additionalPermissions: toProfile(req.permissions) }
+              : {}),
             commandActions: [],
             availableDecisions: ["accept", "decline", "cancel"],
           },

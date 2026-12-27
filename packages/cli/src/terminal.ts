@@ -6,6 +6,8 @@ import { relative } from "node:path";
 import {
   type Agent,
   type ApprovalRequest,
+  type PermissionRequest,
+  describePermissions,
   type Interaction,
   type ThreadEvent,
   type Item,
@@ -249,6 +251,23 @@ export class Terminal implements Interaction {
     );
     return task;
   }
+  async permissions(req: PermissionRequest, signal: AbortSignal) {
+    const reply = await this.ask(
+      [
+        "◇ 请求额外权限",
+        describePermissions(req.permissions),
+        req.reason ? "请求理由  " + line(req.reason) : "",
+        "输入 turn 允许当前回合，session 允许当前会话，直接回车拒绝",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      [],
+      signal,
+    );
+    const scope = reply?.trim();
+    if (scope !== "turn" && scope !== "session") return;
+    return { scope: scope as "turn" | "session", permissions: req.permissions };
+  }
   async approve(req: ApprovalRequest, signal: AbortSignal) {
     if (!this.args.interactive) return false;
     const label = req.unsandboxed ? "将允许访问沙盒外的文件与网络" : "操作确认";
@@ -325,6 +344,16 @@ export class Terminal implements Interaction {
             );
         break;
       case "/permissions":
+        this.notice(
+          [
+            c.permissions?.active?.id ?? c.sandbox,
+            "审批  " + c.approval,
+            "网络  " + (c.permissions?.network_access ? "允许" : "受限"),
+            ...(c.permissions?.writable_roots ?? []).map((p) => "可写  " + p),
+            ...agent.state.grants.map(describePermissions),
+          ].join("\n  "),
+        );
+        break;
       case "/status":
         this.notice(
           `  ${agent.id}\n  ${options.model} · ${c.provider}\n  ${c.sandbox} · ${c.approval}\n  ${c.root}`,

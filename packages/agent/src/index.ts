@@ -13,6 +13,7 @@ import { controlTools, continuation, userGoal } from "./tools/control.ts";
 import { codeTools } from "./tools/code.ts";
 import { editTools, planTools } from "./tools/edit.ts";
 import { mcpTools } from "./tools/mcp.ts";
+import { permissionTools } from "./tools/permissions.ts";
 import { shellTools } from "./tools/shell.ts";
 import { Turn, type SessionState } from "./turn.ts";
 import {
@@ -31,6 +32,7 @@ export {
   type SavedTurn,
   type Resume,
 } from "./loop/history.ts";
+export { parsePermissions, describePermissions } from "./tools/permissions.ts";
 export { text, skills, projectPath } from "./loop/context.ts";
 
 export function defaults() {
@@ -39,6 +41,7 @@ export function defaults() {
   plugins.provide("sample", sample);
   plugins.provide("loop", runTurn);
   plugins.tools("codex-shell", shellTools);
+  plugins.tools("codex-permissions", permissionTools);
   plugins.tools("codex-mcp", mcpTools);
   plugins.tools("codex-edit", editTools);
   plugins.tools("codex-plan", planTools);
@@ -101,6 +104,7 @@ export class Agent {
         interaction,
         plugins,
         storage: new Map(),
+        grants: [],
         processes: new Map(),
         installation: identity,
         group: new AgentGroup(history.id),

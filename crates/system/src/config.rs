@@ -1,7 +1,8 @@
 //! Read only the user's selected home. Repository files cannot redirect credentials,
 //! select a sandbox, or register executable extensions.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use codex_execpolicy::{Policy, PolicyParser};
+use codex_protocol::models::PermissionProfile;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -23,6 +24,7 @@ struct Init {
     overrides: Vec<String>,
     profile: Option<String>,
     sandbox: Option<Sandbox>,
+    permission_profile: Option<String>,
     approval: Option<String>,
     provider: Option<String>,
     interactive: bool,
@@ -34,7 +36,7 @@ pub struct Settings {
     pub key_env: Option<String>,
     pub retries: u64,
     pub idle_ms: u64,
-    pub sandbox: Sandbox,
+    pub profile: PermissionProfile,
     pub can_prompt: bool,
     pub policy: Policy,
     pub http: reqwest::Client,
@@ -165,13 +167,8 @@ impl Settings {
             }
             (Some(url), key)
         };
-        let sandbox = match init.sandbox {
-            Some(mode) => mode,
-            None if c["sandbox_mode"].is_null() => Sandbox::ReadOnly,
-            None => {
-                serde_json::from_value(c["sandbox_mode"].clone()).context("invalid sandbox_mode")?
-            }
-        };
+        let permissions =
+            crate::permissions::load(&c, root, init.sandbox, init.permission_profile.as_deref())?;
         let approval = init
             .approval
             .as_deref()
@@ -188,9 +185,6 @@ impl Settings {
             ),
             "unsupported approval policy"
         );
-        if !c["default_permissions"].is_null() && init.sandbox.is_none() {
-            bail!("named permission profiles require an explicit --sandbox in this port");
-        }
         let trusted = c["projects"][root.to_string_lossy().as_ref()]["trust_level"].as_str()
             == Some("trusted");
         let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
@@ -199,7 +193,7 @@ impl Settings {
             "model":c["model"], "provider":name, "effort":c["model_reasoning_effort"],
             "verbosity":c["model_verbosity"], "web_search":c["web_search"],
             "personality":c["personality"], "reasoning_summary":c["model_reasoning_summary"],
-            "sandbox":sandbox, "approval":approval,
+            "sandbox":permissions.mode, "approval":approval, "permissions":permissions.summary,
             "instructions":c["developer_instructions"], "compact_prompt":c["compact_prompt"],
             "model_context_window":c["model_context_window"], "model_auto_compact_token_limit":c["model_auto_compact_token_limit"],
             "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
@@ -223,7 +217,7 @@ impl Settings {
             mcp,
             endpoint: base_url,
             key_env,
-            sandbox,
+            profile: permissions.profile,
             policy: rules(home)?,
             http,
             can_prompt: init.interactive && approval != "never",

@@ -101,6 +101,8 @@ class Server {
       const { settings: c } = active.agent.state;
       if (
         (p.approvalPolicy != null && p.approvalPolicy !== c.approval) ||
+        (p.permissions != null &&
+          p.permissions !== c.permissions?.active?.id) ||
         (p.sandbox != null && p.sandbox !== c.sandbox)
       )
         throw Error("unsubscribe before changing thread permissions");
@@ -196,6 +198,8 @@ class Server {
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
     switch (method) {
+      case "permissionProfile/list":
+        return answer(page(this.settings.permissions?.profiles ?? [], p));
       case "model/list":
         return answer(models(p));
       case "account/read": {

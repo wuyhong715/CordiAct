@@ -1,0 +1,327 @@
+//! Adapted from OpenAI Codex rust-v0.180.0 core/src/config/permissions.rs,
+//! core/src/tools/handlers/request_permissions.rs and codex-sandboxing (Apache-2.0).
+//! TS owns grant lifetime and user interaction. This boundary compiles the
+//! selected filesystem policy and intersects the authority requested and given.
+mod compile;
+mod permission_path;
+
+use crate::Host;
+use crate::config::{Sandbox, Settings};
+use anyhow::{Context, Result, bail, ensure};
+use codex_config::ConfigPathContext;
+use codex_config::permissions_toml::PermissionsToml;
+use codex_config::types::SandboxWorkspaceWrite;
+use codex_protocol::models::{
+    AdditionalPermissionProfile, ManagedFileSystemPermissions, PermissionProfile,
+};
+use codex_protocol::permissions::{
+    FileSystemAccessMode, FileSystemPath, FileSystemSandboxEntry, FileSystemSandboxPolicyContext,
+    FileSystemSpecialPath,
+};
+use codex_sandboxing::policy_transforms::{
+    effective_permission_profile, intersect_permission_profiles_with_context,
+    merge_permission_profiles, normalize_additional_permissions_with_context,
+};
+use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::{PathConvention, PathUri};
+use compile::{
+    BUILT_IN_DANGER_FULL_ACCESS_PROFILE, BUILT_IN_READ_ONLY_PROFILE, BUILT_IN_WORKSPACE_PROFILE,
+};
+use serde_json::{Value, json};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+
+pub fn uri(path: &Path) -> Result<PathUri> {
+    Ok(PathUri::from_abs_path(
+        &AbsolutePathBuf::from_absolute_path(path)?,
+    ))
+}
+
+pub struct Selection {
+    pub profile: PermissionProfile,
+    pub mode: Sandbox,
+    pub summary: Value,
+}
+
+pub fn load(
+    config: &Value,
+    root: &Path,
+    explicit: Option<Sandbox>,
+    selected: Option<&str>,
+) -> Result<Selection> {
+    ensure!(
+        explicit.is_none() || selected.is_none(),
+        "cannot select both a sandbox and a permission profile"
+    );
+    let name = match (explicit, selected, &config["default_permissions"]) {
+        (Some(_), _, _) => None,
+        (_, Some(id), _) => Some(id),
+        (_, _, Value::Null) => None,
+        (_, _, value) => Some(
+            value
+                .as_str()
+                .context("expected a permission profile name")?,
+        ),
+    };
+    let table: Option<PermissionsToml> = serde_json::from_value(config["permissions"].clone())
+        .context("invalid permissions table")?;
+    compile::validate_user_permission_profile_names(table.as_ref())?;
+    let mut descriptions = Vec::new();
+    for id in [
+        BUILT_IN_READ_ONLY_PROFILE,
+        BUILT_IN_WORKSPACE_PROFILE,
+        BUILT_IN_DANGER_FULL_ACCESS_PROFILE,
+    ] {
+        descriptions.push(json!({"id":id,"description":null,"allowed":true}));
+    }
+    if let Some(profiles) = &table {
+        for (id, profile) in &profiles.entries {
+            descriptions.push(json!({"id":id,"description":profile.description,"allowed":true}));
+        }
+    }
+    let mut parent = None;
+    let mut workspace = None;
+    let id = if let Some(id) = name {
+        if !id.starts_with(':') {
+            let profiles = table.as_ref().context("missing permissions table")?;
+            let item = compile::resolve_permission_profile(profiles, id)?;
+            // Do not flatten brokered credentials or a domain allowlist to
+            // ordinary Linux network access. They require a managed proxy.
+            ensure!(
+                item.credentials.is_none(),
+                "credential brokering is unavailable"
+            );
+            if let Some(network) = item.network {
+                let fields = serde_json::to_value(network)?;
+                ensure!(
+                    fields
+                        .as_object()
+                        .is_some_and(|m| m.iter().all(|(k, v)| k == "enabled" || v.is_null())),
+                    "managed network rules require network proxy support"
+                );
+            }
+            parent = item.extends;
+        }
+        id
+    } else {
+        let mode = match explicit {
+            Some(mode) => mode,
+            None if config["sandbox_mode"].is_null() => Sandbox::ReadOnly,
+            None => serde_json::from_value(config["sandbox_mode"].clone())
+                .context("invalid sandbox_mode")?,
+        };
+        match mode {
+            Sandbox::ReadOnly => BUILT_IN_READ_ONLY_PROFILE,
+            Sandbox::DangerFullAccess => BUILT_IN_DANGER_FULL_ACCESS_PROFILE,
+            Sandbox::WorkspaceWrite => {
+                let options: Option<SandboxWorkspaceWrite> =
+                    serde_json::from_value(config["sandbox_workspace_write"].clone())
+                        .context("invalid sandbox_workspace_write")?;
+                workspace = options.map(|w| compile::WorkspaceWriteSettings {
+                    writable_roots: w
+                        .writable_roots
+                        .iter()
+                        .map(PathUri::from_abs_path)
+                        .collect(),
+                    network_access: w.network_access,
+                    exclude_slash_tmp: w.exclude_slash_tmp,
+                    exclude_tmpdir_env_var: w.exclude_tmpdir_env_var,
+                });
+                BUILT_IN_WORKSPACE_PROFILE
+            }
+        }
+    };
+    let user_home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .as_deref()
+        .map(uri)
+        .transpose()?;
+    let root_uri = uri(root)?;
+    let context = ConfigPathContext::new(PathConvention::Posix, Some(root_uri.clone()), user_home);
+    let mut warnings = Vec::new();
+    let compiled = compile::compile_permission_profile(
+        table.as_ref(),
+        id,
+        &context,
+        workspace.as_ref(),
+        &mut warnings,
+    )?;
+    if let Some(warning) = warnings.first() {
+        bail!("unsupported permission rule: {warning}");
+    }
+    let profile = compiled.permission_profile;
+    let fs = profile.file_system_sandbox_policy();
+    let mode = if matches!(profile, PermissionProfile::Disabled) {
+        ensure!(
+            id == BUILT_IN_DANGER_FULL_ACCESS_PROFILE,
+            "only :danger-full-access may disable the sandbox"
+        );
+        Sandbox::DangerFullAccess
+    } else if fs.has_legacy_write_intent(root) {
+        Sandbox::WorkspaceWrite
+    } else {
+        Sandbox::ReadOnly
+    };
+    let network_access = profile.network_sandbox_policy().is_enabled();
+    let explicit_rules = name.is_some() || workspace.is_some();
+    let projection = fs.materialize_project_roots_with_path_uris(&[root_uri]);
+    let writable = projection.configured_writable_roots_with_cwd(root);
+    let mut rules = Vec::new();
+    let mut slash_tmp = false;
+    let mut tmpdir = false;
+    for entry in &projection.entries {
+        let target = match &entry.path {
+            FileSystemPath::Path { path } => json!({"path":path.to_abs_path()?}),
+            FileSystemPath::GlobPattern { pattern } => json!({"glob":pattern}),
+            FileSystemPath::Special { value } => {
+                match value {
+                    FileSystemSpecialPath::SlashTmp => slash_tmp = entry.access.can_write(),
+                    FileSystemSpecialPath::Tmpdir => tmpdir = entry.access.can_write(),
+                    _ => {}
+                }
+                json!({"special":value})
+            }
+        };
+        rules.push(json!({"access":entry.access,"target":target}));
+    }
+    let active = name.map(|_| json!({"id":id,"extends":parent}));
+    let summary = json!({
+        "active":active,"profiles":descriptions,"network_access":network_access,
+        "writable_roots":writable, "exclude_slash_tmp":!slash_tmp, "exclude_tmpdir_env_var":!tmpdir,
+        "rules":explicit_rules.then_some(rules),
+    });
+    Ok(Selection {
+        profile,
+        mode,
+        summary,
+    })
+}
+
+fn private_dirs(host: &Host) -> Vec<PathBuf> {
+    let mut dirs = vec![host.home.clone()];
+    if let Some(home) = env::var_os("HOME") {
+        let path = PathBuf::from(home).join(".codex");
+        if let Ok(path) = path.canonicalize()
+            && path != host.home
+        {
+            dirs.push(path);
+        }
+    }
+    dirs
+}
+
+fn enabled(config: &Settings) -> bool {
+    let flags = &config.public["features"];
+    config.can_prompt
+        && (flags["request_permissions_tool"] == true || flags["exec_permission_approvals"] == true)
+}
+
+fn normalized(
+    host: &Host,
+    value: AdditionalPermissionProfile,
+    context: &FileSystemSandboxPolicyContext<'_>,
+) -> Result<AdditionalPermissionProfile> {
+    let value = normalize_additional_permissions_with_context(value, context)
+        .map_err(anyhow::Error::msg)?;
+    if let Some(fs) = &value.file_system {
+        ensure!(fs.entries.len() <= 128, "too many requested paths");
+        for entry in &fs.entries {
+            let FileSystemPath::Path { path } = &entry.path else {
+                bail!("expected a literal filesystem path")
+            };
+            ensure!(
+                entry.access != FileSystemAccessMode::Deny,
+                "invalid additional permission"
+            );
+            let path = path.to_abs_path()?;
+            let mut parent = path.as_path();
+            while !parent.try_exists()? {
+                parent = parent.parent().context("could not resolve grant path")?;
+            }
+            let canonical = parent.canonicalize()?.join(path.strip_prefix(parent)?);
+            ensure!(canonical == path.as_path(), "use the canonical grant path");
+            ensure!(
+                path.parent().is_some() && !private_dirs(host).iter().any(|d| path.starts_with(d)),
+                "invalid or private permission root"
+            );
+        }
+    }
+    Ok(value)
+}
+
+pub fn intersect(host: &Host, config: &Settings, params: Value) -> Result<Value> {
+    ensure!(
+        enabled(config),
+        "additional permissions require interactive approval"
+    );
+    let cwd = uri(&host.root)?;
+    let context = FileSystemSandboxPolicyContext {
+        cwd: &cwd,
+        workspace_roots: std::slice::from_ref(&cwd),
+        user_home_dir: None,
+        temporary_directories: None,
+    };
+    let requested = normalized(
+        host,
+        serde_json::from_value(params["requested"].clone())?,
+        &context,
+    )?;
+    ensure!(
+        !requested.is_empty(),
+        "request_permissions requires at least one permission"
+    );
+    let granted = normalized(
+        host,
+        serde_json::from_value(params["granted"].clone())?,
+        &context,
+    )?;
+    let profile = intersect_permission_profiles_with_context(requested, granted, &context);
+    Ok(serde_json::to_value(profile)?)
+}
+
+pub fn effective(
+    host: &Host,
+    config: &Settings,
+    escalated: bool,
+    grants: &[AdditionalPermissionProfile],
+) -> Result<PermissionProfile> {
+    if escalated {
+        ensure!(config.can_prompt, "interactive approval required");
+        return Ok(PermissionProfile::Disabled);
+    }
+    let mut profile = config.profile.clone();
+    if !grants.is_empty() {
+        ensure!(
+            enabled(config),
+            "additional permissions require interactive approval"
+        );
+        let cwd = uri(&host.root)?;
+        let context = FileSystemSandboxPolicyContext {
+            cwd: &cwd,
+            workspace_roots: std::slice::from_ref(&cwd),
+            user_home_dir: None,
+            temporary_directories: None,
+        };
+        let mut all = None;
+        for grant in grants {
+            let extra = normalized(host, grant.clone(), &context)?;
+            all = merge_permission_profiles(all.as_ref(), Some(&extra));
+        }
+        profile = effective_permission_profile(&profile, all.as_ref());
+    }
+    if let PermissionProfile::Managed { file_system, .. } = &mut profile {
+        let ManagedFileSystemPermissions::Restricted { entries, .. } = file_system else {
+            bail!("unrestricted custom filesystems cannot protect the private home");
+        };
+        for path in private_dirs(host) {
+            entries.push(FileSystemSandboxEntry {
+                path: FileSystemPath::Path { path: uri(&path)? },
+                access: FileSystemAccessMode::Deny,
+                missing_path_behavior: None,
+            });
+        }
+    }
+    Ok(profile)
+}

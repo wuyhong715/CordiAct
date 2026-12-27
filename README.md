@@ -72,6 +72,26 @@ trust_level = "trusted"
 
 本地服务不会自动获得 OpenAI 登录凭据。受信任项目会读取从仓库根到工作目录的 `AGENTS.override.md` 或 `AGENTS.md`，以及 `.agents/skills/*/SKILL.md` 的技能目录。用户规则文件放在 `rules/*.rules`。配置项覆盖范围见 [移植记录](docs/PORTING.md)。
 
+### 权限档案
+
+内置档案有 `:read-only`、`:workspace` 和 `:danger-full-access`。可以在用户配置里为不同项目任务定义权限，使用 `--permission-profile 名称` 或顶层的 `default_permissions` 选中。不能同时指定 `-s` 和 `--permission-profile`。
+
+```toml
+[permissions.artifacts]
+description = "只允许写入构建产物目录"
+extends = ":read-only"
+
+[permissions.artifacts.filesystem]
+":workspace_roots" = { "out" = "write" }
+
+[permissions.artifacts.network]
+enabled = false
+```
+
+在项目内创建 `out/` 后，运行 `cordiact doctor --permission-profile artifacts --json` 检查解析结果。网络代理、按域名放行和凭据托管暂未移植。选择依赖这些功能的档案会报错。
+
+两个上游实验功能都默认关闭。用 `--enable request_permissions_tool` 允许模型申请路径和网络权限，用户可授予一个回合或当前会话。用 `--enable exec_permission_approvals` 允许单次命令请求附加权限。授权仍在沙盒内生效，退出会话后不会复用，非交互运行不授予附加权限。
+
 ## 规划、子代理和目标
 
 - 终端里用 `/plan 问题` 进入规划模式，模型可以提问并等待你的选择或自由输入。`/default` 返回默认模式。规划模式约束模型行为，沙盒档位仍由 `-s` 指定。

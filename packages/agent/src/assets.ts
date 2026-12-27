@@ -34,6 +34,7 @@ interface Assets {
   commit: string;
   models: Model[];
   prompts: Record<string, string>;
+  permissions: { request: ToolSpec; exec: Record<string, unknown> };
   resources: ToolSpec[];
   auxiliary: { list: ToolSpec; collaboration: ToolSpec; deferred: ToolSpec[] };
   tools: { direct: ToolSpec[]; code: ToolSpec[] };

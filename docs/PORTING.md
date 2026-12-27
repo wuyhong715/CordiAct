@@ -19,6 +19,7 @@ cordiact (Rust 启动器)
 
 | 上游实现 | CordiAct 对应位置 | 处理方式 |
 |---|---|---|
+| `core/src/config/{permissions,permission_path}.rs`、`sandboxing/src/policy_transforms.rs`、`core/src/tools/handlers/request_permissions.rs` | [permissions](../crates/system/src/permissions)、[permissions.ts](../packages/agent/src/tools/permissions.ts) | Linux 权限编译和授权交集复用上游逻辑。TS 独立处理审批、单命令、回合与会话期限 |
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
 | `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | 按线程复用连接。TS 在握手失败后回退到 HTTP |
@@ -42,7 +43,8 @@ cordiact (Rust 启动器)
 4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/websocket.py` 在回环地址测试连接复用和拒绝升级。
 5. `tests/integration.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
 6. `tests/app_server.py` 使用 Python `jsonschema` 对照官方 stdio 服务，检查请求与通知结构、命令、拒绝、提问、中断、插话、分页、跨工作区恢复和并发线程。
-7. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+7. `tests/permissions.py` 对照权限工具声明与拒绝回执，验证受限路径、命名档案、网络策略、授权交集与过期。
+8. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

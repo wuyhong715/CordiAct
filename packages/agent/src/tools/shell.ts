@@ -2,6 +2,11 @@
 // unified_exec.rs and shell_spec.rs (Apache-2.0).
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
+import {
+  describePermissions,
+  preparePermissions,
+  shellSpec,
+} from "./permissions.ts";
 import { directSpec } from "../assets.ts";
 import { integer, object, string, type Dict } from "../types.ts";
 import type { Turn } from "../turn.ts";
@@ -202,11 +207,31 @@ async function execute(
     if (check.decision === "forbidden")
       throw Error("command forbidden by rules");
     const requested = input.sandbox_permissions ?? "use_default";
-    if (requested !== "require_escalated" && requested !== "use_default")
+    const scoped = requested === "with_additional_permissions";
+    if (
+      requested !== "require_escalated" &&
+      requested !== "use_default" &&
+      !scoped
+    )
       throw Error("invalid sandbox_permissions");
+    if (scoped && !turn.settings.features?.exec_permission_approvals)
+      throw Error("exec_permission_approvals is disabled");
+    if (!scoped && input.additional_permissions != null)
+      throw Error(
+        "additional_permissions requires with_additional_permissions",
+      );
+    if (
+      scoped &&
+      (turn.settings.approval === "never" || !turn.options.interactive)
+    )
+      throw Error(denied);
+    const extra = scoped
+      ? await preparePermissions(turn, input.additional_permissions, signal)
+      : undefined;
     const full = turn.settings.sandbox === "danger-full-access";
     const escalated = !full && requested === "require_escalated";
     const prompt =
+      scoped ||
       check.decision !== "allow" ||
       escalated ||
       (!full && check.dangerous && !check.matched) ||
@@ -219,7 +244,14 @@ async function execute(
           kind: "command",
           sourceId,
           title: unsandboxed ? "在沙盒外执行命令" : "执行命令",
-          detail: command + "\n" + workdir,
+          command,
+          cwd: workdir,
+          permissions: extra,
+          detail:
+            command +
+            "\n" +
+            workdir +
+            (extra ? "\n仅此命令\n" + describePermissions(extra) : ""),
           unsandboxed,
           explanation:
             typeof input.justification === "string"
@@ -232,7 +264,12 @@ async function execute(
     const run = (escalated: boolean, approved: boolean) =>
       turn.system.call<Execution>(
         "process/exec",
-        { ...req, escalated, approved },
+        {
+          ...req,
+          escalated,
+          approved,
+          grants: extra ? [...turn.permissions, extra] : turn.permissions,
+        },
         signal,
       );
     let result = await run(escalated, prompt);
@@ -249,6 +286,8 @@ async function execute(
     ) {
       result = await run(true, true);
     }
+    if (result.session_id != null && (extra || turn.grants.length))
+      turn.scopedProcesses.add(result.session_id);
     return collect(turn, task, result, max);
   } catch (err) {
     commandEvent(turn, task, "failed");
@@ -259,7 +298,7 @@ async function execute(
 export function shellTools(turn: Turn): Definition[] {
   return [
     {
-      spec: directSpec("exec_command"),
+      spec: shellSpec(turn),
       run: (raw, inv) => execute(turn, object(raw), inv.signal, inv.callId),
     },
     {

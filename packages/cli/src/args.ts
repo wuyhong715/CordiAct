@@ -27,6 +27,7 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
   -a, --ask-for-approval 策略  untrusted / on-request / on-failure / never
   -c, --config 键=值           临时覆盖配置，可重复
   -p, --profile 名称           使用配置档案
+      --permission-profile 名称  使用内置或命名权限档案
   -i, --image 文件             附加图片，可重复
       --plugin 绝对路径        显式加载受信任的 TS 或 JS 插件
       --search                 启用实时网页搜索（直连工具模型）
@@ -55,6 +56,7 @@ export function parse(argv: string[]) {
       model: { ...str, short: "m" },
       config: { ...str, short: "c", multiple: true },
       profile: { ...str, short: "p" },
+      "permission-profile": str,
       cd: { ...str, short: "C" },
       effort: str,
       provider: str,
@@ -165,6 +167,7 @@ export function parse(argv: string[]) {
   const init = {
     overrides,
     profile: v.profile,
+    permission_profile: v["permission-profile"],
     sandbox,
     approval,
     provider: v.provider,

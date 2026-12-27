@@ -111,7 +111,12 @@ export class Session {
         overrides: [...defaults.overrides, ...configEdits(p)],
         provider: optional(p.modelProvider) ?? defaults.provider,
         approval: optional(p.approvalPolicy) ?? defaults.approval,
-        sandbox: optional(p.sandbox) ?? defaults.sandbox,
+        sandbox:
+          optional(p.sandbox) ??
+          (p.permissions == null ? defaults.sandbox : undefined),
+        permission_profile:
+          optional(p.permissions) ??
+          (p.sandbox == null ? defaults.permission_profile : undefined),
       });
       if (p.developerInstructions != null)
         config.instructions = [
@@ -211,6 +216,8 @@ export class Session {
     const { settings: c, options, history } = this.agent.state;
     if (p.cwd != null && (await realpath(string(p.cwd))) !== c.root)
       throw Error("start a new thread to change the working directory");
+    if (p.permissions != null && p.permissions !== c.permissions?.active?.id)
+      throw Error("permission changes require a new thread");
     if (p.approvalPolicy != null && p.approvalPolicy !== c.approval)
       throw Error("approval changes require a new thread");
     if (p.approvalsReviewer != null && p.approvalsReviewer !== "user")
@@ -220,11 +227,11 @@ export class Session {
       const active = started(this.agent, this.ui.describe(false)).sandbox;
       if (
         policy.type !== active.type ||
-        policy.networkAccess === true ||
-        policy.excludeSlashTmp ||
-        policy.excludeTmpdirEnvVar ||
-        (Array.isArray(policy.writableRoots) &&
-          policy.writableRoots.some((v) => v !== c.root))
+        Object.entries(policy).some(
+          ([key, value]) =>
+            !(key in active) ||
+            JSON.stringify(value) !== JSON.stringify((active as Dict)[key]),
+        )
       )
         throw Error("sandbox changes require a new thread");
     }

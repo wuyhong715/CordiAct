@@ -263,6 +263,16 @@ export async function runTurn(turn: Turn, input: Content[]) {
     turn.emit({ type: "turn.failed", error: { message: reason } });
     throw e;
   } finally {
-    await turn.router?.close();
+    try {
+      await turn.router?.close();
+    } finally {
+      // Long-lived PTYs cannot extend a turn-scoped grant to a later turn.
+      for (const session_id of turn.scopedProcesses) {
+        if (turn.state.processes.delete(session_id))
+          await turn.system
+            .call("process/close", { session_id })
+            .catch(() => {});
+      }
+    }
   }
 }

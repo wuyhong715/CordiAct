@@ -1,6 +1,5 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/handlers/
 // apply_patch.rs, view_image.rs, plan.rs and plan_spec.rs (Apache-2.0).
-import { isAbsolute, relative, sep } from "node:path";
 import { directSpec } from "../assets.ts";
 import { object, string } from "../types.ts";
 import type { Turn } from "../turn.ts";
@@ -8,6 +7,7 @@ import { functionSpec, type Definition } from "./router.ts";
 import type { Execution } from "./shell.ts";
 
 interface Change {
+  writable: boolean;
   path: string;
   kind: "add" | "delete" | "update";
   move_path?: string | null;
@@ -20,7 +20,7 @@ export function editTools(turn: Turn): Definition[] {
         const patch = string(raw, "patch");
         const changes = await turn.system.call<Change[]>(
           "patch/parse",
-          { patch },
+          { patch, grants: turn.permissions },
           inv.signal,
         );
         // Approval views need the proposed changes even before the write.
@@ -48,18 +48,7 @@ export function editTools(turn: Turn): Definition[] {
         );
         let success = false;
         try {
-          const outside = (path: string) => {
-            const part = relative(turn.settings.root, path);
-            return (
-              part === ".." || part.startsWith(".." + sep) || isAbsolute(part)
-            );
-          };
-          const escalated =
-            turn.settings.sandbox !== "danger-full-access" &&
-            (turn.settings.sandbox === "read-only" ||
-              changes.some(
-                (c) => outside(c.path) || (c.move_path && outside(c.move_path)),
-              ));
+          const escalated = changes.some((c) => !c.writable);
           if (
             (escalated || turn.settings.approval === "untrusted") &&
             !(await turn.approve(
@@ -77,7 +66,7 @@ export function editTools(turn: Turn): Definition[] {
           }
           const result = await turn.system.call<Execution>(
             "patch/apply",
-            { patch, escalated },
+            { patch, escalated, grants: turn.permissions },
             inv.signal,
           );
           success = result.exit_code === 0;
@@ -107,7 +96,7 @@ export function editTools(turn: Turn): Definition[] {
         const path = string(input.path, "path");
         const image = await turn.system.call<{ url: string }>(
           "image/read",
-          { path, detail: input.detail },
+          { path, detail: input.detail, grants: turn.permissions },
           inv.signal,
         );
         const [header, data] = image.url.split(",", 2);

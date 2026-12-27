@@ -158,7 +158,10 @@ function permissionText(c: Settings, options: SessionOptions) {
   const full = c.sandbox === "danger-full-access";
   const mode = prompt(
     "permissions/sandbox_mode/" + c.sandbox.replaceAll("-", "_"),
-  ).replaceAll("{{ network_access }}", full ? "enabled" : "restricted");
+  ).replaceAll(
+    "{{ network_access }}",
+    full || c.permissions?.network_access ? "enabled" : "restricted",
+  );
   const policy =
     !options.interactive || c.approval === "never"
       ? full
@@ -172,6 +175,13 @@ function permissionText(c: Settings, options: SessionOptions) {
     "<permissions instructions>",
     mode,
     guidance,
+    ...(policy === "on_request" && c.features?.exec_permission_approvals
+      ? [
+          prompt(
+            "permissions/approval_policy/on_request_rule_request_permission",
+          ),
+        ]
+      : []),
     "</permissions instructions>",
   ].join("\n");
 }
@@ -186,16 +196,25 @@ function environment(c: Settings): string {
     ? '<permission_profile type="disabled" />'
     : [
         '<permission_profile type="managed"><file_system type="restricted">',
-        '<entry access="read"><special>:root</special></entry>',
-        ...(write
-          ? [
-              entry("write", root),
-              '<entry access="write"><special>:slash_tmp</special></entry><entry access="write"><special>:tmpdir</special></entry>',
-              ...[".git", ".agents", ".codex", ".aws"].map((name) =>
-                entry("read", join(root, name)),
-              ),
-            ]
-          : []),
+        ...(c.permissions?.rules
+          ? c.permissions.rules.map(({ access, target }) => {
+              if (target.path) return entry(access, xml(target.path));
+              if (target.glob)
+                return `<entry access="${access}"><glob>${xml(target.glob)}</glob></entry>`;
+              return `<entry access="${access}"><special>:${xml(target.special?.kind ?? "unknown")}</special></entry>`;
+            })
+          : [
+              '<entry access="read"><special>:root</special></entry>',
+              ...(write
+                ? [
+                    entry("write", root),
+                    '<entry access="write"><special>:slash_tmp</special></entry><entry access="write"><special>:tmpdir</special></entry>',
+                    ...[".git", ".agents", ".codex", ".aws"].map((name) =>
+                      entry("read", join(root, name)),
+                    ),
+                  ]
+                : []),
+            ]),
         entry("deny", xml(c.home)),
         "</file_system></permission_profile>",
       ].join("");

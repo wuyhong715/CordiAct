@@ -2,15 +2,15 @@
 // codex-rs/core/src/unified_exec and codex-rs/apply-patch (Apache-2.0).
 use crate::{
     Host,
-    config::{Sandbox, Settings},
+    config::Settings,
+    permissions::{effective, uri},
 };
 use anyhow::{Context, Result, bail, ensure};
 use codex_apply_patch::{CODEX_CORE_APPLY_PATCH_ARG1, Hunk, parse_patch};
 use codex_execpolicy::Decision;
 use codex_protocol::{
     config_types::WindowsSandboxLevel,
-    models::{ManagedFileSystemPermissions, PermissionProfile},
-    permissions::{FileSystemAccessMode, FileSystemPath, FileSystemSandboxEntry},
+    models::{AdditionalPermissionProfile, PermissionProfile},
 };
 use codex_sandboxing::{
     SandboxCommand, SandboxExecutables, SandboxManager, SandboxNetwork, SandboxSelection,
@@ -21,7 +21,6 @@ use codex_shell_command::{
 };
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_image::{PromptImageMode, load_for_prompt_bytes};
-use codex_utils_path_uri::PathUri;
 use codex_utils_pty::{ChildFds, SpawnedProcess};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,42 +35,6 @@ use tokio::time::{Duration, Instant, sleep_until};
 
 const MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_PROCESSES: usize = 64;
-
-fn uri(path: &Path) -> Result<PathUri> {
-    Ok(PathUri::from_abs_path(
-        &AbsolutePathBuf::from_absolute_path(path)?,
-    ))
-}
-
-fn permissions(host: &Host, mode: Sandbox) -> Result<PermissionProfile> {
-    let mut profile = match mode {
-        Sandbox::ReadOnly => PermissionProfile::read_only(),
-        Sandbox::WorkspaceWrite => PermissionProfile::workspace_write(),
-        Sandbox::DangerFullAccess => PermissionProfile::Disabled,
-    };
-    // A project tool never needs the app's authentication or session store.
-    if let PermissionProfile::Managed {
-        file_system: ManagedFileSystemPermissions::Restricted { entries, .. },
-        ..
-    } = &mut profile
-    {
-        let mut hidden = vec![host.home.clone()];
-        if let Some(home) = env::var_os("HOME") {
-            let codex = PathBuf::from(home).join(".codex");
-            if codex.is_dir() && codex != host.home {
-                hidden.push(codex);
-            }
-        }
-        for path in hidden {
-            entries.push(FileSystemSandboxEntry {
-                path: FileSystemPath::Path { path: uri(&path)? },
-                access: FileSystemAccessMode::Deny,
-                missing_path_behavior: None,
-            });
-        }
-    }
-    Ok(profile)
-}
 
 fn child_env(tty: bool) -> HashMap<String, String> {
     let mut vars = HashMap::new();
@@ -111,18 +74,9 @@ fn child_env(tty: bool) -> HashMap<String, String> {
     vars
 }
 
-fn effective_mode(config: &Settings, escalated: bool) -> Result<Sandbox> {
-    if escalated {
-        ensure!(config.can_prompt, "interactive approval required");
-        Ok(Sandbox::DangerFullAccess)
-    } else {
-        Ok(config.sandbox)
-    }
-}
-
 async fn spawn(
     host: &Host,
-    mode: Sandbox,
+    profile: PermissionProfile,
     cwd: &Path,
     argv: Vec<String>,
     tty: bool,
@@ -131,8 +85,7 @@ async fn spawn(
     let program = parts.next().context("missing command")?;
     let root = uri(&host.root)?;
     let cwd = uri(&cwd.canonicalize().context("invalid working directory")?)?;
-    let profile = permissions(host, mode)?;
-    let sandbox = if mode == Sandbox::DangerFullAccess {
+    let sandbox = if matches!(profile, PermissionProfile::Disabled) {
         SandboxType::None
     } else {
         SandboxType::LinuxSeccomp
@@ -176,6 +129,8 @@ struct Exec {
     escalated: bool,
     #[serde(default)]
     approved: bool,
+    #[serde(default)]
+    grants: Vec<AdditionalPermissionProfile>,
     #[serde(default)]
     yield_time_ms: u64,
 }
@@ -303,14 +258,14 @@ impl Processes {
             self.sessions.lock().await.len() < MAX_PROCESSES,
             "too many active terminal sessions"
         );
-        let mode = effective_mode(config, req.escalated)?;
+        let profile = effective(host, config, req.escalated, &req.grants)?;
         let cwd = req
             .workdir
             .as_ref()
             .map(|d| host.root.join(d))
             .unwrap_or_else(|| host.root.clone());
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        let child = spawn(host, mode, &cwd, req.argv, req.tty).await?;
+        let child = spawn(host, profile, &cwd, req.argv, req.tty).await?;
         self.poll(id, Running::new(child, req.tty), req.yield_time_ms)
             .await
     }
@@ -356,7 +311,17 @@ fn patch_text(params: &Value) -> Result<&str> {
     params["patch"].as_str().context("missing patch")
 }
 
-pub fn changes(host: &Host, params: Value) -> Result<Value> {
+fn patch_grants(params: &Value) -> Result<Vec<AdditionalPermissionProfile>> {
+    Ok(params
+        .get("grants")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+pub fn changes(host: &Host, config: &Settings, params: Value) -> Result<Value> {
+    let profile = effective(host, config, false, &patch_grants(&params)?)?;
+    let fs = profile.file_system_sandbox_policy();
     let patch = parse_patch(patch_text(&params)?)?;
     ensure!(!patch.hunks.is_empty(), "empty patch");
     let mut changes = Vec::new();
@@ -368,7 +333,11 @@ pub fn changes(host: &Host, params: Value) -> Result<Value> {
                 path, move_path, ..
             } => (path, "update", move_path),
         };
-        changes.push(json!({"path":AbsolutePathBuf::from_absolute_path(host.root.join(path))?, "kind":kind,
+        let writable = fs.can_write_local_path_with_cwd(&host.root.join(&path), &host.root)
+            && target
+                .as_ref()
+                .is_none_or(|to| fs.can_write_local_path_with_cwd(&host.root.join(to), &host.root));
+        changes.push(json!({"path":AbsolutePathBuf::from_absolute_path(host.root.join(path))?, "kind":kind, "writable":writable,
             "move_path":target.map(|path|AbsolutePathBuf::from_absolute_path(host.root.join(path))).transpose()?}));
     }
     Ok(json!(changes))
@@ -382,26 +351,35 @@ pub async fn apply(host: &Host, config: &Settings, params: Value) -> Result<Valu
         .codex_self_exe
         .as_ref()
         .context("cannot locate system binary")?;
-    let mode = effective_mode(config, params["escalated"].as_bool().unwrap_or(false))?;
-    ensure!(mode != Sandbox::ReadOnly, "read-only sandbox");
+    let escalated = params["escalated"].as_bool().unwrap_or(false);
+    let profile = effective(host, config, escalated, &patch_grants(&params)?)?;
+    if !escalated {
+        let result = changes(host, config, params.clone())?;
+        ensure!(
+            result
+                .as_array()
+                .is_some_and(|list| list.iter().all(|entry| entry["writable"] == true)),
+            "patch outside writable roots"
+        );
+    }
     let argv = vec![
         exe.to_string_lossy().to_string(),
         CODEX_CORE_APPLY_PATCH_ARG1.into(),
         text.into(),
     ];
-    let mut task = Running::new(spawn(host, mode, &host.root, argv, false).await?, false);
+    let mut task = Running::new(spawn(host, profile, &host.root, argv, false).await?, false);
     let result = task.poll(120_000).await?;
     ensure!(task.code.is_some(), "patch timed out");
     Ok(result)
 }
 
-pub async fn image(host: &Host, params: Value) -> Result<Value> {
+pub async fn image(host: &Host, config: &Settings, params: Value) -> Result<Value> {
     let path = host
         .root
         .join(params["path"].as_str().context("missing image path")?)
         .canonicalize()?;
     let original = params["detail"] == "original";
-    let profile = permissions(host, Sandbox::ReadOnly)?;
+    let profile = effective(host, config, false, &patch_grants(&params)?)?;
     let fs = profile.file_system_sandbox_policy();
     if !fs.can_read_local_path_with_cwd(&path, &host.root) {
         bail!("image path is outside permitted read roots");

@@ -252,6 +252,7 @@ export class AgentGroup {
       interaction: agentUI(parent, path),
       processes: new Map(),
       storage: new Map(),
+      grants: [],
       nextItem: () => "item_" + sequence++,
     };
     const member: Member = {

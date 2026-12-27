@@ -29,7 +29,7 @@ for (const name of [
   ..."read_only workspace_write danger_full_access"
     .split(" ")
     .map((x) => "permissions/sandbox_mode/" + x),
-  ..."never never_full_access on_request unless_trusted"
+  ..."never never_full_access on_request unless_trusted on_request_rule_request_permission"
     .split(" ")
     .map((x) => "permissions/approval_policy/" + x),
 ]) {
@@ -44,6 +44,7 @@ prompts.default = await upstream("models-manager/prompt.md");
 const { models } = JSON.parse(await upstream("models-manager/models.json"));
 const client = JSON.parse(await read("package.json"));
 const data = {
+  permissions: JSON.parse(await read("upstream/codex/permissions.json")),
   resources: JSON.parse(await read("upstream/codex/resources.json")),
   auxiliary: JSON.parse(await read("upstream/codex/deferred.json")),
   version: client.version,

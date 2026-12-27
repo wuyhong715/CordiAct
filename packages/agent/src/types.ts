@@ -54,7 +54,24 @@ export type ThreadEvent =
   | { type: "turn.failed"; error: { message: string } }
   | { type: "error"; message: string }
   | { type: "item.started" | "item.updated" | "item.completed"; item: Item };
+export interface Permissions {
+  network: { enabled: true } | null;
+  file_system: { read?: string[]; write?: string[] } | null;
+}
+export interface PermissionRequest {
+  callId: string;
+  reason?: string;
+  cwd: string;
+  permissions: Permissions;
+}
+export interface PermissionDecision {
+  scope: "turn" | "session";
+  permissions: Permissions;
+}
 export interface ApprovalRequest {
+  permissions?: Permissions;
+  cwd?: string;
+  command?: string;
   sourceId?: string;
   kind: "command" | "patch" | "mcp" | "plugin";
   title: string;
@@ -86,6 +103,10 @@ export interface Interaction {
   delta(value: string, sourceId?: string): void;
   notice(value: string): void;
   drain?(): Content[][];
+  permissions?(
+    request: PermissionRequest,
+    signal: AbortSignal,
+  ): Promise<PermissionDecision | undefined>;
   approve(request: ApprovalRequest, signal: AbortSignal): Promise<boolean>;
   ask(
     question: string,
@@ -127,6 +148,20 @@ export interface Settings {
   web_search: "disabled" | "cached" | "live" | null;
   shell: string;
   sandbox: Sandbox;
+  permissions?: {
+    active: { id: string; extends: string | null } | null;
+    network_access: boolean;
+    exclude_slash_tmp: boolean;
+    exclude_tmpdir_env_var: boolean;
+    writable_roots: string[];
+    profiles: { id: string; description: string | null; allowed: boolean }[];
+    rules:
+      | {
+          access: string;
+          target: { path?: string; glob?: string; special?: { kind: string } };
+        }[]
+      | null;
+  };
   approval: Approval;
   instructions: string | null;
   compact_prompt: string | null;

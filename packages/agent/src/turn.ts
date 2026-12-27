@@ -11,6 +11,7 @@ import {
   zeroUsage,
   type Interaction,
   type SessionOptions,
+  type Permissions,
   type Settings,
   type ApprovalRequest,
   type ThreadEvent,
@@ -27,6 +28,7 @@ export interface SessionState {
   readonly history: History;
   readonly interaction: Interaction;
   readonly storage: Map<string, string>;
+  readonly grants: Permissions[];
   readonly processes: Map<
     number,
     { id: string; command: string; output: string; sourceId: string }
@@ -39,6 +41,11 @@ export interface SessionState {
 }
 export class Turn {
   readonly id: string;
+  readonly grants: Permissions[] = [];
+  readonly scopedProcesses = new Set<number>();
+  get permissions() {
+    return [...this.state.grants, ...this.grants];
+  }
   lastUsage?: Partial<ReturnType<typeof zeroUsage>>;
   readonly toolsId = "at_" + randomUUIDv7();
   readonly usage = zeroUsage();

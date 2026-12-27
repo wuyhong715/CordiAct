@@ -26,12 +26,15 @@
 {"id":"server-1","result":{"decision":"decline"}}
 ```
 
+启动线程时可用 `permissions` 选择命名档案。它与 `sandbox` 互斥。启用 `request_permissions_tool` 后，`item/permissions/requestApproval` 请求里的 `permissions.fileSystem` 包含读写路径。回复的 `permissions` 只应包含用户批准的子集，`scope` 取 `turn` 或 `session`。空权限对象代表拒绝。授权不会写入恢复日志。
+
 规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
 
 ## 已覆盖范围
 
 | 功能 | 方法 |
 |---|---|
+| 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
 | 初始化、账号与目录 | `initialize`、`initialized`、`account/read`、`model/list`、`skills/list` |
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
 | 生成与补充指令 | `turn/start`、`turn/steer`、`turn/interrupt`、`thread/compact/start` |

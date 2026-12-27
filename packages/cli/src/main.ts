@@ -148,6 +148,7 @@ async function start(
       system: ready,
       agent: "typescript",
       sandbox: c.sandbox,
+      permissions: c.permissions,
       provider: c.provider,
       root: c.root,
       home: c.home,
@@ -155,7 +156,12 @@ async function start(
     if (v.json) print(result);
     else
       for (const [name, value] of Object.entries(result))
-        print(safe(name.padEnd(12) + value));
+        print(
+          safe(
+            name.padEnd(12) +
+              (typeof value === "object" ? JSON.stringify(value) : value),
+          ),
+        );
     if (!ready) {
       terminal.notice(test.output);
       process.exitCode = 1;
