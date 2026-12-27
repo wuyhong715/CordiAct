@@ -76,8 +76,46 @@ pub async fn status(home: &Path) -> Result<Value> {
     Ok(json!({"mode":mode}))
 }
 
+// Only editor-facing account/read receives this metadata. Neither login
+// state nor account fields belong in model input, logs, or tool responses.
+pub async fn account(home: &Path, params: Value) -> Result<Value> {
+    let api_key = json!({"account":{"type":"apiKey"},"userId":null});
+    if login::read_openai_api_key_from_env().is_some() {
+        return Ok(api_key);
+    }
+    let manager = manager(home).await;
+    if params["refresh"] == true && manager.auth_cached().is_some_and(|a| a.is_chatgpt_auth()) {
+        manager
+            .refresh_token()
+            .await
+            .map_err(|_| anyhow::anyhow!("could not refresh account"))?;
+    }
+    Ok(match manager.auth().await {
+        Some(auth) if auth.is_chatgpt_auth() => json!({
+            "account": {
+                "type":"chatgpt", "email":auth.get_account_email(),
+                "planType":auth.account_plan_type().unwrap_or(codex_protocol::account::PlanType::Unknown),
+                "workspaceName":null
+            },
+            "userId":auth.get_chatgpt_user_id(),
+        }),
+        Some(_) => api_key,
+        None => json!({"account":null,"userId":null}),
+    })
+}
+
+// Dropping the pending RPC alone does not stop the login crate's separate
+// listener. Explicitly cancel it on abort, disconnect, and timeout.
+struct LoginGuard(login::ShutdownHandle);
+
+impl Drop for LoginGuard {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
 pub async fn login(home: &Path, params: Value, reply: &Reply) -> Result<Value> {
-    let options = login::ServerOptions::new(
+    let mut options = login::ServerOptions::new(
         home.into(),
         login::CLIENT_ID.to_string(),
         None,
@@ -95,11 +133,27 @@ pub async fn login(home: &Path, params: Value, reply: &Reply) -> Result<Value> {
             login::login_with_api_key(home, key, FILE, Default::default())?;
         }
         Some("browser") => {
+            options.open_browser = params["editor"] != true;
+            options.codex_streamlined_login = params["streamlined"] == true;
+            if params["hosted"] == true {
+                options.login_success_page = login::LoginSuccessPage::Hosted {
+                    url: login::CODEX_OPEN_APP_URL.parse()?,
+                    app_brand: if params["brand"] == "chatgpt" {
+                        login::LoginSuccessPageBrand::Chatgpt
+                    } else {
+                        login::LoginSuccessPageBrand::Codex
+                    },
+                };
+            }
             let server = login::run_login_server(options)?;
+            let _guard = LoginGuard(server.cancel_handle());
             reply
                 .event(json!({"type":"browser", "url":server.auth_url}))
                 .await?;
-            server.block_until_done().await?;
+            let result = server.block_until_done_with_callback_result().await?;
+            return Ok(
+                json!({"onboardingEntrypoint":result.onboarding_entrypoint.map(|login::LoginOnboardingEntrypoint::LifeSciences| "life_sciences")}),
+            );
         }
         Some("device") => {
             let code = login::request_device_code(&options).await?;

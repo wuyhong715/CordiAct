@@ -34,12 +34,23 @@
 
 规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
 
+## 账号与登录
+
+`account/read` 返回当前账号和 `requiresOpenaiAuth`。自定义提供方的 `account` 和 `userId` 均为空。ChatGPT 账号支持 `refreshToken: true`。任何客户端都不应记录认证参数、回调链接或设备码。
+
+- 用 `account/login/start` 传入 `type: "chatgpt"`，客户端在浏览器中打开返回的 `authUrl`。无浏览器环境可用 `type: "chatgptDeviceCode"`，向用户展示返回的 `verificationUrl` 和 `userCode`。两种请求都返回 `loginId`。
+- 用 `account/login/cancel` 携带 `loginId` 取消。客户端断开连接同样会终止待处理登录。最多等待十分钟。
+- `type: "apiKey"` 需要随请求传入 `apiKey`。成功后 `account/login/completed` 的 `loginId` 为空。收到 `account/updated` 后可重新查询状态。退出使用 `account/logout`。环境变量提供的密钥须在启动进程的环境里移除。
+
+为防止跨账号复用连接、审批和记忆，启动登录或退出会关闭已加载的 OpenAI 线程，发送 `thread/closed`。已持久化的线程可以重新打开。临时线程请先保存所需内容。自定义提供方的线程继续运行。尚未提供外部令牌注入、企业身份与多账号工作区路由。
+
 ## 已覆盖范围
 
 | 功能 | 方法 |
 |---|---|
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
-| 初始化、账号与目录 | `initialize`、`initialized`、`account/read`、`model/list`、`skills/list` |
+| 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list` |
+| 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout` |
 | 独立命令 | `command/exec`、`command/exec/write`、`command/exec/resize`、`command/exec/terminate` |
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
 | 历史与归档 | `thread/items/list`、`thread/name/set`、`thread/revert`、`thread/archive`、`thread/unarchive` |

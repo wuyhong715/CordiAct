@@ -19,6 +19,7 @@ import {
   type Dict,
   type Settings,
 } from "@cordiact/agent";
+import { Accounts } from "./accounts.ts";
 import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
 import { answer, Connection, RpcError } from "./connection.ts";
@@ -35,6 +36,7 @@ import { type Host, Session } from "./session.ts";
 class Server {
   readonly host: Host;
   readonly commands = new Commands();
+  readonly accounts: Accounts;
   readonly sessions = new Map<string, Session>();
   readonly system: System;
   readonly settings: Settings;
@@ -43,6 +45,21 @@ class Server {
     this.host = host;
     this.system = system;
     this.settings = c;
+    this.accounts = new Accounts(
+      system,
+      host.rpc,
+      c.provider === "openai",
+      async () => {
+        // A socket, pending approval or memory workspace must never be reused
+        // by a new account. Close only threads using managed OpenAI auth.
+        for (const session of this.sessions.values()) {
+          if (session.agent.state.settings.provider !== "openai") continue;
+          await session.close();
+          this.sessions.delete(session.id);
+          this.host.rpc.notify("thread/closed", { threadId: session.id });
+        }
+      },
+    );
   }
   async #summary(p: Dict) {
     const all = await listSessions(
@@ -130,6 +147,11 @@ class Server {
       active?.agent.state.settings.root ??
       (id ? (await this.#find(id)).cwd : this.host.args.root);
     if (!isAbsolute(string(cwd))) throw Error("expected an absolute cwd");
+    if (
+      this.accounts.pending &&
+      (p.modelProvider ?? this.settings.provider) === "openai"
+    )
+      throw new RpcError(-32600, "account login in progress");
     const session = await Session.open(
       this.host,
       { ...p, cwd },
@@ -224,28 +246,14 @@ class Server {
         return answer(page(this.settings.permissions?.profiles ?? [], p));
       case "model/list":
         return answer(models(p));
-      case "account/read": {
-        const { mode } = await this.system.call<{ mode: string | null }>(
-          "auth/status",
-        );
-        const account =
-          mode === "api_key"
-            ? { type: "apiKey" }
-            : mode === "chatgpt"
-              ? {
-                  type: "chatgpt",
-                  email: null,
-                  planType: "unknown",
-                  workspaceName: null,
-                }
-              : null;
-        return answer({
-          account,
-          userId: null,
-          requiresOpenaiAuth: this.settings.provider === "openai",
-          workspaceRouting: null,
-        });
-      }
+      case "account/read":
+        return this.accounts.read(p);
+      case "account/login/start":
+        return this.accounts.start(p);
+      case "account/login/cancel":
+        return this.accounts.cancel(p);
+      case "account/logout":
+        return this.accounts.logout();
       case "skills/list":
         return this.#skills(p);
       case "thread/start":
@@ -361,6 +369,7 @@ class Server {
   }
   async close() {
     await Promise.allSettled([
+      this.accounts.close(),
       this.commands.close(),
       ...[...this.sessions.values()].map((s) => s.close()),
     ]);

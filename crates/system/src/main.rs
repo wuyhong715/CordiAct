@@ -69,6 +69,7 @@ impl Host {
             "login" => return api::login(&self.home, params, reply).await,
             "logout" => return api::logout(&self.home).await,
             "auth/status" => return api::status(&self.home).await,
+            "auth/account" => return api::account(&self.home, params).await,
             _ => {}
         }
         let settings = self.settings.get().context("initialize must run first")?;
