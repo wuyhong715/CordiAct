@@ -179,6 +179,31 @@ class UserShell(unittest.TestCase):
                 e.complete()
                 self.assertNotIn("<user_shell_command>", "\n".join(users(api.requests[-1])))
 
+    def test_inline_paste_cannot_authorize_a_local_command(self):
+        with Api(model) as api, Tty(api, "--no-alt-screen") as ui:
+            ui.expect("› ")
+            ui.send("!printf no > denied\r")
+            ui.expect("直接执行本地命令")
+            ui.expect("\x1b[?2004h")
+            ui.expect("› ")
+            ui.send("\x1b[200~y")
+            time.sleep(.05)
+            ui.send("es\x1b[201~\r")
+            ui.expect("手动输入答复")
+            ui.expect("已取消本地命令")
+            ui.expect("› ")
+            ui.send("!printf ok > ran\r")
+            ui.expect("直接执行本地命令")
+            ui.expect("› ")
+            ui.send("yes\r")
+            ui.expect("退出码")
+            ui.expect("› ")
+            ui.send("/exit\r")
+            self.assertEqual(ui.proc.wait(timeout=8), 0)
+            self.assertFalse((api.ws / "denied").exists())
+            self.assertEqual((api.ws / "ran").read_text(), "ok")
+            self.assertFalse(api.requests)
+
     def test_tty_requires_explicit_local_confirmation_and_keeps_plan_text_literal(self):
         with Api(model) as api, Tty(api) as ui:
             ui.expect("开始编程对话")

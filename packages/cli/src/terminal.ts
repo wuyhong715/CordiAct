@@ -345,8 +345,23 @@ export class Terminal implements Interaction {
     });
     rl.on("SIGINT", () => local.abort());
     rl.on("close", () => local.abort());
+    // Readline decodes bracketed paste into ordinary keys. Remember its
+    // boundary even across reads, so a pasted reply can never confirm.
+    let pasted = false;
+    const guard = (_value: unknown, key: { name?: string }) => {
+      if (key.name === "escape") local.abort();
+      if (key.name === "paste-start") pasted = true;
+    };
+    if (signal) {
+      process.stdin.on("keypress", guard);
+      process.stderr.write("\x1b[?2004h");
+    }
     try {
       const answer = await rl.question(prompt, { signal: combined });
+      if (pasted) {
+        this.notice("已忽略粘贴的答复，请手动输入答复");
+        return;
+      }
       if (!signal && answer.trim() && !sideCommand(answer))
         this.#history = [
           answer,
@@ -358,6 +373,10 @@ export class Terminal implements Interaction {
       if (local.signal.aborted) return;
       throw e;
     } finally {
+      if (signal) {
+        process.stdin.off("keypress", guard);
+        process.stderr.write("\x1b[?2004l");
+      }
       rl.close();
       process.stdin.pause();
     }
