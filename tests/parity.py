@@ -67,6 +67,8 @@ def run_case(binary, mode):
         if mode == "denied":
             assert "approval request failed" in answer and not (api.ws / "note.txt").exists()
         else:
+            assert (api.ws / "note.txt").is_file(), (
+                f"{binary.name} did not create the fixture file", result.stderr[-1400:], events, answer[-2200:])
             assert (api.ws / "note.txt").read_text() == "Hello\n"
             assert "ported" in answer
             if mode == "code":
@@ -116,8 +118,7 @@ class Parity(unittest.TestCase):
                 else:
                     self.assertEqual(original, port)
         else:
-            self.assertEqual([t for t in tools if t["type"] != "tool_search"],
-                             [t for t in actual if t["type"] != "tool_search"])
+            self.assertEqual(tools,actual)
 
     def test_direct(self):
         self.compare("direct")

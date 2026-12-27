@@ -27,6 +27,8 @@ interface Assets {
   commit: string;
   models: Model[];
   prompts: Record<string, string>;
+  resources: ToolSpec[];
+  auxiliary: { list: ToolSpec; collaboration: ToolSpec; deferred: ToolSpec[] };
   tools: { direct: ToolSpec[]; code: ToolSpec[] };
 }
 const location = import.meta.url.endsWith("assets.ts")

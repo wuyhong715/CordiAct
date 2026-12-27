@@ -226,6 +226,12 @@ export async function initialContext(
   const parts = [];
   if (list.length) parts.push(text(catalog(list)));
   parts.push(text(permissionText(c, options)));
+  if (options.planMode)
+    parts.push(
+      text(
+        "<collaboration_mode>\n" + prompt("plan") + "\n</collaboration_mode>",
+      ),
+    );
   if (c.instructions) parts.push(text(c.instructions));
   return [
     message("developer", text(base)),

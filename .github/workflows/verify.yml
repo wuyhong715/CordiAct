@@ -58,6 +58,15 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
           rustc -Vv
           pnpm -v
+      - name: Confirm reference sandbox can edit a fixture
+        run: |
+          bwrap --version
+          "$CORDIACT_BWRAP" --version
+          PYTHONPATH=tests python3 - <<'PY'
+          from parity import REFERENCE, run_case
+          run_case(REFERENCE,"direct")
+          run_case(REFERENCE,"code")
+          PY
       - name: Restore system dependencies
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -112,7 +121,12 @@ jobs:
           pnpm build
           pnpm test
       - name: Compare local Responses, tools and JSONL to the official release
-        run: python3 tests/parity.py
+        run: |
+          python3 tests/parity.py
+          python3 tests/agents.py
+          python3 tests/mcp.py
+          python3 tests/goals.py
+          python3 tests/websocket.py
       - name: Exercise sandbox, authentication, sessions, cancellation and interactive CLI
         run: python3 tests/integration.py
       - name: Assemble, verify and test offline installation

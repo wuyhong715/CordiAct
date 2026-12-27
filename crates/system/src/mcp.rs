@@ -1,0 +1,220 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/codex-mcp/src/rmcp_client.rs
+// and codex-rs/rmcp-client (Apache-2.0). The TS layer owns discovery and routing.
+use crate::config::endpoint;
+use anyhow::{Context, Result, bail, ensure};
+use codex_config::types::{McpServerConfig, McpServerTransportConfig, OAuthCredentialsStoreMode};
+use codex_exec_server::RouteAwareHttpClient;
+use codex_http_client::{HttpClientFactory, OutboundProxyPolicy};
+use codex_rmcp_client::{
+    ElicitationAction, ElicitationResponse, LocalStdioServerLauncher, RmcpClient,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::{env, path::Path, sync::Arc, time::Duration};
+use tokio::sync::OnceCell;
+
+pub struct Servers(BTreeMap<String, Server>);
+struct Server {
+    config: McpServerConfig,
+    client: OnceCell<RmcpClient>,
+}
+
+impl Servers {
+    pub fn parse(value: &Value) -> Result<Self> {
+        let mut servers = BTreeMap::new();
+        if let Some(config) = value.as_object() {
+            for (name, entry) in config {
+                ensure!(
+                    !name.is_empty()
+                        && name.len() <= 64
+                        && name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+                    "invalid MCP server name"
+                );
+                let config: McpServerConfig = serde_json::from_value(entry.clone())
+                    .map_err(|_| anyhow::anyhow!("invalid mcp_servers.{name} configuration"))?;
+                servers.insert(
+                    name.clone(),
+                    Server {
+                        config,
+                        client: OnceCell::new(),
+                    },
+                );
+            }
+        }
+        Ok(Self(servers))
+    }
+    pub fn describe(&self) -> Value {
+        Value::Array(self.0.iter().map(|(name,server)|{
+            let c=&server.config;
+            let transport=match c.transport{
+                McpServerTransportConfig::Stdio{..}=>"stdio",
+                McpServerTransportConfig::StreamableHttp{..}=>"streamable_http",
+            };
+            json!({"name":name,"transport":transport,"enabled":c.enabled,"required":c.required,
+                "parallel":c.supports_parallel_tool_calls,"approval":c.default_tools_approval_mode,
+                "enabled_tools":c.enabled_tools,"disabled_tools":c.disabled_tools,"tools":c.tools})
+        }).collect())
+    }
+    pub async fn request(&self, root: &Path, method: &str, params: Value) -> Result<Value> {
+        let name = params["server"].as_str().context("missing MCP server")?;
+        let entry = self.0.get(name).context("unknown MCP server")?;
+        ensure!(entry.config.enabled, "MCP server disabled");
+        let startup = entry
+            .config
+            .startup_timeout_sec
+            .unwrap_or(Duration::from_secs(10));
+        let client = entry
+            .client
+            .get_or_try_init(|| async {
+                tokio::time::timeout(startup, entry.connect(name, root, startup))
+                    .await
+                    .context("MCP initialization timed out")?
+            })
+            .await?;
+        let timeout = Some(
+            entry
+                .config
+                .tool_timeout_sec
+                .unwrap_or(Duration::from_secs(60)),
+        );
+        let page = if let Some(cursor) = params["cursor"].as_str() {
+            Some(serde_json::from_value(json!({"cursor":cursor}))?)
+        } else {
+            None
+        };
+        match method {
+            "mcp/tools" => Ok(serde_json::to_value(
+                client.list_tools(page, timeout).await?,
+            )?),
+            "mcp/resources" => Ok(serde_json::to_value(
+                client.list_resources(page, timeout).await?,
+            )?),
+            "mcp/templates" => Ok(serde_json::to_value(
+                client.list_resource_templates(page, timeout).await?,
+            )?),
+            "mcp/read" => {
+                let uri = params["uri"].as_str().context("missing resource URI")?;
+                let req = serde_json::from_value(json!({"uri":uri}))?;
+                Ok(serde_json::to_value(
+                    client.read_resource(req, timeout).await?,
+                )?)
+            }
+            "mcp/call" => {
+                let tool = params["tool"]
+                    .as_str()
+                    .context("missing MCP tool")?
+                    .to_owned();
+                let config = &entry.config;
+                ensure!(
+                    config
+                        .enabled_tools
+                        .as_ref()
+                        .is_none_or(|list| list.contains(&tool))
+                        && !config
+                            .disabled_tools
+                            .as_ref()
+                            .is_some_and(|list| list.contains(&tool)),
+                    "MCP tool disabled"
+                );
+                ensure!(params["arguments"].is_object(), "missing tool arguments");
+                let result = client
+                    .call_tool(
+                        tool,
+                        Some(params["arguments"].clone()),
+                        |_| Ok(None),
+                        timeout,
+                    )
+                    .await?;
+                Ok(serde_json::to_value(result)?)
+            }
+            _ => bail!("unsupported MCP operation"),
+        }
+    }
+    pub async fn close(&self) {
+        for entry in self.0.values() {
+            if let Some(client) = entry.client.get() {
+                client.shutdown().await
+            }
+        }
+    }
+}
+
+impl Server {
+    async fn connect(&self, name: &str, root: &Path, timeout: Duration) -> Result<RmcpClient> {
+        let client = match &self.config.transport {
+            McpServerTransportConfig::Stdio {
+                command,
+                args,
+                env,
+                env_vars,
+                cwd,
+            } => {
+                let launcher = Arc::new(LocalStdioServerLauncher::new(root.to_owned()));
+                RmcpClient::new_stdio_client(
+                    command.into(),
+                    args.iter().map(Into::into).collect(),
+                    env.as_ref()
+                        .map(|map| map.iter().map(|(k, v)| (k.into(), v.into())).collect()),
+                    env_vars,
+                    cwd.clone().map(|p| p.into_string()),
+                    launcher,
+                )
+                .await?
+            }
+            McpServerTransportConfig::StreamableHttp {
+                url,
+                bearer_token_env_var,
+                http_headers,
+                env_http_headers,
+                http_headers_helper,
+                ..
+            } => {
+                endpoint(url)?;
+                ensure!(
+                    http_headers_helper.is_none(),
+                    "dynamic MCP header helpers are not supported"
+                );
+                let bearer = bearer_token_env_var
+                    .as_deref()
+                    .map(env::var)
+                    .transpose()
+                    .context("missing MCP bearer token")?;
+                let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+                RmcpClient::new_streamable_http_client(
+                    name,
+                    url,
+                    bearer,
+                    http_headers.clone(),
+                    env_http_headers.clone(),
+                    OAuthCredentialsStoreMode::File,
+                    Default::default(),
+                    Arc::new(RouteAwareHttpClient::new(factory)),
+                    None,
+                )
+                .await?
+            }
+        };
+        let info = serde_json::from_value(json!({
+           "protocolVersion":"2025-06-18","capabilities":{},
+           "clientInfo":{"name":"cordiact","version":env!("CARGO_PKG_VERSION")}
+        }))?;
+        client
+            .initialize(
+                info,
+                Some(timeout),
+                Box::new(|_, _| {
+                    Box::pin(async {
+                        Ok(ElicitationResponse {
+                            action: ElicitationAction::Decline,
+                            content: None,
+                            meta: None,
+                        })
+                    })
+                }),
+            )
+            .await?;
+        Ok(client)
+    }
+}

@@ -6,7 +6,7 @@ import {
   mkdir,
   open,
   readdir,
-  unlink,
+  writeFile,
   type FileHandle,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -17,7 +17,9 @@ import {
   type InputItem,
   type Settings,
   type Usage,
+  type Goal,
 } from "../types.ts";
+import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
 
 interface Meta {
@@ -34,7 +36,11 @@ export interface Summary extends Meta {
 const fileName = /^rollout-[\dT-]+-([0-9a-f-]{36})\.jsonl$/;
 const row = (type: string, payload: unknown) =>
   JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + "\n";
-const results = new Set(["function_call_output", "custom_tool_call_output"]);
+const results = new Set([
+  "function_call_output",
+  "custom_tool_call_output",
+  "tool_search_output",
+]);
 export const interrupted =
   "Tool execution interrupted before completion. Check current state before retrying.";
 
@@ -54,8 +60,15 @@ export function normalize(items: readonly InputItem[]): InputItem[] {
       if (!item.call_id || seen.has(item.call_id)) continue;
       seen.add(item.call_id);
       pending.set(item.call_id, item.type);
+    } else if (
+      item.type === "function_call_output" &&
+      item.namespace === "agent" &&
+      item.name === "goal_objective" &&
+      !item.call_id
+    ) {
+      // An untrusted goal objective has its own input item and no tool call id.
     } else if (results.has(item.type)) {
-      if (!item.call_id || item.type !== pending.get(item.call_id) + "_output")
+      if (!item.call_id || item.type !== outputType(pending.get(item.call_id)))
         continue;
       pending.delete(item.call_id);
     } else if (item.type === "message" && item.role === "user") close();
@@ -65,13 +78,25 @@ export function normalize(items: readonly InputItem[]): InputItem[] {
   return output;
 }
 
+function outputType(type?: string) {
+  return type === "tool_search_call" ? "tool_search_output" : type + "_output";
+}
 export function receipt(
   type: string,
   call_id: string,
   output: unknown,
 ): InputItem {
+  if (type === "tool_search_call")
+    return {
+      type: "tool_search_output",
+      id: "tso_" + randomUUIDv7(),
+      call_id,
+      status: "completed",
+      execution: "client",
+      tools: Array.isArray(output) ? output : [],
+    };
   return {
-    type: type + "_output",
+    type: outputType(type),
     id: (type === "custom_tool_call" ? "ctco_" : "fco_") + randomUUIDv7(),
     call_id,
     output,
@@ -86,6 +111,44 @@ async function* files(dir: string, depth = 0): AsyncGenerator<string> {
     else if (entry.isFile() && fileName.test(entry.name))
       yield join(dir, entry.name);
   }
+}
+// Only the holder of the system's advisory writer lock may repair a torn
+// final line. Preserve the incomplete bytes next to the rollout for recovery.
+async function repairTail(path: string, file: FileHandle) {
+  const { size } = await file.stat();
+  if (!size) return;
+  const chunks: Buffer[] = [];
+  let end = size,
+    start = 0;
+  while (end > 0) {
+    start = Math.max(0, end - 65536);
+    const buf = Buffer.alloc(end - start);
+    const { bytesRead } = await file.read(buf, 0, buf.length, start);
+    if (bytesRead !== buf.length) throw Error("session changed during resume");
+    const newline = buf.lastIndexOf(10);
+    if (newline >= 0) {
+      start += newline + 1;
+      chunks.unshift(buf.subarray(newline + 1));
+      break;
+    }
+    chunks.unshift(buf);
+    end = start;
+  }
+  if (start === size) return;
+  const tail = Buffer.concat(chunks);
+  try {
+    const last = JSON.parse(tail.toString("utf8"));
+    if (!record(last) || !record(last.payload)) throw Error();
+  } catch {
+    if (!start) throw Error("damaged session header");
+    await writeFile(path + ".partial-" + randomUUIDv7(), tail, {
+      flag: "wx",
+      mode: 0o600,
+    });
+    await file.truncate(start);
+    return;
+  }
+  await file.appendFile("\n");
 }
 async function readRows(path: string, firstOnly = false): Promise<Dict[]> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -142,17 +205,24 @@ export class History {
   readonly id: string;
   readonly meta: Meta;
   items: InputItem[] = [];
+  goal?: Goal;
   #file?: FileHandle;
-  #lock?: string;
+  #locked = false;
+  readonly #system: Requests;
   #path?: string;
   #saved = 0;
   #new = true;
-  private constructor(meta: Meta, path?: string) {
+  private constructor(system: Requests, meta: Meta, path?: string) {
+    this.#system = system;
     this.meta = meta;
     this.id = meta.id;
     this.#path = path;
   }
+  get path() {
+    return this.#path;
+  }
   static async create(
+    system: Requests,
     c: Settings,
     model: string,
     ephemeral: boolean,
@@ -167,7 +237,7 @@ export class History {
       `rollout-${now.slice(0, 19).replaceAll(":", "-")}-${id}.jsonl`,
     );
     const meta: Meta = { id, timestamp: now, cwd: c.root, model };
-    if (!resume) return new History(meta, save ? path : undefined);
+    if (!resume) return new History(system, meta, save ? path : undefined);
     if (resume.id !== "last" && !/^[0-9a-f-]{36}$/.test(resume.id))
       throw Error("invalid session id");
     const previous = (
@@ -177,17 +247,33 @@ export class History {
     const { path: oldPath, ...oldMeta } = previous;
     const history = resume.fork
       ? new History(
-          { ...meta, forked_from_id: previous.id },
+          system,
+          {
+            ...meta,
+            model: model || previous.model,
+            forked_from_id: previous.id,
+          },
           save ? path : undefined,
         )
-      : new History(oldMeta, save ? oldPath : undefined);
+      : new History(system, oldMeta, save ? oldPath : undefined);
     try {
       if (!resume.fork && save) await history.#open(false);
+      if (history.#file) await repairTail(oldPath, history.#file);
       const rows = await readRows(oldPath);
       const items: InputItem[] = [];
       for (const r of rows) {
         const p = r.payload;
         if (!record(p)) continue;
+        if (
+          !resume.fork &&
+          r.type === "event_msg" &&
+          p.type === "thread_goal_updated"
+        ) {
+          history.goal =
+            record(p.goal) && p.goal.threadId === previous.id
+              ? (p.goal as unknown as Goal)
+              : undefined;
+        }
         if (r.type === "response_item" && typeof p.type === "string")
           items.push(p as InputItem);
         if (r.type === "compacted" && Array.isArray(p.replacement_history)) {
@@ -207,28 +293,22 @@ export class History {
   async #open(fresh: boolean) {
     if (!this.#path || this.#file) return;
     await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
-    const lock = this.#path + ".lock";
-    try {
-      const h = await open(lock, "wx", 0o600);
-      this.#lock = lock;
-      try {
-        await h.writeFile(String(process.pid));
-      } finally {
-        await h.close();
-      }
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "EEXIST")
-        throw Error("session already in use, fork it to continue separately");
-      throw e;
-    }
     this.#file = await open(
       this.#path,
-      constants.O_WRONLY |
+      constants.O_RDWR |
         constants.O_APPEND |
         constants.O_NOFOLLOW |
         (fresh ? constants.O_CREAT | constants.O_EXCL : 0),
       0o600,
     );
+    try {
+      await this.#system.call("session/acquire", { path: this.#path });
+      this.#locked = true;
+    } catch (e) {
+      await this.#file.close();
+      this.#file = undefined;
+      throw e;
+    }
     this.#new = fresh;
   }
 
@@ -249,6 +329,9 @@ export class History {
     if (data) await this.#file!.appendFile(data);
     this.#new = false;
     this.#saved = this.items.length;
+  }
+  async saveGoal() {
+    await this.flush({ type: "thread_goal_updated", goal: this.goal ?? null });
   }
   async start(input: InputItem, turn: string) {
     if (!this.meta.title)
@@ -295,8 +378,11 @@ export class History {
     try {
       await this.#file?.close();
     } finally {
-      if (this.#lock) await unlink(this.#lock).catch(() => {});
-      this.#lock = undefined;
+      if (this.#locked)
+        await this.#system
+          .call("session/release", { path: this.#path })
+          .catch(() => {});
+      this.#locked = false;
       this.#file = undefined;
     }
   }

@@ -17,6 +17,7 @@ import {
   type SessionOptions,
   type Settings,
 } from "@cordiact/agent";
+import { mcp } from "./mcp.ts";
 import { parse, help, type Args } from "./args.ts";
 import { Terminal, safe } from "./terminal.ts";
 
@@ -116,6 +117,7 @@ async function start(
   if (command === "login" || command === "logout")
     return login(system, args, terminal, signal);
   const c = await system.call<Settings>("initialize", init, signal);
+  if (command === "mcp") return mcp(args, c, system, signal, print);
   if (command === "sessions") {
     const sessions = (await listSessions(c)).map((s) => ({
       id: s.id,

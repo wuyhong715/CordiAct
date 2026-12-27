@@ -2,7 +2,10 @@
 //! A request performs one primitive. There is no sampling or tool loop here.
 mod api;
 mod config;
+mod mcp;
 mod process;
+mod storage;
+mod websocket;
 
 use anyhow::{Context, Result, bail, ensure};
 use codex_arg0::Arg0DispatchPaths;
@@ -31,6 +34,8 @@ struct Host {
     home: PathBuf,
     settings: OnceCell<config::Settings>,
     processes: process::Processes,
+    writers: storage::Writers,
+    sockets: websocket::Pool,
 }
 
 #[derive(Clone)]
@@ -65,7 +70,15 @@ impl Host {
         }
         let config = self.settings.get().context("initialize must run first")?;
         match req.method.as_str() {
-            "responses/stream" => api::stream(self, config, params, reply).await,
+            method @ ("config/mcp" | "config/trust") => {
+                storage::edit(&self.home, &self.root, method, params)
+            }
+            method @ ("session/acquire" | "session/release") => {
+                self.writers.request(&self.home, method, params)
+            }
+            method @ ("responses/stream" | "responses/websocket") => {
+                api::stream(self, config, params, reply, method == "responses/websocket").await
+            }
             "process/inspect" => process::inspect(params, config),
             "process/exec" => self.processes.start(self, config, params).await,
             "process/write" => self.processes.write(params).await,
@@ -73,6 +86,9 @@ impl Host {
             "patch/parse" => process::changes(self, params),
             "patch/apply" => process::apply(self, config, params).await,
             "image/read" => process::image(self, params).await,
+            method if method.starts_with("mcp/") => {
+                config.mcp.request(&self.root, method, params).await
+            }
             _ => bail!("unknown system method"),
         }
     }
@@ -86,6 +102,8 @@ async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
         home: PathBuf::from(home).canonicalize()?,
         settings: OnceCell::new(),
         processes: process::Processes::default(),
+        writers: storage::Writers::default(),
+        sockets: websocket::Pool::default(),
     });
     let (tx, mut rx) = mpsc::channel::<Value>(64);
     let mut writer = tokio::spawn(async move {
@@ -137,6 +155,9 @@ async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
         }
     }
     jobs.shutdown().await;
+    if let Some(settings) = host.settings.get() {
+        settings.mcp.close().await
+    }
     drop(host);
     drop(tx);
     writer.await?

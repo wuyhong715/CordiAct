@@ -99,6 +99,31 @@ class Client(unittest.TestCase):
             self.assertEqual({s["id"] for s in index},{original,fork})
             self.assertFalse(list((api.codex/"sessions").rglob("*.lock")))
 
+    def test_resume_torn_tail_and_writer_lock(self):
+        import fcntl
+        with Api(lambda _,n:sse([message("answer-"+str(n))],n)) as api:
+            original = events(api.run(BIN,*DEFAULT_ARGS,"first"))[0]["thread_id"]
+            path = next((api.codex/"sessions").rglob("*.jsonl"))
+            with path.open("ab") as f:
+                f.write(b'{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"unfinished"}}\n')
+                f.write(b'{"timestamp":')
+                f.flush()
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                blocked = api.run(BIN,"exec","resume",original,"second",check=False)
+                self.assertNotEqual(blocked.returncode,0)
+                self.assertIn("already in use",blocked.stderr)
+            api.run(BIN,"exec","resume",original,"second")
+            self.assertEqual(len(api.requests),2)
+            self.assertIn("Tool execution interrupted",json.dumps(api.requests[-1]["input"]))
+            self.assertEqual(next(path.parent.glob("*.partial-*")).read_bytes(),b'{"timestamp":')
+            for line in path.read_text().splitlines():
+                json.loads(line)
+            path.write_bytes(path.read_bytes().rstrip(b"\n"))
+            api.run(BIN,"exec","resume",original,"third")
+            for line in path.read_text().splitlines():
+                json.loads(line)
+            self.assertIn("answer-2",json.dumps(api.requests[-1]["input"]))
+
     def test_unfinished_stream_never_edits(self):
         with Api(lambda _r,n:list(sse([patch(PATCH)],n))[:-1]) as api:
             p=api.run(BIN,*DEFAULT_ARGS,"-s","workspace-write","incomplete",check=False,timeout=15)

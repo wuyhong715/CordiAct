@@ -11,7 +11,7 @@ cordiact (Rust 启动器)
        ├─ 独立 Worker / QuickJS WASM，每个 Code Mode 单元一个实例
        └─ 私有 stdin/stdout
             └─ cordiactd (Rust)
-                 ├─ 登录与凭据 · Responses HTTP/SSE
+                 ├─ 登录与凭据 · Responses HTTP/SSE、WebSocket · MCP
                  └─ 执行策略 · 沙盒 · PTY · 补丁 · 图片
 ```
 
@@ -21,6 +21,10 @@ cordiact (Rust 启动器)
 |---|---|---|
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
+| `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | 按线程复用连接。TS 在握手失败后回退到 HTTP |
+| `rmcp-client`、`core/src/mcp_tool_call.rs` | [mcp.rs](../crates/system/src/mcp.rs)、[mcp.ts](../packages/agent/src/tools/mcp.ts) | 官方 stdio 和 Streamable HTTP 传输，TS 处理发现、过滤、资源、审批与回执 |
+| `core/src/tools/handlers`、`ext/goal` | [agents.ts](../packages/agent/src/tools/agents.ts)、[control.ts](../packages/agent/src/tools/control.ts) | 子线程、消息、等待、状态、目标、预算、自动续跑与规划提问 |
+| `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
 | `core/src/session/turn.rs`、`stream_events_utils.rs`、`model_request.rs` | [loop](../packages/agent/src/loop) | TS 管理重试、请求、工具回执、追问、用量与中断 |
 | `core/src/context_manager`、`compact.rs`、`agents_md.rs` | [history.ts](../packages/agent/src/loop/history.ts)、[context.ts](../packages/agent/src/loop/context.ts) | TS 配对调用、恢复、分叉、压缩和项目指令 |
 | `core/src/tools/{router,parallel,orchestrator}.rs` | [router.ts](../packages/agent/src/tools/router.ts) | TS 注册、分发、按写入顺序调度并保持结果顺序 |
@@ -34,13 +38,15 @@ cordiact (Rust 启动器)
 1. `python3 scripts/upstream.py` 拉取固定提交。已有归档可用 `--archive 文件`。每次构建都会用 `--check` 检查完整目录、版本和许可。构建目录中的 `.upstream` 保持原文。
 2. `Cargo.lock` 和 CI 实际依赖树同时检查 Rust 边界。禁止引入上游 `codex-core`、`codex-cli`、`codex-exec`、`codex-tui`、`codex-app-server`。`codex-exec-server` 在这里提供本地文件与执行接口。
 3. `tests/parity.py` 将两个客户端接到同样的回环 Responses 流，分别启动全新的 HOME 和 Git 仓库。对比 JSONL、请求字段、回执类型、调用 ID、权限拒绝与文件内容。忽略随机线程 ID、临时根路径、计时和分块 ID。`tools.json` 来自此版本在相同环境下发出的静态工具规格。它只包含工具声明。
-4. `tests/integration.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
-5. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/websocket.py` 在回环地址测试连接复用和拒绝升级。
+5. `tests/integration.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
+6. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、完整全屏 TUI、VS Code 通信、远程环境和后台任务。
-- HTTP Responses 流已接入。WebSocket、Responses Lite 专有优化、Hosted Tools 全集和所有商业账户策略仍需逐项验证。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
+- 支持 HTTP Responses 和 WebSocket。WebSocket 发送完整上下文，尚未实现增量帧、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
+- MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
 - Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。
 - 只在完整响应后分派工具。断流不会执行待确认的文件改动。恢复时给未完成的调用补中断回执。自定义会话元数据保存在自己的日志目录，不原地升级原版或历史版本的会话库。
 - 现有的 CordiHost 专用 SiWC、图形工作台、自研长期记忆、独立模型审批和团队插件保存在 [历史分支](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。这些功能的迁移须排在官方行为兼容工作之后。

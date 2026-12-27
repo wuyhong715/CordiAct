@@ -1,0 +1,484 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/handlers/
+// multi_agents and multi_agents_v2, and exec/src/exec_events.rs (Apache-2.0).
+import { randomUUIDv7 } from "node:crypto";
+import { assets } from "../assets.ts";
+import { History, normalize } from "../loop/history.ts";
+import { message, text } from "../loop/context.ts";
+import { Turn, type SessionState } from "../turn.ts";
+import {
+  aborted,
+  errorText,
+  integer,
+  object,
+  record,
+  string,
+  type Dict,
+  type InputItem,
+  type Interaction,
+} from "../types.ts";
+import type { Definition, Outcome } from "./router.ts";
+
+type Status =
+  | "pending_init"
+  | "running"
+  | "interrupted"
+  | "completed"
+  | "errored"
+  | "shutdown";
+interface Member {
+  state: SessionState;
+  id: string;
+  path: string;
+  status: Status;
+  message: string | null;
+  run?: Promise<void>;
+  controller?: AbortController;
+}
+
+function packet(
+  type: string,
+  recipient: string,
+  author: string,
+  value: string,
+): InputItem {
+  return {
+    type: "agent_message",
+    id: "amsg_" + randomUUIDv7(),
+    author,
+    recipient,
+    content: [
+      text(
+        `Message Type: ${type}\nTask name: ${recipient}\nSender: ${author}\nPayload:\n${value}`,
+      ),
+    ],
+  };
+}
+function body(request: Dict) {
+  if (typeof request.message === "string" && request.message.trim())
+    return request.message;
+  if (Array.isArray(request.items)) {
+    const parts = request.items.map((item) => {
+      if (!record(item) || item.type !== "text")
+        throw Error("only text agent messages are supported");
+      return string(item.text);
+    });
+    if (parts.length) return parts.join("\n");
+  }
+  throw Error("missing task message");
+}
+const answer = (value: unknown): Outcome => ({
+  output: JSON.stringify(value),
+  value,
+});
+function wireStatus(member: Member) {
+  return member.message !== null
+    ? { [member.status]: member.message }
+    : member.status;
+}
+function agentUI(parent: Turn, path: string): Interaction {
+  const ui = parent.ui;
+  return {
+    event() {},
+    delta() {},
+    notice: (s) => ui.notice(path + "  " + s),
+    approve: (req, signal) =>
+      ui.approve({ ...req, title: path + " · " + req.title }, signal),
+    ask: (question, choices, signal) =>
+      ui.ask(path + " · " + question, choices, signal),
+  };
+}
+export async function closeSessions(state: SessionState) {
+  const ids = [...state.processes.keys()];
+  state.processes.clear();
+  for (const session_id of ids)
+    await state.system.call("process/close", { session_id }).catch(() => {});
+}
+
+// A graph belongs to one client session. Child turns share a transport and
+// session cache key but never share mutable model history or process handles.
+export class AgentGroup {
+  readonly #members = new Map<string, Member>();
+  readonly #queues = new Map<string, InputItem[]>();
+  readonly #wake = new Set<() => void>();
+  readonly root: string;
+  #closed = false;
+  constructor(thread: string) {
+    this.root = thread;
+  }
+  get members() {
+    return [...this.#members.values()];
+  }
+  #signal() {
+    for (const wake of this.#wake) wake();
+  }
+  #queue(id: string, packet: InputItem) {
+    const list = this.#queues.get(id) ?? [];
+    list.push(packet);
+    this.#queues.set(id, list);
+    this.#signal();
+  }
+  drain(id: string) {
+    const list = this.#queues.get(id) ?? [];
+    this.#queues.delete(id);
+    return list;
+  }
+  #resolve(target: string, turn: Turn) {
+    const absolute = target.startsWith("/")
+      ? target
+      : turn.state.path + "/" + target;
+    const child = this.members.find(
+      (v) => v.id === target || v.path === absolute,
+    );
+    if (!child || child.id === turn.history.id)
+      throw Error("unknown agent " + target);
+    return child;
+  }
+  #start(agent: Member, parent: Turn, task: string, first: boolean) {
+    if (this.#closed || agent.run) throw Error("agent is busy");
+    const controller = (agent.controller = new AbortController());
+    const signal = AbortSignal.any([controller.signal, parent.signal]);
+    const worker = new Turn(agent.state, signal);
+    const v2 = parent.code;
+    if (v2)
+      worker.initial = packet(
+        first ? "NEW_TASK" : "MESSAGE",
+        agent.path,
+        parent.state.path,
+        task,
+      );
+    agent.status = "running";
+    agent.message = null;
+    const run = async () => {
+      try {
+        agent.message = await agent.state.plugins.get("loop")(worker, [
+          text(task),
+        ]);
+        agent.status = "completed";
+      } catch (e) {
+        agent.status = signal.aborted ? "interrupted" : "errored";
+        agent.message = signal.aborted ? null : errorText(e);
+      } finally {
+        await closeSessions(agent.state);
+        agent.run = undefined;
+        if (!this.#closed && !controller.signal.aborted) {
+          const value = agent.message ?? agent.status;
+          const result = v2
+            ? packet("FINAL_ANSWER", parent.state.path, agent.path, value)
+            : message(
+                "user",
+                text(
+                  "<subagent_notification>\n" +
+                    JSON.stringify({
+                      agent_id: agent.id,
+                      status: wireStatus(agent),
+                    }) +
+                    "\n</subagent_notification>",
+                ),
+              );
+          this.#queue(parent.history.id, result);
+        }
+        this.#signal();
+      }
+    };
+    agent.run = run();
+  }
+  async spawn(parent: Turn, request: Dict) {
+    if (this.#closed || parent.state.path !== "/root")
+      throw Error("maximum agent depth reached");
+    if (
+      this.members.filter((m) => m.status !== "shutdown").length >= 6 ||
+      this.members.length >= 64
+    )
+      throw Error("agent limit reached");
+    const task = body(request);
+    const name = parent.code
+      ? string(request.task_name, "task_name")
+      : "agent_" + (this.#members.size + 1);
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) throw Error("invalid task_name");
+    const path = parent.state.path + "/" + name;
+    if (this.members.some((m) => m.path === path))
+      throw Error("duplicate task_name");
+    if (
+      request.fork_turns != null &&
+      !["all", "none"].includes(string(request.fork_turns))
+    )
+      throw Error("invalid fork_turns");
+    const fork = parent.code
+      ? request.fork_turns !== "none"
+      : request.fork_context === true;
+    if (fork && (request.model || request.reasoning_effort))
+      throw Error(
+        "a full fork inherits its parent's model and reasoning effort",
+      );
+    const model =
+      request.model == null ? parent.options.model : string(request.model);
+    if (
+      request.model &&
+      !assets.models.some((m) => m.slug === model && m.visibility === "list")
+    )
+      throw Error("unknown agent model");
+    const effort =
+      request.reasoning_effort == null
+        ? parent.options.effort
+        : string(request.reasoning_effort);
+    const options = {
+      ...parent.options,
+      effort,
+      model,
+      ephemeral: true,
+      subagents: false,
+      schema: undefined,
+    };
+    const history = await History.create(
+      parent.system,
+      parent.settings,
+      model,
+      true,
+    );
+    if (fork) {
+      const items = parent.history.items.slice();
+      while (items.at(-1)?.type.endsWith("_call")) items.pop();
+      history.items = normalize(items);
+    }
+    parent.signal.throwIfAborted();
+    if (this.#closed) throw aborted();
+    let sequence = 0;
+    const state: SessionState = {
+      ...parent.state,
+      options,
+      history,
+      path,
+      rootTurnId: parent.id,
+      interaction: agentUI(parent, path),
+      processes: new Map(),
+      storage: new Map(),
+      nextItem: () => "item_" + sequence++,
+    };
+    const member: Member = {
+      state,
+      path,
+      id: history.id,
+      message: null,
+      status: "pending_init",
+    };
+    this.#members.set(member.id, member);
+    this.#start(member, parent, task, true);
+    return member;
+  }
+  async wait(turn: Turn, agents: Member[], ms: number) {
+    const finished = () =>
+      turn.code
+        ? !!this.#queues.get(turn.history.id)?.length
+        : agents.some((m) => !m.run);
+    if (finished()) return true;
+    turn.signal.throwIfAborted();
+    return new Promise<boolean>((resolve, reject) => {
+      const done = (ok: boolean) => {
+        clearTimeout(timer);
+        turn.signal.removeEventListener("abort", cancel);
+        this.#wake.delete(wake);
+        resolve(ok);
+      };
+      const wake = () => {
+        if (finished()) done(true);
+      };
+      const cancel = () => {
+        reject(aborted());
+        done(false);
+      };
+      const timer = setTimeout(() => done(false), ms);
+      turn.signal.addEventListener("abort", cancel, { once: true });
+      this.#wake.add(wake);
+    });
+  }
+  async invoke(turn: Turn, name: string, request: Dict): Promise<Outcome> {
+    const path = turn.state.path;
+    const v2 = turn.code;
+    if (name === "list_agents") {
+      const prefix =
+        typeof request.path_prefix === "string" ? request.path_prefix : "";
+      const agents = [
+        { agent_name: "/root", agent_status: "running" },
+        ...this.members.map((m) => ({
+          agent_name: m.path,
+          agent_status: wireStatus(m),
+        })),
+      ];
+      turn.item("item.completed", {
+        type: "tool_call",
+        tool: "collaborationlist_agents",
+        id: turn.next(),
+      });
+      return answer({
+        agents: agents.filter((a) => a.agent_name.startsWith(prefix)),
+      });
+    }
+    const item = {
+      type: "collab_tool_call",
+      id: turn.next(),
+      tool: name === "wait_agent" ? "wait" : name,
+      sender_thread_id: turn.history.id,
+      receiver_thread_ids: [] as string[],
+      prompt: v2 ? null : (request.message ?? null),
+      agents_states: {} as Dict,
+    };
+    const begin = () =>
+      turn.item("item.started", { ...item, status: "in_progress" });
+    let started = false,
+      success = false;
+    const report = () => {
+      started = true;
+      begin();
+    };
+    const observe = (members: Member[]) => {
+      item.agents_states = Object.fromEntries(
+        members.map((m) => [m.id, { status: m.status, message: m.message }]),
+      );
+    };
+    try {
+      if (name === "spawn_agent") {
+        if (!v2) report();
+        const agent = await this.spawn(turn, request);
+        item.receiver_thread_ids = [agent.id];
+        if (v2) report();
+        else
+          item.agents_states = {
+            [agent.id]: { status: "pending_init", message: null },
+          };
+        success = true;
+        return answer(
+          v2
+            ? { task_name: agent.path }
+            : { agent_id: agent.id, nickname: agent.path.slice(6) },
+        );
+      }
+      if (name === "wait_agent") {
+        const targets = v2
+          ? []
+          : Array.isArray(request.targets)
+            ? request.targets.map((t) => this.#resolve(string(t), turn))
+            : [];
+        if (!v2 && !targets.length) throw Error("targets cannot be empty");
+        item.receiver_thread_ids = targets.map((m) => m.id);
+        report();
+        const ms = integer(request.timeout_ms, 30000, 1, 3600000);
+        const ready = await this.wait(turn, targets, ms);
+        success = true;
+        if (v2) {
+          if (ready) {
+            const activity = {
+              id: turn.next(),
+              type: "sub_agent_activity",
+              kind: "completed",
+            };
+            turn.item("item.started", activity);
+            turn.item("item.completed", activity);
+          }
+          return answer({
+            message: ready ? "Wait completed." : "Wait timed out.",
+            timed_out: !ready,
+          });
+        }
+        const done = targets.filter((m) => !m.run);
+        observe(done);
+        return answer({
+          status: Object.fromEntries(done.map((m) => [m.id, wireStatus(m)])),
+          timed_out: !ready,
+        });
+      }
+      const target = string(request.target ?? request.id, "target");
+      if (name === "send_message" && target === "/root" && path !== "/root") {
+        this.#queue(this.root, packet("MESSAGE", "/root", path, body(request)));
+        return answer({ delivered: true });
+      }
+      const agent = this.#resolve(target, turn);
+      item.receiver_thread_ids = [agent.id];
+      report();
+      let result: unknown;
+      if (name === "close_agent" || name === "interrupt_agent") {
+        const previous = wireStatus(agent);
+        agent.controller?.abort();
+        await agent.run;
+        agent.status = name === "close_agent" ? "shutdown" : "interrupted";
+        agent.message = null;
+        result = { previous_status: previous };
+      } else if (name === "resume_agent") {
+        if (agent.status === "shutdown") agent.status = "interrupted";
+        result = { status: wireStatus(agent) };
+      } else {
+        const value = body(request);
+        if (agent.status === "shutdown") throw Error("agent closed");
+        if (request.interrupt === true) {
+          agent.controller?.abort();
+          await agent.run;
+        }
+        if (agent.run || name === "send_message") {
+          this.#queue(
+            agent.id,
+            v2
+              ? packet("MESSAGE", agent.path, path, value)
+              : message("user", text(value)),
+          );
+        } else this.#start(agent, turn, value, false);
+        result = { submission_id: randomUUIDv7() };
+      }
+      if (!v2) observe([agent]);
+      success = true;
+      return answer(result);
+    } finally {
+      if (started)
+        turn.item("item.completed", {
+          ...item,
+          status: success ? "completed" : "failed",
+        });
+    }
+  }
+  async close() {
+    this.#closed = true;
+    for (const child of this.members) child.controller?.abort();
+    await Promise.all(
+      this.members.map(async (m) => {
+        await m.run;
+        await m.state.history.close();
+      }),
+    );
+    this.#members.clear();
+    this.#queues.clear();
+  }
+}
+
+export function agentTools(turn: Turn): Definition[] {
+  if (!turn.options.subagents || turn.settings.features?.multi_agent === false)
+    return [];
+  const { list, collaboration, deferred } = assets.auxiliary;
+  const ns = turn.code
+    ? collaboration
+    : deferred.find((n) => n.name === "multi_agent_v1")!;
+  const describe: Definition = {
+    spec: list,
+    code: turn.code,
+    namespace: turn.code ? "functions" : undefined,
+    parallel: true,
+    run: async () =>
+      answer({
+        models: assets.models
+          .filter((m) => m.visibility === "list")
+          .map((m) => ({
+            model: m.slug,
+            display_name: m.display_name,
+            reasoning_efforts: m.supported_reasoning_levels,
+            default_reasoning_effort: m.default_reasoning_level,
+          })),
+      }),
+  };
+  return [
+    describe,
+    ...ns.tools!.map((spec): Definition => ({
+      spec,
+      namespace: ns.name,
+      code: turn.code,
+      deferred: !turn.code,
+      run: (raw) => turn.state.group.invoke(turn, spec.name!, object(raw)),
+    })),
+  ];
+}

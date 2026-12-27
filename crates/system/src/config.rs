@@ -38,6 +38,7 @@ pub struct Settings {
     pub can_prompt: bool,
     pub policy: Policy,
     pub http: reqwest::Client,
+    pub mcp: crate::mcp::Servers,
 }
 
 fn get_config(home: &Path) -> Result<Value> {
@@ -88,7 +89,7 @@ fn rules(home: &Path) -> Result<Policy> {
     Ok(parser.build())
 }
 
-fn endpoint(url: &str) -> Result<String> {
+pub fn endpoint(url: &str) -> Result<String> {
     let parsed = Url::parse(url).context("invalid model provider base_url")?;
     let local = match parsed.host() {
         Some(Host::Ipv4(addr)) => addr.is_loopback(),
@@ -192,6 +193,7 @@ impl Settings {
         }
         let trusted = c["projects"][root.to_string_lossy().as_ref()]["trust_level"].as_str()
             == Some("trusted");
+        let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
         let public = json!({
             "root":root, "home":home, "trusted":trusted,
             "model":c["model"], "provider":name, "effort":c["model_reasoning_effort"],
@@ -203,7 +205,8 @@ impl Settings {
             "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
             "stream_retries":p["stream_max_retries"].as_u64().unwrap_or(5).min(10),
             "features":c["features"], "history":c["history"]["persistence"],
-            "mcp_servers":c["mcp_servers"].as_object().map(|x| x.keys().collect::<Vec<_>>()),
+            "mcp_servers":mcp.describe(),
+            "websockets":p["supports_websockets"].as_bool().unwrap_or(name=="openai") && c["features"]["responses_websockets"]!=false,
             "shell":env::var("SHELL").ok().filter(|s| matches!(s.as_str(),"/bin/bash"|"/bin/sh"|"/usr/bin/bash"|"/bin/zsh"|"/usr/bin/zsh")).unwrap_or_else(|| "/bin/bash".into()),
         });
         let http = reqwest::Client::builder()
@@ -217,6 +220,7 @@ impl Settings {
             .build()?;
         Ok(Self {
             public,
+            mcp,
             endpoint: base_url,
             key_env,
             sandbox,

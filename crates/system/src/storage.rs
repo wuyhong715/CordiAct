@@ -1,0 +1,120 @@
+//! Atomic configuration edits and process-scoped advisory locks for rollout writers.
+//! Config editing adapted from OpenAI Codex rust-v0.180.0, core/src/config/edit.rs
+//! (Apache-2.0). The JSONL representation and replay logic live in TypeScript.
+use crate::config::endpoint;
+use crate::mcp::Servers;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tempfile::NamedTempFile;
+use toml_edit::{DocumentMut, Item, Table, value};
+
+#[derive(Default)]
+pub struct Writers(Mutex<HashMap<PathBuf, File>>);
+
+fn open_private(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+impl Writers {
+    pub fn request(&self, home: &Path, method: &str, args: Value) -> Result<Value> {
+        let path = Path::new(args["path"].as_str().context("missing session path")?);
+        let mut writers = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("session lock unavailable"))?;
+        if method == "session/release" {
+            writers.remove(path);
+            return Ok(Value::Null);
+        }
+        ensure!(
+            path.extension().is_some_and(|x| x == "jsonl")
+                && path.canonicalize()?.starts_with(home.join("sessions")),
+            "session outside private storage"
+        );
+        let file = open_private(path)?;
+        ensure!(file.metadata()?.is_file(), "invalid session file");
+        file.try_lock()
+            .context("session already in use, fork it to continue separately")?;
+        writers.insert(path.to_owned(), file);
+        Ok(Value::Null)
+    }
+}
+
+pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value> {
+    // Lock the directory because the config inode is replaced at commit time.
+    let dir = File::open(home)?;
+    dir.try_lock().context("configuration is being edited")?;
+    let path = home.join("config.toml");
+    let mut text = String::new();
+    match open_private(&path) {
+        Ok(mut file) => {
+            ensure!(file.metadata()?.is_file(), "invalid configuration path");
+            file.read_to_string(&mut text)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let mut doc = text
+        .parse::<DocumentMut>()
+        .map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
+    match method {
+        "config/mcp" => {
+            let name = args["name"].as_str().context("expected MCP name")?;
+            let servers = doc
+                .entry("mcp_servers")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_mut()
+                .context("expected [mcp_servers]")?;
+            if args["entry"].is_null() {
+                ensure!(servers.remove(name).is_some(), "unknown MCP server");
+            } else {
+                ensure!(!servers.contains_key(name), "MCP server already exists");
+                let entry = &args["entry"];
+                Servers::parse(&json!({(name):entry}))?;
+                if let Some(url) = entry["url"].as_str() {
+                    endpoint(url)?;
+                }
+                let rendered = toml::to_string(entry)?
+                    .parse::<DocumentMut>()
+                    .map_err(|_| anyhow::anyhow!("invalid MCP config"))?;
+                servers.insert(name, Item::Table(rendered.into_table()));
+            }
+        }
+        "config/trust" => {
+            let projects = doc
+                .entry("projects")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_mut()
+                .context("expected [projects]")?;
+            let current = projects
+                .entry(root.to_str().context("invalid project path")?)
+                .or_insert(Item::Table(Table::new()))
+                .as_table_mut()
+                .context("invalid project configuration")?;
+            let level = if args["trusted"]
+                .as_bool()
+                .context("expected trust decision")?
+            {
+                "trusted"
+            } else {
+                "untrusted"
+            };
+            current.insert("trust_level", value(level));
+        }
+        _ => bail!("unknown configuration edit"),
+    }
+    let mut tmp = NamedTempFile::new_in(home)?;
+    tmp.write_all(doc.to_string().as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path)?;
+    dir.sync_all()?;
+    Ok(Value::Null)
+}

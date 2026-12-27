@@ -38,6 +38,11 @@ const slash = [
   "/diff",
   "/skills",
   "/plugins",
+  "/mcp",
+  "/trust",
+  "/goal",
+  "/plan",
+  "/default",
   "/permissions",
   "/exit",
   "/quit",
@@ -53,6 +58,11 @@ const hints = [
   ["/resume [ID]", "列出或恢复会话"],
   ["/fork", "从当前会话分支"],
   ["/skills", "查看技能"],
+  ["/plan [问题]", "进入规划模式，可在对话中回答问题"],
+  ["/default", "回到默认模式"],
+  ["/goal [目标]", "查看或设置目标，可用 pause、resume、clear"],
+  ["/mcp", "查看 MCP 服务"],
+  ["/trust", "管理当前目录的指令和技能信任"],
   ["/plugins", "已加载的插件"],
   ["/exit", "退出"],
 ];
@@ -320,6 +330,68 @@ export class Terminal implements Interaction {
           `  ${agent.id}\n  ${options.model} · ${c.provider}\n  ${c.sandbox} · ${c.approval}\n  ${c.root}`,
         );
         break;
+      case "/plan":
+      case "/default":
+        options.planMode = key === "/plan";
+        this.notice(options.planMode ? "已切换到规划模式" : "已切换到默认模式");
+        return rest;
+      case "/goal": {
+        const goal = await agent.goal(rest);
+        this.notice(
+          goal
+            ? goal.objective +
+                " · " +
+                goal.status +
+                " · " +
+                goal.tokensUsed +
+                " tokens"
+            : "当前没有目标",
+        );
+        if (rest && goal?.status === "active")
+          return rest === "resume" ? "Resume the active goal." : goal.objective;
+        break;
+      }
+      case "/mcp":
+        this.notice(
+          c.mcp_servers
+            ?.map(
+              (row) =>
+                row.name +
+                "   " +
+                row.transport +
+                "  " +
+                (row.enabled ? "已启用" : "已禁用"),
+            )
+            .join("\n") || "尚未配置 MCP 服务",
+        );
+        break;
+      case "/trust": {
+        const trust = !c.trusted;
+        const yes = await this.ask(
+          (trust
+            ? "允许读取项目中的 AGENTS.md 与技能"
+            : "停用项目中的 AGENTS.md 与技能") +
+            "\n" +
+            c.root +
+            "\n输入 yes 确认",
+          [],
+          signal,
+        );
+        if (yes?.trim() === "yes") {
+          await agent.state.system.call(
+            "config/trust",
+            { trusted: trust },
+            signal,
+          );
+          c.trusted = trust;
+          this.notice(
+            trust
+              ? "已信任当前目录"
+              : "已取消信任。使用 /new 开始新会话，可清除已加载的项目上下文。",
+          );
+        }
+        break;
+      }
       case "/plugins":
         this.notice(agent.state.plugins.ids().join("  "));
         break;

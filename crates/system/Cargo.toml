@@ -22,8 +22,14 @@ codex-api = { path = "../../.upstream/codex-rs/codex-api" }
 codex-utils-image = { path = "../../.upstream/codex-rs/utils/image" }
 reqwest = { version = "0.12", default-features = false }
 codex-http-client = { path = "../../.upstream/codex-rs/http-client" }
+codex-rmcp-client = { path = "../../.upstream/codex-rs/rmcp-client" }
+codex-config = { path = "../../.upstream/codex-rs/config" }
+codex-exec-server = { path = "../../.upstream/codex-rs/exec-server" }
 codex-execpolicy = { path = "../../.upstream/codex-rs/execpolicy" }
 futures = "0.3"
+libc = "0.2"
+tempfile = "3"
+toml_edit = "0.24"
 http = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

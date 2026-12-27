@@ -17,13 +17,14 @@ export interface Services {
   sample: typeof sample;
   loop: typeof runTurn;
 }
+type ToolFactory = (turn: Turn) => Definition[] | Promise<Definition[]>;
 type Listener = (event: Readonly<Record<string, unknown>>) => void;
 export class Plugins {
   readonly #ctx = new Context();
   readonly #ids = new Set<string>();
   readonly #tools = new Map<string, Tool>();
   readonly #listeners = new Set<Listener>();
-  readonly #providers = new Map<string, (turn: Turn) => Definition[]>();
+  readonly #providers = new Map<string, ToolFactory>();
   readonly #disposers: (() => void | Promise<void>)[] = [];
   #register(id: string) {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || this.#ids.has(id))
@@ -39,12 +40,15 @@ export class Plugins {
     if (!entry) throw Error("missing service " + service);
     return entry as Services[K];
   }
-  tools(id: string, factory: (turn: Turn) => Definition[]) {
+  tools(id: string, factory: ToolFactory) {
     this.#register(id);
     this.#providers.set(id, factory);
   }
-  definitions(turn: Turn) {
-    return [...this.#providers.values()].flatMap((factory) => factory(turn));
+  async definitions(turn: Turn) {
+    const groups = await Promise.all(
+      [...this.#providers.values()].map((factory) => factory(turn)),
+    );
+    return groups.flat();
   }
   external() {
     return [...this.#tools.values()];

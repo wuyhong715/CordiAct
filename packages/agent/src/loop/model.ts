@@ -62,15 +62,15 @@ export function modelRequest(
     reasoning,
     store: false,
     include: ["reasoning.encrypted_content"],
-    prompt_cache_key: history.id,
+    prompt_cache_key: turn.state.group.root,
     ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
     ...(Object.keys(text).length ? { text } : {}),
     client_metadata: {
       thread_id: history.id,
       originator: "cordiact",
-      session_id: history.id,
+      session_id: turn.state.group.root,
       "x-codex-installation-id": turn.state.installation,
-      root_turn_id: turn.id,
+      root_turn_id: turn.state.rootTurnId ?? turn.id,
       turn_id: turn.id,
       "x-codex-window-id": history.id + ":0",
       "x-codex-turn-metadata": JSON.stringify({
@@ -85,6 +85,9 @@ export interface Sample {
   items: InputItem[];
   complete: Complete;
 }
+// A rejected upgrade has sent no prompt. Cool down once per provider setting,
+// and continue the identical request over HTTP without consuming a stream retry.
+const websocketCooldown = new WeakMap<object, number>();
 export async function sample(
   turn: Turn,
   input: InputItem[],
@@ -94,18 +97,25 @@ export async function sample(
   for (let attempt = 0; ; attempt++) {
     turn.signal.throwIfAborted();
     const items: InputItem[] = [];
+    const ws =
+      turn.settings.websockets &&
+      (websocketCooldown.get(turn.settings) ?? 0) <= Date.now();
     let streamed = false;
+    let messageId: string | undefined;
     try {
       const complete = await turn.system.call<Complete, StreamEvent>(
-        "responses/stream",
+        ws ? "responses/websocket" : "responses/stream",
         body,
         turn.signal,
         (event) => {
           switch (event.type) {
+            case "added":
+              if (event.kind === "message") messageId = event.id ?? undefined;
+              break;
             case "delta":
               if (!compact && event.text) {
                 streamed = true;
-                turn.ui.delta(event.text);
+                turn.ui.delta(event.text, messageId);
               }
               break;
             case "item":
@@ -128,18 +138,36 @@ export async function sample(
             seen.has(item.call_id)
           )
             throw Error("missing or duplicate call_id");
-          if (typeof item.name !== "string" || !item.name)
+          if (
+            item.type !== "tool_search_call" &&
+            (typeof item.name !== "string" || !item.name)
+          )
             throw Error("missing tool name");
           seen.add(item.call_id);
         }
       }
       addUsage(turn.usage, complete.usage);
+      turn.lastUsage = complete.usage;
       turn.lastTokens =
         (complete.usage?.input_tokens ?? 0) +
         (complete.usage?.output_tokens ?? 0);
       return { items, complete };
     } catch (err) {
       turn.signal.throwIfAborted();
+      if (
+        ws &&
+        !streamed &&
+        !items.length &&
+        [
+          "Responses websocket handshake unavailable",
+          "Responses websocket input unsupported",
+        ].includes(errorText(err))
+      ) {
+        websocketCooldown.set(turn.settings, Date.now() + 300_000);
+        turn.ui.notice("WebSocket 未建立，改用 HTTP 流。");
+        attempt--;
+        continue;
+      }
       // Never replay visible text or a partially delivered tool call.
       if (
         streamed ||

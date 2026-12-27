@@ -10,6 +10,9 @@ import {
   type InputItem,
   type Content,
 } from "../types.ts";
+import { accountGoal } from "../tools/control.ts";
+import { closeSessions } from "../tools/agents.ts";
+import { namespaceDescription } from "../tools/search.ts";
 import { Router } from "../tools/router.ts";
 import { message, text } from "./context.ts";
 import { interrupted, normalize } from "./history.ts";
@@ -19,12 +22,16 @@ function display(turn: Turn, item: InputItem) {
     const value = textOf(item);
     if (!value) return;
     turn.last = value;
-    turn.item("item.completed", {
-      id: turn.next(),
-      type: "agent_message",
-      text: value,
-      ...(item.phase ? { phase: item.phase } : {}),
-    });
+    turn.item(
+      "item.completed",
+      {
+        id: turn.next(),
+        type: "agent_message",
+        text: value,
+        ...(item.phase ? { phase: item.phase } : {}),
+      },
+      item.id,
+    );
   } else if (item.type === "reasoning" && Array.isArray(item.summary)) {
     const summary = item.summary
       .flatMap((part) =>
@@ -119,7 +126,39 @@ export async function prepare(turn: Turn) {
     turn.options,
     turn.model,
   );
-  turn.router = new Router(turn);
+  turn.router = new Router(turn, await turn.state.plugins.definitions(turn));
+  const namespaces = [
+    ...new Set(turn.router.deferred().map((def) => def.namespace!)),
+  ];
+  const parts = turn.context.findLast((i) => i.role === "developer")?.content;
+  if (namespaces.length)
+    parts?.push(
+      text(
+        [
+          "<tools>",
+          "Deferred tool namespaces:",
+          ...namespaces.map(
+            (ns) => "- " + ns + ": " + namespaceDescription(ns),
+          ),
+          "</tools>",
+        ].join("\n"),
+      ),
+    );
+  if (turn.options.subagents && turn.settings.features?.multi_agent !== false) {
+    parts?.push(
+      text(
+        "<multi_agent_mode>Delegate only when the user or applicable project instructions explicitly request sub-agents, delegation, or parallel agent work. A child inherits this session's permissions.</multi_agent_mode>",
+      ),
+    );
+  }
+  if (turn.state.path !== "/root")
+    parts?.push(
+      text(
+        "<multi_agent_role>You are " +
+          turn.state.path +
+          ". Work on the assigned task and report your result to the parent agent. You share the project files.</multi_agent_role>",
+      ),
+    );
 }
 export async function runTurn(turn: Turn, input: Content[]) {
   const { history, options } = turn;
@@ -127,7 +166,8 @@ export async function runTurn(turn: Turn, input: Content[]) {
   let started = false;
   try {
     await prepare(turn);
-    await history.start(message("user", ...input), turn.id);
+    history.items.push(...turn.state.group.drain(history.id));
+    await history.start(turn.initial ?? message("user", ...input), turn.id);
     started = true;
     let compacted = false;
     let empty = 0;
@@ -143,6 +183,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
         await compact(turn, step === 0);
         compacted = true;
       }
+      turn.steps++;
       const sample = turn.state.plugins.get("sample");
       let batch;
       try {
@@ -161,6 +202,8 @@ export async function runTurn(turn: Turn, input: Content[]) {
       turn.signal.throwIfAborted();
       const { items, complete } = batch;
       const calls = items.filter(isCall);
+      const priorGoal = history.goal?.status;
+      accountGoal(turn, complete.usage);
       // Persist the completed sampling result before doing any work. A crash
       // after dispatch cannot re-execute an unpaired call during resume.
       history.items.push(...items);
@@ -169,9 +212,22 @@ export async function runTurn(turn: Turn, input: Content[]) {
       if (calls.length) {
         const outputs = await turn.router.dispatch(calls);
         history.items.push(...outputs);
+      }
+      const changed = turn.goalChanges.splice(0);
+      history.items.push(...changed);
+      if (priorGoal === "active" || changed.length) await history.saveGoal();
+      else if (calls.length) await history.flush();
+      const mail = turn.state.group.drain(history.id);
+      if (mail.length) {
+        history.items.push(...mail);
         await history.flush();
       }
-      if (!calls.length && complete.end_turn !== false) {
+      if (
+        !calls.length &&
+        complete.end_turn !== false &&
+        !mail.length &&
+        !changed.length
+      ) {
         if (!turn.last && items.length === 0)
           throw Error("empty Responses result");
         break;
@@ -199,8 +255,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
         .catch(() => {});
     }
     if (turn.signal.aborted) {
-      await turn.system.call("process/close", {}).catch(() => {});
-      turn.state.processes.clear();
+      await closeSessions(turn.state);
     }
     turn.emit({ type: "error", message: reason });
     turn.emit({ type: "turn.failed", error: { message: reason } });

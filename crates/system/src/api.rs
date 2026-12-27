@@ -4,7 +4,7 @@ use crate::{Host, Reply, config::Settings};
 use anyhow::{Context, Result, bail, ensure};
 use codex_api::{
     ApiError, AuthError, AuthProvider, Compression, Provider, ReqwestTransport, ResponseEvent,
-    ResponsesClient, RetryConfig,
+    ResponseStream, ResponsesClient, ResponsesWebsocketClient, RetryConfig,
 };
 use codex_http_client::{HttpClientFactory, OutboundProxyPolicy, TransportError};
 use codex_login::{self as login, AuthCredentialsStoreMode, AuthManager, AuthRouteConfig};
@@ -141,7 +141,7 @@ async fn authorize(home: &Path, config: &Settings) -> Result<(String, Headers)> 
 }
 
 // Avoid passing HTTP bodies, request metadata and credentials back to the client.
-fn translate(err: ApiError) -> anyhow::Error {
+pub(super) fn translate(err: ApiError) -> anyhow::Error {
     match err {
         ApiError::Transport(TransportError::Http { status, .. }) | ApiError::Api { status, .. } => {
             anyhow::anyhow!("Responses HTTP {status}")
@@ -157,7 +157,13 @@ fn translate(err: ApiError) -> anyhow::Error {
     }
 }
 
-pub async fn stream(host: &Host, config: &Settings, body: Value, reply: &Reply) -> Result<Value> {
+pub async fn stream(
+    host: &Host,
+    config: &Settings,
+    body: Value,
+    reply: &Reply,
+    websocket: bool,
+) -> Result<Value> {
     ensure!(
         body["stream"] == true && body["store"] == false && body["input"].is_array(),
         "invalid Responses request"
@@ -180,25 +186,37 @@ pub async fn stream(host: &Host, config: &Settings, body: Value, reply: &Reply) 
         },
         stream_idle_timeout: Duration::from_millis(config.idle_ms),
     };
+    let mut headers = HeaderMap::new();
+    if let Some(session) = body["prompt_cache_key"].as_str() {
+        headers.insert("session_id", HeaderValue::from_str(session)?);
+    }
+    if websocket {
+        ensure!(
+            config.public["websockets"] == true,
+            "websockets are not enabled"
+        );
+        let client = ResponsesWebsocketClient::new(provider, Arc::new(auth));
+        return host.sockets.send(client, headers, body, reply).await;
+    }
     let client = ResponsesClient::new(
         ReqwestTransport::new(config.http.clone()),
         provider,
         Arc::new(auth),
     );
-    let mut headers = HeaderMap::new();
-    if let Some(session) = body["prompt_cache_key"].as_str() {
-        headers.insert("session_id", HeaderValue::from_str(session)?);
-    }
-    let mut stream = client
+    let stream = client
         .stream(body, headers, Compression::None, None)
         .await
         .map_err(translate)?;
+    forward(stream, reply).await
+}
+pub(super) async fn forward(mut stream: ResponseStream, reply: &Reply) -> Result<Value> {
     while let Some(event) = stream.next().await {
         let event = match event.map_err(translate)? {
             ResponseEvent::Created { response_id } => json!({"type":"created", "id":response_id}),
             ResponseEvent::ServerModel(model) => json!({"type":"model", "model":model}),
             ResponseEvent::OutputItemAdded(item) => {
-                json!({"type":"added", "kind":serde_json::to_value(item)?["type"]})
+                let item = serde_json::to_value(item)?;
+                json!({"type":"added", "kind":item["type"],"id":item["id"]})
             }
             ResponseEvent::OutputTextDelta(delta) => json!({"type":"delta", "text":delta}),
             ResponseEvent::OutputItemDone(item) => {

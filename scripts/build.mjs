@@ -35,10 +35,17 @@ for (const name of [
 ]) {
   prompts[name] = await upstream("prompts/templates/" + name + ".md");
 }
+prompts.plan = await upstream("collaboration-mode-templates/templates/plan.md");
+for (const name of ["continuation", "budget_limit", "objective_updated"])
+  prompts["goals/" + name] = await upstream(
+    "ext/goal/templates/goals/" + name + ".md",
+  );
 prompts.default = await upstream("models-manager/prompt.md");
 const { models } = JSON.parse(await upstream("models-manager/models.json"));
 const client = JSON.parse(await read("package.json"));
 const data = {
+  resources: JSON.parse(await read("upstream/codex/resources.json")),
+  auxiliary: JSON.parse(await read("upstream/codex/deferred.json")),
   version: client.version,
   codex: lock.version,
   commit: lock.commit,

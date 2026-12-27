@@ -1,6 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/
 // router.rs, parallel.rs, and orchestrator.rs (Apache-2.0).
-import { assets, directSpec } from "../assets.ts";
+import { directSpec } from "../assets.ts";
+import { searchTools, namespaceDescription } from "./search.ts";
 import { receipt } from "../loop/history.ts";
 import type { Turn } from "../turn.ts";
 import {
@@ -30,6 +31,7 @@ export interface Definition {
   code?: boolean;
   namespace?: string;
   hidden?: boolean;
+  deferred?: boolean;
   run: (input: unknown, invocation: Invocation) => Promise<Outcome>;
   dispose?: () => void | Promise<void>;
 }
@@ -77,9 +79,9 @@ export class Router {
   readonly turn: Turn;
   readonly #all = new Map<string, Definition>();
   readonly #lane = new Lane();
-  constructor(turn: Turn) {
+  constructor(turn: Turn, definitions: Definition[]) {
     this.turn = turn;
-    for (const def of turn.state.plugins.definitions(turn)) this.register(def);
+    for (const def of definitions) this.register(def);
     for (const external of turn.state.plugins.external()) {
       this.register({
         spec: {
@@ -114,18 +116,20 @@ export class Router {
   }
   nestedSpecs() {
     return [...this.#all.values()]
-      .filter((t) => !t.code && !t.hidden)
+      .filter((t) => !t.code && !t.hidden && !t.deferred)
       .map((t) => t.spec);
+  }
+  deferred() {
+    return [...this.#all.values()].filter((d) => d.deferred && !d.hidden);
   }
   specs(): ToolSpec[] {
     if (this.turn.code) {
       const namespaces = new Map<string, ToolSpec>();
       for (const def of this.#all.values()) {
-        if (!def.code || !def.namespace || def.hidden) continue;
+        if (!def.code || !def.namespace || def.hidden || def.deferred) continue;
         const ns = def.namespace;
         if (!namespaces.has(ns)) {
-          const desc =
-            assets.tools.code.find((t) => t.name === ns)?.description ?? "";
+          const desc = namespaceDescription(ns);
           namespaces.set(ns, {
             type: "namespace",
             name: ns,
@@ -141,6 +145,7 @@ export class Router {
       return [...namespaces.values()];
     }
     const tools = this.nestedSpecs();
+    if (this.deferred().length) tools.push(directSpec("tool_search"));
     const mode =
       this.turn.options.search ?? this.turn.settings.web_search ?? "cached";
     if (mode !== "disabled")
@@ -208,6 +213,22 @@ export class Router {
     return this.#lane.schedule(def.parallel === true, fn);
   }
   async #one(call: Call): Promise<InputItem> {
+    if (call.type === "tool_search_call") {
+      this.turn.item("item.completed", {
+        id: this.turn.next(),
+        type: "tool_call",
+        tool: "tool_search",
+      });
+      let tools: ToolSpec[] = [];
+      if (call.execution === "client") {
+        try {
+          tools = searchTools(call.arguments, this.deferred());
+        } catch (e) {
+          this.turn.ui.notice(errorText(e));
+        }
+      }
+      return receipt(call.type, call.call_id, tools);
+    }
     const name = call.namespace ? call.namespace + "." + call.name : call.name;
     const def = this.#all.get(name);
     let output: ToolResult;

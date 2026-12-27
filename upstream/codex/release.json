@@ -54,7 +54,22 @@
     "prompts/src/review_request.rs": "f4896d6746c3508aa08b72ce15ce143f9041015da9da37b044cdaf4f6f838fc0",
     "codex-api/src/endpoint/responses.rs": "4cee60cebeed37b14d457f0294d390f6e918fb8a616ad7355f4e65ac437f6f75",
     "sandboxing/src/manager.rs": "144441280df35cef31b64cd4883947a9bf9a6d74270ca86ca9388fea4a4bb2c0",
-    "rollout/src/recorder.rs": "fb155f14f6233569d9c2fe752a48201dca5461511e82e01371275a85a2ca20df"
+    "rollout/src/recorder.rs": "fb155f14f6233569d9c2fe752a48201dca5461511e82e01371275a85a2ca20df",
+    "core/src/tools/handlers/multi_agents.rs": "27733f7ffc593ea377e5c4d93da8c96c181bb379748357dd2bfd05317ad261ba",
+    "core/src/tools/handlers/multi_agents_v2.rs": "e46b5182e89793cbe2c6e9d1bf9c456848105c6da37143a42287a7919c6666bd",
+    "core/src/tools/handlers/multi_agents_spec.rs": "1486c03d79c5fb50ace319e98c97cd9232b67c273abd05d9a775f5bc378a83d3",
+    "core/src/tools/handlers/request_user_input.rs": "ff5f5a755703c7002d0725e2c1b2d705f9c0567374eb7f97364adc96bfe65bba",
+    "core/src/tools/handlers/mcp_resource_spec.rs": "052fe2bcbcdc9b67e825bcfae4914fc3d2cc0ea8bd4c7769720403b4aead74ba",
+    "core/src/mcp_tool_call.rs": "65e849339f2fef91b414cfb160bcaa6961b494deefc0a042f0cf909e7ac2a316",
+    "rmcp-client/src/lib.rs": "e7eb5d2824eed4ed3577b796140659a408c752e84081bcf5130b987d681fceed",
+    "core/src/client.rs": "c4216a540839542c013c4045b3f2a8ea07867d5c534cb6eb2621ff753e8e208b",
+    "codex-api/src/endpoint/responses_websocket.rs": "c04faf638ab28193702498de99c27bb3d05e4e5e26bb1ad1d7f2b0bbfd8487e4",
+    "core/src/config/edit.rs": "c71b7d0e7b9112dc290747e7da95c1f7e5ae6c9bd7fd0e911d0b6018591b4922",
+    "ext/goal/src/tool.rs": "8eca9cd9be0ea8d0d0b205aa3bc86e91e6378edae2be14324c587734905486ea",
+    "ext/goal/src/accounting.rs": "eb1dda7a6fa71fc9461181ae31b2a3d4f9fbc46c18a9a6d8c44afd45eabfea82",
+    "ext/goal/templates/goals/continuation.md": "b7bffaa7c13d8b6a8cfdb8a0fb5a3ca1ed8e2bec23d1d35da44a9ae921b2f68d",
+    "ext/goal/templates/goals/budget_limit.md": "ebac90ff1fc825baf3003875ea8a1e3de495f4a93bbf8fdd066b594595d358aa",
+    "collaboration-mode-templates/templates/plan.md": "d6d46c2d460a9d91ada2167605a8dfc56efde6b2ab61e101444c736c6fd6960a"
   },
   "oracles": {
     "codex-aarch64-unknown-linux-musl.zst": "sha256:86a0ec0e3dbf19e3e8c202006d9d373f901bea4b4448725e0bdbb0f617fb9f76",

@@ -5,6 +5,7 @@ import { modelInfo } from "./assets.ts";
 import type { Requests } from "./system.ts";
 import type { History } from "./loop/history.ts";
 import type { Plugins } from "./plugins.ts";
+import type { AgentGroup } from "./tools/agents.ts";
 import type { Router } from "./tools/router.ts";
 import {
   zeroUsage,
@@ -31,25 +32,33 @@ export interface SessionState {
   >;
   readonly nextItem: () => string;
   readonly installation: string;
-  readonly fork?: (
-    prompt: string,
-    signal: AbortSignal,
-    opts?: Dict,
-  ) => Promise<string>;
+  readonly group: AgentGroup;
+  readonly path: string;
+  readonly rootTurnId?: string;
 }
 export class Turn {
-  readonly id = randomUUIDv7();
+  readonly id: string;
+  lastUsage?: Partial<ReturnType<typeof zeroUsage>>;
   readonly toolsId = "at_" + randomUUIDv7();
   readonly usage = zeroUsage();
   readonly state: SessionState;
   readonly signal: AbortSignal;
+  initial?: InputItem;
   router!: Router;
   context: InputItem[] = [];
   last = "";
   planId?: string;
   planItems?: { text: string; completed: boolean }[];
   lastTokens = 0;
-  constructor(state: SessionState, signal: AbortSignal) {
+  steps = 0;
+  goalTimestamp = performance.now();
+  goalChanges: InputItem[] = [];
+  constructor(
+    state: SessionState,
+    signal: AbortSignal,
+    id: string = randomUUIDv7(),
+  ) {
+    this.id = id;
     this.state = state;
     this.signal = signal;
   }
@@ -77,15 +86,20 @@ export class Turn {
   next() {
     return this.state.nextItem();
   }
-  emit(event: ThreadEvent) {
+  emit(event: ThreadEvent, sourceId?: string) {
     this.state.plugins.emit(event);
-    this.ui.event(event);
+    this.ui.event(event, {
+      turnId: this.id,
+      sourceId,
+      lastUsage: this.lastUsage,
+    });
   }
   item(
     type: "item.started" | "item.completed" | "item.updated",
     item: Dict & { type: string; id: string },
+    sourceId?: string,
   ) {
-    this.emit({ type, item });
+    this.emit({ type, item }, sourceId);
   }
   async approve(request: ApprovalRequest, signal = this.signal) {
     if (this.settings.approval === "never" || !this.options.interactive)

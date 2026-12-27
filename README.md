@@ -2,7 +2,7 @@
 
 为 CordiHost 和 Linux 开发者提供的开源编程助手。当前版本 `0.3.0-alpha.1` 正从 [OpenAI Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) 移植。Apache-2.0。
 
-Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒和补丁能力。TypeScript 插件负责编程对话、模型循环、工具调度、会话和终端交互。运行时不依赖已安装的 Codex 客户端，也不启动 Codex app-server。
+Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒、补丁和 MCP 连接能力。TypeScript 插件负责编程对话、模型循环、工具调度、会话和终端交互。运行时不依赖已安装的 Codex 客户端，也不启动 Codex app-server。
 
 **这是分阶段移植的首个版本。** 先建立官方行为基线，再迁移 CordiHost 专用扩展。旧版独立工作台和自研插件保留在 [history/cordiact-alpha3](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。已实现范围、与原版的差异和验证方法见 [移植记录](docs/PORTING.md)。
 
@@ -65,6 +65,39 @@ trust_level = "trusted"
 ```
 
 本地服务不会自动获得 OpenAI 登录凭据。受信任项目会读取从仓库根到工作目录的 `AGENTS.override.md` 或 `AGENTS.md`，以及 `.agents/skills/*/SKILL.md` 的技能目录。用户规则文件放在 `rules/*.rules`。配置项覆盖范围见 [移植记录](docs/PORTING.md)。
+
+## 规划、子代理和目标
+
+- 终端里用 `/plan 问题` 进入规划模式，模型可以提问并等待你的选择或自由输入。`/default` 返回默认模式。规划模式约束模型行为，沙盒档位仍由 `-s` 指定。
+- 要拆分工作时，在提示中明确要求使用子代理。子代理拥有单独的线程，和主线程共享项目文件及权限。`--no-subagents` 禁用派发。
+- `/goal 目标内容` 设置持续目标，`/goal` 查看进度，`/goal pause`、`/goal resume`、`/goal clear` 管理目标。活跃目标会继续调用模型并产生用量。`--max-steps` 限制整次请求的采样轮数，`--disable goals` 关闭目标工具及续跑。
+- `/trust` 可确认或撤销当前工作目录的指令和技能信任。它不会授权提升系统权限。撤销后可用 `/new` 开始新会话。
+
+## MCP 服务
+
+只配置可信服务。stdio 程序以当前用户身份启动，MCP 调用可能将参数发送给外部服务。检查配置用 `cordiact mcp list --json` 或终端 `/mcp`。配置列表只返回工具策略和传输类型等信息。
+
+```bash
+cordiact mcp add docs -- /absolute/path/to/server --stdio
+cordiact mcp add remote --url https://example.org/mcp --bearer-token-env-var DOCS_TOKEN
+cordiact mcp get docs
+cordiact mcp remove remote
+```
+
+可直接编辑 `config.toml`，为服务器设置允许的工具和审批方式。下面的示例只允许检索工具。
+
+```toml
+[mcp_servers.docs]
+command = "/absolute/path/to/server"
+args = ["--stdio"]
+enabled_tools = ["search"]
+default_tools_approval_mode = "writes"
+
+[mcp_servers.docs.tools.search]
+approval_mode = "prompt"
+```
+
+`auto` 根据工具的只读、破坏性和外部访问标注选择是否审批，`writes` 对非只读调用询问，`prompt` 每次询问，`approve` 允许调用。服务方提供的标注需要自行判断是否可信。可用 `disabled_tools` 禁用指定工具。需要强制服务可用时，设置 `required = true`。
 
 ## 源码开发
 

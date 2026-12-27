@@ -17,11 +17,10 @@ export type InputItem = Dict & {
   status?: string;
   content?: Content[];
 };
-export type Call = InputItem & {
-  type: "function_call" | "custom_tool_call";
-  call_id: string;
-  name: string;
-};
+export type Call = InputItem & { call_id: string } & (
+    | { type: "function_call" | "custom_tool_call"; name: string }
+    | { type: "tool_search_call"; arguments: unknown }
+  );
 export type ToolResult = string | Content[];
 export type ToolSpec = Dict & {
   type: string;
@@ -63,8 +62,11 @@ export interface ApprovalRequest {
   unsandboxed: boolean;
 }
 export interface Interaction {
-  event(event: ThreadEvent): void;
-  delta(value: string): void;
+  event(
+    event: ThreadEvent,
+    info?: { turnId: string; sourceId?: string; lastUsage?: Partial<Usage> },
+  ): void;
+  delta(value: string, sourceId?: string): void;
   notice(value: string): void;
   approve(request: ApprovalRequest, signal: AbortSignal): Promise<boolean>;
   ask(
@@ -72,6 +74,21 @@ export interface Interaction {
     options: string[],
     signal: AbortSignal,
   ): Promise<string | undefined>;
+}
+export type McpApproval = "approve" | "writes" | "prompt" | "auto";
+export interface McpServer {
+  name: string;
+  transport: "stdio" | "streamable_http";
+  required: boolean;
+  enabled: boolean;
+  parallel?: boolean | null;
+  approval?: McpApproval | null;
+  enabled_tools?: string[] | null;
+  disabled_tools?: string[] | null;
+  tools?: Record<
+    string,
+    { approval_mode?: McpApproval; output_token_limit?: number }
+  > | null;
 }
 export interface Settings {
   root: string;
@@ -94,11 +111,29 @@ export interface Settings {
   project_doc_max_bytes: number | null;
   project_doc_fallback_filenames: string[] | null;
   stream_retries: number;
+  websockets: boolean;
   features: Record<string, boolean> | null;
   history: string | null;
-  mcp_servers: string[] | null;
+  mcp_servers: McpServer[] | null;
+}
+export interface Goal {
+  threadId: string;
+  objective: string;
+  status:
+    | "active"
+    | "paused"
+    | "complete"
+    | "blocked"
+    | "budget_limited"
+    | "usage_limited";
+  tokenBudget: number | null;
+  tokensUsed: number;
+  timeUsedSeconds: number;
+  createdAt: number;
+  updatedAt: number;
 }
 export interface SessionOptions {
+  planMode?: boolean;
   model: string;
   effort?: string;
   search?: "disabled" | "cached" | "live";
@@ -112,7 +147,7 @@ export interface SessionOptions {
 export type StreamEvent =
   | { type: "created"; id: string }
   | { type: "model"; model: string }
-  | { type: "added"; kind: string }
+  | { type: "added"; kind: string; id?: string | null }
   | { type: "delta"; text: string }
   | { type: "item"; item: InputItem };
 export interface Complete {
@@ -160,5 +195,9 @@ export function textOf(item: InputItem): string {
     .join("");
 }
 export function isCall(item: InputItem): item is Call {
-  return item.type === "function_call" || item.type === "custom_tool_call";
+  return (
+    item.type === "function_call" ||
+    item.type === "custom_tool_call" ||
+    item.type === "tool_search_call"
+  );
 }

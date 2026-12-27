@@ -8,8 +8,11 @@ import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
 import { System } from "./system.ts";
+import { AgentGroup, agentTools, closeSessions } from "./tools/agents.ts";
+import { controlTools, continuation, userGoal } from "./tools/control.ts";
 import { codeTools } from "./tools/code.ts";
 import { editTools, planTools } from "./tools/edit.ts";
+import { mcpTools } from "./tools/mcp.ts";
 import { shellTools } from "./tools/shell.ts";
 import { Turn, type SessionState } from "./turn.ts";
 import {
@@ -30,9 +33,12 @@ export function defaults() {
   plugins.provide("sample", sample);
   plugins.provide("loop", runTurn);
   plugins.tools("codex-shell", shellTools);
+  plugins.tools("codex-mcp", mcpTools);
   plugins.tools("codex-edit", editTools);
   plugins.tools("codex-plan", planTools);
   plugins.tools("codex-code-mode", codeTools);
+  plugins.tools("codex-multi-agent", agentTools);
+  plugins.tools("codex-control", controlTools);
   return plugins;
 }
 async function installation(home: string, ephemeral: boolean) {
@@ -70,6 +76,7 @@ export class Agent {
     try {
       for (const path of input.plugins ?? []) await plugins.load(path);
       history = await History.create(
+        system,
         settings,
         options.model,
         options.ephemeral,
@@ -90,6 +97,8 @@ export class Agent {
         storage: new Map(),
         processes: new Map(),
         installation: identity,
+        group: new AgentGroup(history.id),
+        path: "/root",
         nextItem: () => "item_" + count++,
       });
       const event = { type: "thread.started" as const, thread_id: history.id };
@@ -108,16 +117,25 @@ export class Agent {
   get id() {
     return this.state.history.id;
   }
-  async #run<T>(signal: AbortSignal, fn: (turn: Turn) => Promise<T>) {
+  async #run<T>(
+    signal: AbortSignal,
+    fn: (turn: Turn) => Promise<T>,
+    turnId?: string,
+  ) {
     if (this.#busy) throw Error("a turn is already active");
     this.#busy = true;
     try {
-      return await fn(new Turn(this.state, signal));
+      return await fn(new Turn(this.state, signal, turnId));
     } finally {
       this.#busy = false;
     }
   }
-  async run(prompt: string, images: string[], signal: AbortSignal) {
+  async run(
+    prompt: string,
+    images: string[],
+    signal: AbortSignal,
+    turnId?: string,
+  ) {
     const content: Content[] = [];
     for (const path of images) {
       const image = await this.state.system.call<{ url: string }>(
@@ -129,9 +147,35 @@ export class Agent {
     }
     if (prompt) content.push(text(prompt));
     if (!content.length) throw Error("empty input");
-    return this.#run(signal, (turn) =>
-      turn.state.plugins.get("loop")(turn, content),
+    return this.#run(
+      signal,
+      async (turn) => {
+        let result = await turn.state.plugins.get("loop")(turn, content);
+        const { history, settings, options } = this.state;
+        let remaining = options.maxSteps;
+        while (
+          history.goal?.status === "active" &&
+          settings.features?.goals !== false
+        ) {
+          signal.throwIfAborted();
+          if (remaining !== undefined) remaining -= turn.steps;
+          const nextOptions = { ...options, maxSteps: remaining };
+          turn = new Turn({ ...this.state, options: nextOptions }, signal);
+          result = await turn.state.plugins.get("loop")(turn, [
+            text(continuation(history.goal)),
+          ]);
+        }
+        return result;
+      },
+      turnId,
     );
+  }
+  async goal(value: string) {
+    if (this.#busy) throw Error("a turn is already active");
+    if (this.state.settings.features?.goals === false)
+      throw Error("目标功能已禁用");
+    if (value) await userGoal(this.state.history, value);
+    return this.state.history.goal;
   }
   async compact(signal: AbortSignal) {
     return this.#run(signal, async (turn) => {
@@ -152,7 +196,8 @@ export class Agent {
     );
   }
   async close() {
-    await this.state.system.call("process/close", {}).catch(() => {});
+    await this.state.group.close();
+    await closeSessions(this.state);
     try {
       await this.state.plugins.close();
     } finally {
