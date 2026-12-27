@@ -28,7 +28,9 @@ export interface Services {
   memories: typeof import("./memories/index.ts").startMemories;
 }
 type ToolFactory = (turn: Turn) => Definition[] | Promise<Definition[]>;
-type Listener = (event: Readonly<Record<string, unknown>>) => void;
+type Listener = (
+  event: Readonly<Record<string, unknown>>,
+) => void | Promise<void>;
 export class Plugins {
   readonly #ctx = new Context();
   readonly #ids = new Set<string>();
@@ -37,7 +39,11 @@ export class Plugins {
   readonly #providers = new Map<string, ToolFactory>();
   readonly #disposers: (() => void | Promise<void>)[] = [];
   #register(id: string) {
-    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || this.#ids.has(id))
+    if (
+      typeof id !== "string" ||
+      !/^[a-z][a-z0-9_-]{0,63}$/.test(id) ||
+      this.#ids.has(id)
+    )
       throw Error("duplicate or invalid plugin " + id);
     this.#ids.add(id);
   }
@@ -93,7 +99,13 @@ export class Plugins {
   emit(event: ThreadEvent) {
     for (const listener of this.#listeners) {
       try {
-        listener(structuredClone(event));
+        // Observers cannot delay a turn or terminate it via an unhandled
+        // promise rejection. Disable a failed observer just as for a throw.
+        const result = listener(structuredClone(event));
+        if (result)
+          void Promise.resolve(result).catch(() => {
+            this.#listeners.delete(listener);
+          });
       } catch {
         this.#listeners.delete(listener);
       }
@@ -117,6 +129,7 @@ export class Plugins {
         tool: (t) => {
           check();
           if (
+            typeof t.name !== "string" ||
             !/^[a-z][a-z0-9_-]{0,63}$/.test(t.name) ||
             this.#tools.has(t.name) ||
             typeof t.run !== "function" ||
@@ -127,10 +140,12 @@ export class Plugins {
         },
         onEvent: (fn) => {
           check();
+          if (typeof fn !== "function") throw Error("invalid plugin listener");
           this.#listeners.add(fn);
         },
         dispose: (fn) => {
           check();
+          if (typeof fn !== "function") throw Error("invalid plugin disposer");
           this.#disposers.push(fn);
         },
       });
@@ -140,7 +155,18 @@ export class Plugins {
   }
   async close() {
     this.#listeners.clear();
-    for (const fn of this.#disposers.splice(0).reverse()) await fn();
-    await this.#ctx.fiber.dispose();
+    const cleanup = this.#disposers.splice(0).reverse();
+    cleanup.push(() => this.#ctx.fiber.dispose());
+    const errors: unknown[] = [];
+    for (const dispose of cleanup) {
+      try {
+        await dispose();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length)
+      throw new AggregateError(errors, "plugin cleanup failed");
   }
 }

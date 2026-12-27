@@ -161,6 +161,49 @@ class Client(unittest.TestCase):
             self.assertEqual(outputs(api.requests[-1]),["Plan updated",'{"length":2}'])
             self.assertTrue(any(i.get("name")=="fixture_length" for i in api.requests[0]["tools"]))
 
+    def test_plugin_observer_errors_and_disposal_order(self):
+        with Api(model()) as api:
+            plugin = api.tmp / "observer.mjs"
+            plugin.write_text("""
+export default {
+  id: "observer",
+  activate(api) {
+    api.onEvent(async (event) => {
+      event.type = "changed";
+      await Promise.resolve();
+      throw Error("observer rejected");
+    });
+    api.onEvent((event) => console.error("event:" + event.type));
+    api.dispose(() => console.error("dispose:first"));
+    api.dispose(async () => { console.error("dispose:second"); throw Error("cleanup failed"); });
+    api.dispose(() => console.error("dispose:third"));
+  }
+};
+""")
+            p = api.run(BIN, *DEFAULT_ARGS, "--plugin", str(plugin), "test", check=False)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("cleanup failed", p.stderr)
+            self.assertNotIn("observer rejected", p.stderr)
+            self.assertNotIn("event:changed", p.stderr)
+            self.assertIn("event:thread.started", p.stderr)
+            self.assertEqual(events(p)[-1]["type"], "turn.completed")
+            self.assertEqual([s for s in p.stderr.splitlines() if s.startswith("dispose:")],
+                             ["dispose:third", "dispose:second", "dispose:first"])
+            self.assertEqual(len(api.requests), 1)
+
+    def test_invalid_extension_ids_and_tools_fail_before_sampling(self):
+        with Api(None) as api:
+            plugin = api.tmp / "invalid.mjs"
+            for body in ("{ activate() {} }",
+                         "{ id: 'test', activate(api){api.tool({parameters:{type:'object'},run(){}})} }",
+                         "{ id: 'test', activate(api){api.onEvent(null)} }",
+                         "{ id: 'test', activate(api){api.dispose(null)} }"):
+                plugin.write_text("export default " + body)
+                p = api.run(BIN, *DEFAULT_ARGS, "--plugin", str(plugin), "test", check=False)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("invalid", p.stderr)
+            self.assertFalse(api.requests)
+
     def test_image_bytes(self):
         with Api(model([function("view_image","image",path="pixel.png")])) as api:
             path=api.ws/"pixel.png"
