@@ -27,12 +27,13 @@ export function modelRequest(
   const reasoning: Dict = {
     effort: options.effort ?? c.effort ?? model.default_reasoning_level,
   };
+  const summary = c.reasoning_summary ?? model.default_reasoning_summary;
   if (
-    c.reasoning_summary &&
-    c.reasoning_summary !== "none" &&
+    summary &&
+    summary !== "none" &&
     model.supports_reasoning_summary_parameter
   )
-    reasoning.summary = c.reasoning_summary;
+    reasoning.summary = summary;
   if (turn.code) reasoning.context = "all_turns";
   const text: Dict = {};
   if (model.support_verbosity)

@@ -3,6 +3,7 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
+  collaborationModes,
   projectPath,
   skills,
   readTranscript,
@@ -317,6 +318,13 @@ class Server {
         return this.commands.handle(this.host, method, p);
       case "permissionProfile/list":
         return answer(page(this.settings.permissions?.profiles ?? [], p));
+      case "collaborationMode/list":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            "collaborationMode/list requires experimentalApi capability",
+          );
+        return answer({ data: collaborationModes });
       case "model/list":
         return answer(models(p));
       case "account/read":

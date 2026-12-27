@@ -1,8 +1,14 @@
+// Catalog lookup and fallback from OpenAI Codex rust-v0.180.0
+// models-manager/src/{manager,model_info}.rs (Apache-2.0).
 import { readFileSync } from "node:fs";
 import type { ToolSpec } from "./types.ts";
 
 export interface Model {
   slug: string;
+  synthetic?: boolean;
+  supports_search_tool?: boolean;
+  default_reasoning_summary?: string;
+  web_search_tool_type?: "text" | "text_and_image";
   auto_review_model_override?: string | null;
   display_name: string;
   description: string;
@@ -20,20 +26,29 @@ export interface Model {
   supports_reasoning_summary_parameter: boolean;
   support_verbosity: boolean;
   default_verbosity?: string;
-  default_reasoning_level: string;
+  default_reasoning_level?: string;
   supported_reasoning_levels: { effort: string; description: string }[];
-  apply_patch_tool_type: string;
+  apply_patch_tool_type?: string;
   truncation_policy: { mode: string; limit: number };
   model_messages: {
     instructions_template?: string;
-    collaboration_modes?: Record<string, string> | null;
+    collaboration_modes?: Record<string, string | null> | null;
   };
 }
 interface Assets {
   version: string;
   codex: string;
   commit: string;
-  models: Model[];
+  models: (Model & {
+    priority: number;
+    default_reasoning_level: string;
+    availability_nux?: { message: string } | null;
+    upgrade?: {
+      model: string;
+      migration_markdown: string | null;
+      retirement_at: number | null;
+    } | null;
+  })[];
   prompts: Record<string, string>;
   permissions: { request: ToolSpec; exec: Record<string, unknown> };
   memories: ToolSpec;
@@ -48,16 +63,38 @@ const location = import.meta.url.endsWith("assets.ts")
 export const assets: Assets = JSON.parse(
   readFileSync(new URL(location, import.meta.url), "utf8"),
 );
+assets.models.sort((a, b) => a.priority - b.priority);
+const prefixes = assets.models.toSorted(
+  (a, b) => b.slug.length - a.slug.length,
+);
 export const defaultModel = assets.models.find(
   (m) => m.visibility === "list",
 )!.slug;
 export function modelInfo(slug: string): Model {
-  const exact = assets.models.find((m) => m.slug === slug);
-  if (exact) return exact;
-  const base =
-    assets.models.find((m) => slug.startsWith(m.slug + "-")) ??
-    assets.models.find((m) => m.slug === "gpt-5.5")!;
-  return { ...base, slug, display_name: slug };
+  const match = (name: string) => prefixes.find((m) => name.startsWith(m.slug));
+  const suffix = /^[a-zA-Z0-9_-]+\/([^/]+)$/.exec(slug)?.[1];
+  const base = match(slug) ?? (suffix ? match(suffix) : undefined);
+  if (base)
+    return base.slug === slug ? base : { ...base, slug, display_name: slug };
+  return {
+    slug,
+    synthetic: true,
+    display_name: slug,
+    description: "",
+    visibility: "none",
+    input_modalities: ["text", "image"],
+    tool_mode: null,
+    context_window: 272000,
+    default_reasoning_summary: "auto",
+    supported_reasoning_levels: [],
+    supports_search_tool: false,
+    web_search_tool_type: "text",
+    supports_parallel_tool_calls: true,
+    supports_reasoning_summary_parameter: true,
+    support_verbosity: false,
+    truncation_policy: { mode: "bytes", limit: 10000 },
+    model_messages: { instructions_template: assets.prompts.default! },
+  };
 }
 export function prompt(key: string) {
   const value = assets.prompts[key];

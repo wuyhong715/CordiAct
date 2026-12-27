@@ -41,6 +41,7 @@ cordiact (Rust 启动器)
 | `core/src/tools/{router,parallel,orchestrator}.rs` | [router.ts](../packages/agent/src/tools/router.ts) | TS 注册、分发、按写入顺序调度并保持结果顺序 |
 | `core/src/tools/handlers` | [shell.ts](../packages/agent/src/tools/shell.ts)、[edit.ts](../packages/agent/src/tools/edit.ts) | 指令、长进程、输入、补丁、图片和计划 |
 | `code-mode-runtime/src/runtime` | [code.ts](../packages/agent/src/tools/code.ts)、[worker.ts](../packages/agent/src/tools/worker.ts) | TS 管理单元与生命周期。QuickJS WASM 解释模型脚本，复用上游 JS 辅助函数 |
+| `models-manager/src/{manager,model_info}.rs`、`prompts/src/update_plan_instructions.rs` | [assets.ts](../packages/agent/src/assets.ts)、[collaboration.ts](../packages/agent/src/loop/collaboration.ts) | TS 选择最长模型前缀、通用模型回退、清单提示和规划模式 |
 | `models-manager`、`prompts/templates`、`core/assets/tools/apply_patch.lark` | [build.mjs](../scripts/build.mjs) | 从已校验的发布树直接提取，离线包内置 |
 | `app-server/src/`、`app-server-protocol/schema/` | [server](../packages/cli/src/server) | TS 实现本地 v2 请求、通知、审批、线程和中断。编译引用上游类型，测试使用同一版本 JSON Schema |
 | `tui/src/bottom_pane`、`tui/src/history_cell`、`tui/src/resume_picker` | [tui](../packages/cli/src/tui) | TypeScript 接收键盘和粘贴事件，处理流式更新、插话与排队、会话选择、审批与终端恢复 |
@@ -68,7 +69,8 @@ cordiact (Rust 启动器)
 18. `tests/summaries.py` 对照公开摘要的分段、顺序与 JSONL 输出。另测 WebSocket 增量、断流去重、终端和私有字段隔离。
 19. `tests/elicitation.py` 对照 MCP 表单、网址确认、取消和拒绝，另测非法字段、中断、非交互模式及终端提交流程。
 20. `tests/mcp_editor.py` 对照服务状态、分页、工具过滤、资源与直接调用，覆盖隔离线程、会话内目录复用和独立表单。
-21. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+21. `tests/models.py` 对照模型排序、升级信息、命名空间、回退模型请求、清单开关和协作模式提示词。
+22. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

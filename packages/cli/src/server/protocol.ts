@@ -111,9 +111,17 @@ export function models(args: Dict) {
       .map((m): Model => ({
         id: m.slug,
         model: m.slug,
-        upgrade: null,
-        upgradeInfo: null,
-        availabilityNux: null,
+        upgrade: m.upgrade?.model ?? null,
+        upgradeInfo: m.upgrade
+          ? {
+              model: m.upgrade.model,
+              upgradeCopy: null,
+              modelLink: null,
+              migrationMarkdown: m.upgrade.migration_markdown,
+              retirementAt: m.upgrade.retirement_at,
+            }
+          : null,
+        availabilityNux: m.availability_nux ?? null,
         displayName: m.display_name,
         description: m.description,
         modelSpecialty: m.model_specialty ?? null,

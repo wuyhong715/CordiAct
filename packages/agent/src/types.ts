@@ -252,6 +252,8 @@ export interface Settings {
   project_doc_fallback_filenames: string[] | null;
   stream_retries: number;
   websockets: boolean;
+  update_plan?: boolean | null;
+  user_input?: boolean | null;
   features: Record<string, boolean> | null;
   history: string | null;
   mcp_servers: McpServer[] | null;
@@ -277,6 +279,7 @@ export interface SessionOptions {
   isolated?: boolean;
   noEnvironment?: boolean;
   planMode?: boolean;
+  collaborationInstructions?: string;
   memoryFor?: "extraction" | "consolidation";
   reviewerFor?: { threadId: string; turnId: string };
   codeReviewFor?: { threadId: string; turnId: string };

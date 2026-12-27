@@ -470,7 +470,10 @@ export class Terminal implements Interaction {
         if (!rest)
           this.notice(
             "当前 " +
-              (options.effort ?? c.effort ?? model.default_reasoning_level) +
+              (options.effort ??
+                c.effort ??
+                model.default_reasoning_level ??
+                "默认") +
               " · 可选 " +
               levels.join(" / "),
           );

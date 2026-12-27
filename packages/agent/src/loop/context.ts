@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/agents_md.rs
 // and codex-rs/ext/skills/src/catalog_prompt.rs (Apache-2.0).
+import { baseInstructions, collaboration } from "./collaboration.ts";
 import { randomUUIDv7 } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
@@ -217,12 +218,7 @@ export async function initialContext(
   const docs = await instructions(c, dirs, options.noEnvironment);
   const list =
     c.skills?.include_instructions === false ? [] : await skills(c, dirs);
-  let base =
-    options.baseInstructions ||
-    model.model_messages.instructions_template ||
-    prompt("default");
-  if (!options.interactive)
-    base = base.replace(/^- If you create a checklist or task list,.*\n/m, "");
+  const base = baseInstructions(c, options, model);
   const parts = [];
   const rows = skillLines(
     list,
@@ -231,12 +227,8 @@ export async function initialContext(
   );
   if (rows.length) parts.push(text(catalog(rows)));
   parts.push(text(permissionText(c, options)));
-  if (options.planMode)
-    parts.push(
-      text(
-        "<collaboration_mode>\n" + prompt("plan") + "\n</collaboration_mode>",
-      ),
-    );
+  const mode = collaboration(c, options, model);
+  if (mode) parts.push(text(mode));
   if (c.instructions) parts.push(text(c.instructions));
   return [
     message("developer", text(base)),

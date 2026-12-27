@@ -75,11 +75,7 @@ function sessionOptions(p: Dict) {
   if (mode && mode.mode !== "plan" && mode.mode !== "default")
     throw new RpcError(-32600, "unsupported collaboration mode");
   const inner = mode?.settings == null ? undefined : object(mode.settings);
-  if (inner?.developer_instructions != null)
-    throw new RpcError(
-      -32600,
-      "custom collaboration instructions are not supported",
-    );
+  const instructions = optional(inner?.developer_instructions);
   const model = optional(inner?.model) ?? optional(p.model);
   const effort = optional(inner?.reasoning_effort) ?? optional(p.effort);
   const tier = optional(p.serviceTier);
@@ -101,6 +97,7 @@ function sessionOptions(p: Dict) {
     effort,
     summary,
     tier,
+    instructions,
     plan: mode ? mode.mode === "plan" : undefined,
   };
 }
@@ -407,7 +404,7 @@ export class Session {
         settings: {
           model: current.model,
           reasoning_effort: current.reasoningEffort,
-          developer_instructions: null,
+          developer_instructions: options.collaborationInstructions ?? null,
         },
       },
       multiAgentMode: current.multiAgentMode,
@@ -441,7 +438,10 @@ export class Session {
     if (changes.effort) options.effort = changes.effort;
     if (changes.summary) settings.reasoning_summary = changes.summary;
     if ("serviceTier" in p) options.serviceTier = changes.tier;
-    if (changes.plan !== undefined) options.planMode = changes.plan;
+    if (changes.plan !== undefined) {
+      options.planMode = changes.plan;
+      options.collaborationInstructions = changes.instructions;
+    }
     return answer({}, () => this.#notifySettings(before));
   }
   async start(p: Dict) {
@@ -474,7 +474,10 @@ export class Session {
     options.schema = schema;
     options.serviceTier = tier;
     if (changes.summary) c.reasoning_summary = changes.summary;
-    if (changes.plan !== undefined) options.planMode = changes.plan;
+    if (changes.plan !== undefined) {
+      options.planMode = changes.plan;
+      options.collaborationInstructions = changes.instructions;
+    }
     this.ui.input = input;
     this.ui.active = current;
     const controller = new AbortController();

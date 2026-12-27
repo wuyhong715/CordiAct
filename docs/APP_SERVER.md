@@ -118,6 +118,7 @@
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
+| 协作模式 | 实验接口 `collaborationMode/list`，`turn/start` 与 `thread/settings/update` 的 `collaborationMode` |
 | 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |
 | 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout` |
 | 独立命令 | `command/exec`、`command/exec/write`、`command/exec/resize`、`command/exec/terminate` |

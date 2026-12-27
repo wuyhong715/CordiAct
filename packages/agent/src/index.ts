@@ -25,6 +25,7 @@ import { controlTools, continuation, userGoal } from "./tools/control.ts";
 import { codeTools } from "./tools/code.ts";
 import { dynamicCatalog, dynamicTools } from "./tools/dynamic.ts";
 export { dynamicCatalog };
+export { collaborationModes } from "./loop/collaboration.ts";
 export { mcpPages, mcpCatalog, mcpAllowed } from "./tools/mcp-catalog.ts";
 export { callMcp } from "./tools/elicitation.ts";
 export { mcpChoices, validMcpField } from "./tools/elicitation.ts";
@@ -71,8 +72,8 @@ export function defaults() {
   plugins.tools("codex-shell", shellTools);
   plugins.tools("codex-permissions", permissionTools);
   plugins.tools("codex-mcp", mcpTools);
-  plugins.tools("codex-edit", editTools);
   plugins.tools("codex-plan", planTools);
+  plugins.tools("codex-edit", editTools);
   plugins.tools("codex-memory-tools", memoryTools);
   plugins.tools("codex-code-mode", codeTools);
   plugins.tools("codex-dynamic", dynamicTools);

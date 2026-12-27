@@ -334,6 +334,8 @@ impl Settings {
             "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
             "stream_retries":p["stream_max_retries"].as_u64().unwrap_or(5).min(10),
             "features":c["features"], "history":c["history"]["persistence"],
+            "update_plan":c["tools"]["update_plan"]["enabled"],
+            "user_input":c["tools"]["experimental_request_user_input"]["enabled"],
             "memories":memories(home, &c)?, "mcp_servers":mcp.describe(),
             "websockets":p["supports_websockets"].as_bool().unwrap_or(name=="openai") && c["features"]["responses_websockets"]!=false,
             "shell":env::var("SHELL").ok().filter(|s| matches!(s.as_str(),"/bin/bash"|"/bin/sh"|"/usr/bin/bash"|"/bin/zsh"|"/usr/bin/zsh")).unwrap_or_else(|| "/bin/bash".into()),

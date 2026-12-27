@@ -56,6 +56,11 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
+    if response and method=="collaborationMode/list":
+        if set(payload)!={"data"} or any(set(row)!={"name","mode","model","reasoning_effort"}
+                                         for row in payload["data"]):
+            raise AssertionError((method,payload))
+        return
     if response and method in ("thread/settings/update","fuzzyFileSearch/sessionStart", "fuzzyFileSearch/sessionUpdate",
                                 "fuzzyFileSearch/sessionStop"):
         # Experimental response structs in protocol/common.rs have no schema export.
@@ -325,7 +330,7 @@ class Protocol(unittest.TestCase):
     def test_plan_update(self):
         update = function("update_plan", "plan", explanation="Next", plan=[
             dict(step="inspect", status="completed"), dict(step="port", status="in_progress")])
-        with Api(lambda _, n: sse([update if n == 1 else message("done")], n)) as api, Editor(api) as e:
+        with Api(lambda _, n: sse([update if n == 1 else message("done")], n)) as api, Editor(api, opts=("--enable","plan_tool")) as e:
             e.initialize()
             e.turn(e.start())
             frame = e.wait("turn/plan/updated")["params"]

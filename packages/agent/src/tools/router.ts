@@ -82,7 +82,17 @@ export class Router {
   readonly #lane = new Lane();
   constructor(turn: Turn, definitions: Definition[]) {
     this.turn = turn;
-    for (const def of definitions) this.register(def);
+    for (const def of definitions) {
+      if (
+        !turn.code &&
+        turn.model.supports_search_tool === false &&
+        def.deferred
+      ) {
+        const spec = { ...def.spec };
+        delete spec.defer_loading;
+        this.register({ ...def, spec, deferred: false });
+      } else this.register(def);
+    }
     if (turn.options.isolated || turn.options.noEnvironment) return;
     for (const external of turn.state.plugins.external()) {
       this.register({
@@ -174,14 +184,26 @@ export class Router {
       }
       grouped.get(ns)!.tools!.push(def.spec);
     }
+    // The fallback model has no deferred search. Its input tool precedes
+    // view_image and the v1 agent namespace uses stable alphabetical order.
+    if (this.turn.model.synthetic) {
+      const ask = tools.findIndex((t) => t.name === "message_user");
+      const view = tools.findIndex((t) => t.name === "view_image");
+      if (ask > view && view >= 0)
+        tools.splice(view, 0, ...tools.splice(ask, 1));
+      grouped
+        .get("multi_agent_v1")
+        ?.tools?.sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
+    }
     if (this.deferred().length) tools.push(directSpec("tool_search"));
     const mode =
       this.turn.options.search ?? this.turn.settings.web_search ?? "cached";
-    if (!this.turn.options.isolated && mode !== "disabled")
-      tools.push({
-        ...directSpec("web_search"),
-        external_web_access: mode === "live",
-      });
+    if (!this.turn.options.isolated && mode !== "disabled") {
+      const search = directSpec("web_search");
+      if (this.turn.model.web_search_tool_type === "text")
+        delete search.search_content_types;
+      tools.push({ ...search, external_web_access: mode === "live" });
+    }
     return tools;
   }
   #codeDescription(original: string) {

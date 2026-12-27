@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/handlers/
 // apply_patch.rs, view_image.rs, plan.rs and plan_spec.rs (Apache-2.0).
+import { checklistEnabled } from "../loop/collaboration.ts";
 import { directSpec } from "../assets.ts";
 import { object, string } from "../types.ts";
 import type { Edit } from "../loop/diff.ts";
@@ -14,7 +15,7 @@ interface Change {
   move_path?: string | null;
 }
 export function editTools(turn: Turn): Definition[] {
-  return [
+  const tools: Definition[] = [
     {
       spec: directSpec("apply_patch"),
       run: async (raw, inv) => {
@@ -131,11 +132,13 @@ export function editTools(turn: Turn): Definition[] {
       },
     },
   ];
+  return turn.model.synthetic
+    ? tools.filter((d) => d.spec.name !== "apply_patch")
+    : tools;
 }
 
 export function planTools(turn: Turn): Definition[] {
-  if (!turn.options.interactive && turn.settings.features?.plan_tool !== true)
-    return [];
+  if (!checklistEnabled(turn.settings)) return [];
   return [
     {
       spec: functionSpec(
@@ -152,7 +155,7 @@ export function planTools(turn: Turn): Definition[] {
             items: {
               type: "object",
               properties: {
-                step: { type: "string", description: "Step text." },
+                step: { type: "string", description: "Task step text." },
                 status: {
                   type: "string",
                   enum: ["pending", "in_progress", "completed"],
@@ -167,6 +170,8 @@ export function planTools(turn: Turn): Definition[] {
         ["plan"],
       ),
       run: async (raw) => {
+        if (turn.options.planMode)
+          throw Error("update_plan is unavailable in Plan mode");
         const { plan, explanation } = object(raw);
         if (!Array.isArray(plan)) throw Error("expected a list of steps");
         let active = false;

@@ -187,7 +187,10 @@ async function execute(
   const task = { id: turn.next(), command, output: "", sourceId };
   const max = integer(
     input.max_output_tokens,
-    turn.model.truncation_policy.limit,
+    Math.floor(
+      turn.model.truncation_policy.limit /
+        (turn.model.truncation_policy.mode === "bytes" ? 4 : 1),
+    ),
     1,
     1000000,
   );
@@ -316,7 +319,10 @@ export function shellTools(turn: Turn): Definition[] {
         const chars = string(input.chars, "chars");
         const max = integer(
           input.max_output_tokens,
-          turn.model.truncation_policy.limit,
+          Math.floor(
+            turn.model.truncation_policy.limit /
+              (turn.model.truncation_policy.mode === "bytes" ? 4 : 1),
+          ),
           1,
           1000000,
         );

@@ -212,6 +212,8 @@ export function controlTools(turn: Turn): Definition[] {
   const tools: Definition[] = [];
   for (const ns of assets.auxiliary.deferred) {
     if (ns.name !== "goals" && ns.name !== "message_user") continue;
+    if (ns.name === "message_user" && turn.settings.user_input === false)
+      continue;
     if (
       ns.name === "goals" &&
       (turn.settings.features?.goals === false || turn.state.path !== "/root")

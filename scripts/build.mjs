@@ -82,7 +82,10 @@ for (const name of [
 prompts["memories/ad_hoc"] = await upstream(
   "memories/write/templates/extensions/ad_hoc/instructions.md",
 );
-prompts.plan = await upstream("collaboration-mode-templates/templates/plan.md");
+for (const mode of ["plan", "default"])
+  prompts["collaboration/" + mode] = await upstream(
+    "collaboration-mode-templates/templates/" + mode + ".md",
+  );
 for (const name of ["continuation", "budget_limit", "objective_updated"])
   prompts["goals/" + name] = await upstream(
     "ext/goal/templates/goals/" + name + ".md",

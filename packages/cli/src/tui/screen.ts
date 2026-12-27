@@ -213,7 +213,7 @@ export class Screen extends Terminal {
     const model = o
       ? o.model +
         " · " +
-        (o.effort ?? c?.effort ?? info?.default_reasoning_level)
+        (o.effort ?? c?.effort ?? info?.default_reasoning_level ?? "默认")
       : "Codex " + assets.codex;
     const columns = out.columns || 80,
       rows = out.rows || 24;
