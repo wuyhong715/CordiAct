@@ -30,6 +30,7 @@ SPECIAL = {
     "item/autoApprovalReview/started": "v2/ItemGuardianApprovalReviewStartedNotification",
     "item/autoApprovalReview/completed": "v2/ItemGuardianApprovalReviewCompletedNotification",
     "account/read": "v2/GetAccountResponse",
+    "account/rateLimits/read": "v2/GetAccountRateLimitsResponse",
     "account/login/start": "v2/LoginAccountResponse",
     "account/login/cancel": "v2/CancelLoginAccountResponse",
     "account/logout": "v2/LogoutAccountResponse",
