@@ -242,7 +242,7 @@ export function describe(
     daybreakProgramPropagationEnrolled: false,
   };
 }
-export function started(agent: Agent, thread: Thread) {
+export function started(agent: Pick<Agent, "state">, thread: Thread) {
   const { options, settings: c } = agent.state;
   const common: ThreadStartResponse = {
     thread,

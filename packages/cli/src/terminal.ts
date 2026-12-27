@@ -25,6 +25,7 @@ import {
   errorText,
 } from "@cordiact/agent";
 import type { Args } from "./args.ts";
+import { agentListing } from "./tui/agents.ts";
 import { terminalInput } from "./elicitation.ts";
 import type { McpInput } from "@cordiact/agent";
 import { gitDiff } from "./git-diff.ts";
@@ -33,6 +34,8 @@ export { line, safe } from "./sanitize.ts";
 const slash = [
   "/help",
   "/init",
+  "/agents",
+  "/subagents",
   "/copy",
   "/export",
   "/ps",
@@ -72,6 +75,8 @@ export const hints = [
   ["/diff", "查看 Git 差异"],
   ["/copy", "复制最近答复或其中的代码、引用"],
   ["/export [文件]", "导出完整会话为 Markdown"],
+  ["/agents", "查看主对话和当前代理任务"],
+  ["/subagents", "查看子代理的进度与结果"],
   ["/init", "生成项目指引 AGENTS.md"],
   ["/ps", "查看当前会话的后台终端"],
   ["/stop", "停止当前会话的后台终端（也可用 /clean）"],
@@ -163,6 +168,9 @@ export class Terminal implements Interaction {
   #break() {
     if (this.#partial) process.stderr.write("\n");
     this.#partial = false;
+  }
+  protected async showAgents(agent: Agent, root: boolean) {
+    this.notice(agentListing(agent, root));
   }
   protected async showDiff(value: string) {
     this.notice(value);
@@ -424,6 +432,10 @@ export class Terminal implements Interaction {
           value.trim().slice(key.length).trim(),
           signal,
         );
+        break;
+      case "/agents":
+      case "/subagents":
+        await this.showAgents(agent, key === "/agents");
         break;
       case "/init":
         return assets.prompts.init;

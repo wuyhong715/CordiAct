@@ -1,7 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/handlers/
 // multi_agents and multi_agents_v2, and exec/src/exec_events.rs (Apache-2.0).
-import { randomUUIDv7 } from "node:crypto";
-import { assets } from "../assets.ts";
+import { randomInt, randomUUIDv7 } from "node:crypto";
+import { assets, modelInfo } from "../assets.ts";
 import { agentVersion, agentLimit } from "../loop/agent-policy.ts";
 import { History } from "../loop/history.ts";
 import { message, text } from "../loop/context.ts";
@@ -31,9 +31,36 @@ interface Member {
   id: string;
   path: string;
   status: Status;
+  nickname: string;
+  task: string;
+  progress: string;
   message: string | null;
   run?: Promise<void>;
   controller?: AbortController;
+}
+
+function activity(
+  parent: Turn,
+  member: Member,
+  kind: "started" | "completed" | "interrupted" | "interacted",
+  id: string,
+) {
+  const { options, settings } = member.state;
+  parent.ui.agentActivity?.({
+    type: "subAgentActivity",
+    id,
+    kind,
+    agentThreadId: member.id,
+    agentPath: member.path,
+    model: kind === "started" ? options.model : null,
+    reasoningEffort:
+      kind === "started"
+        ? (options.effort ??
+          settings.effort ??
+          modelInfo(options.model).default_reasoning_level ??
+          null)
+        : null,
+  });
 }
 
 function packet(
@@ -76,11 +103,28 @@ function wireStatus(member: Member) {
     ? { [member.status]: member.message }
     : member.status;
 }
-function agentUI(parent: Turn, path: string): Interaction {
+function agentUI(
+  parent: Turn,
+  path: string,
+  read: () => Member | undefined,
+): Interaction {
   const ui = parent.ui;
   return {
-    event() {},
-    delta() {},
+    event(e) {
+      const member = read();
+      if (!member || !("item" in e)) return;
+      const { item } = e;
+      if (item.type === "command_execution")
+        member.progress = "$ " + String(item.command);
+      else if (item.type === "agent_message")
+        member.progress = String(item.text);
+      else if (item.type === "mcp_tool_call")
+        member.progress = String(item.server) + " · " + String(item.tool);
+    },
+    delta(value) {
+      const member = read();
+      if (member) member.progress = (member.progress + value).slice(-8000);
+    },
     notice: (s) => ui.notice(path + "  " + s),
     approve: (req, signal) =>
       ui.approve({ ...req, title: path + " · " + req.title }, signal),
@@ -142,12 +186,41 @@ export class AgentGroup {
     if (used >= agentLimit(parent) || (!existing && this.members.length >= 64))
       throw Error("agent limit reached");
   }
-  #start(agent: Member, parent: Turn, task: string, first: boolean) {
+  direct(id: string, task: string, turnId: string) {
+    const agent = this.#members.get(id);
+    if (
+      !agent ||
+      agent.status === "shutdown" ||
+      agent.state.options.agentVersion !== "v1"
+    )
+      throw Error("agent cannot accept direct input");
+    const state = { ...agent.state, rootTurnId: turnId };
+    this.#start(
+      agent,
+      new Turn(state, new AbortController().signal, turnId),
+      task,
+      false,
+      true,
+    );
+  }
+  #start(
+    agent: Member,
+    parent: Turn,
+    task: string,
+    first: boolean,
+    direct = false,
+  ) {
     if (this.#closed || agent.run) throw Error("agent is busy");
     this.#capacity(parent, agent);
     const controller = (agent.controller = new AbortController());
     const signal = AbortSignal.any([controller.signal, parent.signal]);
-    const worker = new Turn(agent.state, signal);
+    const worker = new Turn(
+      { ...agent.state, rootTurnId: parent.state.rootTurnId ?? parent.id },
+      signal,
+      direct ? parent.id : undefined,
+    );
+    agent.task = task;
+    agent.progress = "";
     const v2 = agent.state.options.agentVersion === "v2";
     if (v2)
       worker.initial = packet(
@@ -156,6 +229,7 @@ export class AgentGroup {
         parent.state.path,
         task,
       );
+    else agent.state.interaction.childInput?.(task);
     agent.status = "running";
     agent.message = null;
     const run = async () => {
@@ -170,7 +244,14 @@ export class AgentGroup {
       } finally {
         await closeSessions(agent.state);
         agent.run = undefined;
-        if (!this.#closed && !controller.signal.aborted) {
+        if (!this.#closed && !controller.signal.aborted && !direct) {
+          if (v2 && agent.status === "completed")
+            activity(
+              parent,
+              agent,
+              "completed",
+              "subagent-completed-" + worker.id,
+            );
           const value = agent.message ?? agent.status;
           const result = v2
             ? packet("FINAL_ANSWER", parent.state.path, agent.path, value)
@@ -192,7 +273,7 @@ export class AgentGroup {
     };
     agent.run = run();
   }
-  async spawn(parent: Turn, request: Dict) {
+  async spawn(parent: Turn, request: Dict, callId: string) {
     if (this.#closed) throw aborted();
     const version = agentVersion(parent);
     if (version === "disabled") throw Error("subagents are disabled");
@@ -271,13 +352,21 @@ export class AgentGroup {
       history,
       path,
       rootTurnId: parent.state.rootTurnId ?? parent.id,
-      interaction: agentUI(parent, path),
+      interaction: agentUI(parent, path, () => this.#members.get(history.id)),
       processes: new Map(),
       storage: new Map(),
       grants: [],
       nextItem: () => "item_" + sequence++,
     };
+    const taken = new Set(this.members.map((m) => m.nickname));
+    const names = assets.prompts["agents/names"]!.split(/\r?\n/).filter(
+      (n) => n && !taken.has(n),
+    );
+    const nickname = names.length ? names[randomInt(names.length)]! : name;
     const member: Member = {
+      nickname,
+      task,
+      progress: "",
       state,
       path,
       id: history.id,
@@ -289,7 +378,13 @@ export class AgentGroup {
     if (this.members.some((m) => m.path === path))
       throw Error("duplicate task_name");
     this.#capacity(parent);
+    if (parent.ui.child)
+      member.state = {
+        ...state,
+        interaction: parent.ui.child(state, nickname),
+      };
     this.#members.set(member.id, member);
+    if (v2) activity(parent, member, "started", callId);
     this.#start(member, parent, task, true);
     return member;
   }
@@ -319,7 +414,12 @@ export class AgentGroup {
       this.#wake.add(wake);
     });
   }
-  async invoke(turn: Turn, name: string, request: Dict): Promise<Outcome> {
+  async invoke(
+    turn: Turn,
+    name: string,
+    request: Dict,
+    callId: string,
+  ): Promise<Outcome> {
     const path = turn.state.path;
     const v2 = agentVersion(turn) === "v2";
     if (name === "list_agents") {
@@ -350,8 +450,14 @@ export class AgentGroup {
       prompt: v2 ? null : (request.message ?? null),
       agents_states: {} as Dict,
     };
+    const details = { agentActivity: v2 && name !== "wait_agent" };
     const begin = () =>
-      turn.item("item.started", { ...item, status: "in_progress" });
+      turn.item(
+        "item.started",
+        { ...item, status: "in_progress" },
+        callId,
+        details,
+      );
     let started = false,
       success = false;
     const report = () => {
@@ -366,7 +472,7 @@ export class AgentGroup {
     try {
       if (name === "spawn_agent") {
         if (!v2) report();
-        const agent = await this.spawn(turn, request);
+        const agent = await this.spawn(turn, request, callId);
         item.receiver_thread_ids = [agent.id];
         if (v2) report();
         else
@@ -377,7 +483,7 @@ export class AgentGroup {
         return answer(
           v2
             ? { task_name: agent.path }
-            : { agent_id: agent.id, nickname: agent.path.slice(6) },
+            : { agent_id: agent.id, nickname: agent.nickname },
         );
       }
       if (name === "wait_agent") {
@@ -445,6 +551,7 @@ export class AgentGroup {
         await agent.run;
         agent.status = name === "close_agent" ? "shutdown" : "interrupted";
         agent.message = null;
+        if (v2) activity(turn, agent, "interrupted", callId);
         result = { previous_status: previous };
       } else if (name === "resume_agent") {
         if (agent.status === "shutdown") agent.status = "interrupted";
@@ -466,15 +573,22 @@ export class AgentGroup {
         } else this.#start(agent, turn, value, false);
         result = { submission_id: randomUUIDv7() };
       }
+      if (v2 && (name === "followup_task" || name === "send_message"))
+        activity(turn, agent, "interacted", callId);
       if (!v2) observe([agent]);
       success = true;
       return answer(result);
     } finally {
       if (started)
-        turn.item("item.completed", {
-          ...item,
-          status: success ? "completed" : "failed",
-        });
+        turn.item(
+          "item.completed",
+          {
+            ...item,
+            status: success ? "completed" : "failed",
+          },
+          callId,
+          details,
+        );
     }
   }
   async close() {
@@ -547,7 +661,8 @@ export function agentTools(turn: Turn): Definition[] {
         namespace: ns.name,
         code: direct,
         deferred: !v2,
-        run: (raw) => turn.state.group.invoke(turn, spec.name!, object(raw)),
+        run: (raw, inv) =>
+          turn.state.group.invoke(turn, spec.name!, object(raw), inv.callId),
       })),
   ];
 }

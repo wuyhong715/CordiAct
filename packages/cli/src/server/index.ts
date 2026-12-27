@@ -22,6 +22,7 @@ import {
   type Settings,
 } from "@cordiact/agent";
 import { Searches } from "../search.ts";
+import { childAction, children, resumeChild } from "./children.ts";
 import { terminals } from "./background.ts";
 import { Accounts } from "./accounts.ts";
 import { configuration } from "./configuration.ts";
@@ -90,6 +91,19 @@ class Server {
       if (!s.ephemeral && p.archived !== true)
         result.set(s.id, s.ui.describe(false));
     let rows = [...result.values()];
+    if (Array.isArray(p.sourceKinds) && p.sourceKinds.length) {
+      const sources = p.sourceKinds;
+      rows = rows.filter((s) => sources.includes(s.source));
+      if (
+        p.archived !== true &&
+        (sources.includes("subAgent") ||
+          sources.includes("subAgentThreadSpawn"))
+      ) {
+        for (const { member, ui } of children(this.sessions.values()).values())
+          if (member.state.options.agentVersion === "v1")
+            rows.push(ui.describe(false));
+      }
+    }
     if (p.cwd != null) {
       const roots = Array.isArray(p.cwd) ? p.cwd : [p.cwd];
       rows = rows.filter((s) => roots.includes(s.cwd));
@@ -101,10 +115,6 @@ class Server {
           s.preview.toLowerCase().includes(search) ||
           s.name?.toLowerCase().includes(search),
       );
-    }
-    if (Array.isArray(p.sourceKinds) && p.sourceKinds.length) {
-      const sources = p.sourceKinds;
-      rows = rows.filter((s) => sources.includes(s.source));
     }
     if (Array.isArray(p.originators) && p.originators.length) {
       const clients = p.originators;
@@ -142,6 +152,10 @@ class Server {
     const { rpc } = this.host;
     const id = kind === "start" ? undefined : string(p.threadId, "threadId");
     const active = id ? this.sessions.get(id) : undefined;
+    if (kind === "resume" && !active && id) {
+      const child = children(this.sessions.values()).get(id);
+      if (child) return resumeChild(child, p);
+    }
     if (kind === "resume" && active) {
       if (
         p.cwd != null &&
@@ -181,6 +195,8 @@ class Server {
     const active = this.sessions.get(id);
     const include = p.includeTurns === true;
     if (active) return active.ui.describe(include);
+    const child = children(this.sessions.values()).get(id);
+    if (child) return child.ui.describe(include);
     const entry =
       (await listSessions(this.settings, 1, id, true, true))[0] ??
       (await this.#find(id));
@@ -380,7 +396,15 @@ class Server {
       case "thread/list":
         return answer(await this.#summary(p));
       case "thread/loaded/list":
-        return answer(page([...this.sessions.keys()], p));
+        return answer(
+          page(
+            [
+              ...this.sessions.keys(),
+              ...children(this.sessions.values()).keys(),
+            ],
+            p,
+          ),
+        );
       case "thread/read":
         return answer({ thread: await this.#read(p), readState: null });
       case "thread/items/list":
@@ -481,16 +505,20 @@ class Server {
       ].includes(method)
     )
       throw new RpcError(-32601, "Unknown method " + method);
-    const s = this.sessions.get(string(p.threadId, "threadId"));
-    if (!s) throw Error("thread is not loaded");
+    const id = string(p.threadId, "threadId");
+    const s = this.sessions.get(id);
+    const child = s ? undefined : children(this.sessions.values()).get(id);
+    const owner = s?.agent ?? child?.ui.agent;
+    if (!owner) throw Error("thread is not loaded");
     if (method.startsWith("thread/backgroundTerminals/")) {
       if (!rpc.experimental)
         throw new RpcError(
           -32600,
           method + " requires experimentalApi capability",
         );
-      return answer(await terminals(s.agent, method, p));
+      return answer(await terminals(owner, method, p));
     }
+    if (!s) return childAction(child!, method, p);
     if (method === "thread/guardianReview") return s.guardianReview(p);
     if (method === "thread/inject_items") {
       await s.ready();

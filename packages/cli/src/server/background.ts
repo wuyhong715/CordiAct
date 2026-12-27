@@ -22,7 +22,11 @@ function parseId(value: unknown, name: string) {
   return parsed;
 }
 
-export async function terminals(agent: Agent, method: string, p: Dict) {
+export async function terminals(
+  agent: Pick<Agent, "state">,
+  method: string,
+  p: Dict,
+) {
   const { state } = agent;
   if (method === "thread/backgroundTerminals/clean") {
     await clean(state);

@@ -61,12 +61,25 @@ export class ThreadUI implements Interaction {
   readonly #streamIds = new Set<string>();
   #error?: string;
   #goal?: string;
-  agent!: Agent;
+  agent!: Pick<Agent, "id" | "state">;
+  #nickname?: string;
   input: UserInput[] = [];
   active?: Turn;
   constructor(rpc: Connection, originator: string) {
     this.rpc = rpc;
     this.originator = originator;
+  }
+  child(state: Agent["state"], nickname: string) {
+    const ui = new ThreadUI(this.rpc, this.originator);
+    ui.agent = { id: state.history.id, state };
+    ui.#nickname = nickname;
+    return ui;
+  }
+  childInput(task: string) {
+    this.input = [{ type: "text", text: task, text_elements: [] }];
+  }
+  agentActivity(item: Extract<ThreadItem, { type: "subAgentActivity" }>) {
+    if (this.active) this.#end(item);
   }
   get id() {
     return this.agent.id;
@@ -81,7 +94,7 @@ export class ThreadUI implements Interaction {
   }
   describe(include = true) {
     const { history, settings, options } = this.agent.state;
-    return describe(
+    const thread = describe(
       settings,
       { ...history.meta, model: options.model },
       history.path,
@@ -90,6 +103,33 @@ export class ThreadUI implements Interaction {
       this.status,
       this.#updated,
     );
+    if (options.parent) {
+      const state = this.agent.state;
+      const owned = options.agentVersion === "v2";
+      thread.sessionId = state.group.root;
+      thread.parentThreadId = options.parent.threadId;
+      thread.agentNickname = this.#nickname ?? null;
+      thread.reasoningEffort =
+        options.effort ??
+        settings.effort ??
+        modelInfo(options.model).default_reasoning_level ??
+        null;
+      thread.source = {
+        subAgent: {
+          thread_spawn: {
+            parent_thread_id: thread.parentThreadId,
+            depth: state.path.split("/").length - 2,
+            agent_path: owned ? state.path : null,
+            agent_nickname: thread.agentNickname,
+            agent_role: null,
+          },
+        },
+      };
+      thread.threadSource = "subagent";
+      thread.canAcceptDirectInput = !owned;
+      if (owned) thread.preview = "";
+    }
+    return thread;
   }
   changed() {
     this.rpc.notify("thread/status/changed", {
@@ -237,6 +277,7 @@ export class ThreadUI implements Interaction {
     if (e.type === "thread.started") return;
     if (e.type === "turn.started") {
       const current = this.active ?? turn(info?.turnId ?? randomUUIDv7());
+      if (info?.rootTurnId) current.rootTurnId = info.rootTurnId;
       this.active = current;
       this.#error = undefined;
       this.#startTime = Date.now();
@@ -267,6 +308,7 @@ export class ThreadUI implements Interaction {
       );
     } else if ("item" in e) {
       const item = e.item;
+      if (info?.details?.agentActivity) return;
       if (item.type === "reasoning" && info?.details?.summaryStreamed) return;
       if (item.type === "todo_list" && Array.isArray(item.items)) {
         if (e.type === "item.completed") return;

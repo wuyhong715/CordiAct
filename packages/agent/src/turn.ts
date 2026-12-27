@@ -109,6 +109,7 @@ export class Turn {
     this.state.plugins.emit(event);
     this.ui.event(event, {
       turnId: this.id,
+      rootTurnId: this.state.rootTurnId,
       sourceId,
       lastUsage: this.lastUsage,
       details,

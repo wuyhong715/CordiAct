@@ -101,6 +101,7 @@ export type SummaryEvent = { id: string } & (
   | { type: "complete"; parts: string[] }
 );
 export interface DisplayDetails {
+  agentActivity?: boolean;
   processId?: string;
   mcp?: { readOnlyHint?: boolean; meta?: unknown };
   summaryStreamed?: boolean;
@@ -122,6 +123,17 @@ export type McpInput = Extract<
 export type McpField =
   import("@codex-v2/McpElicitationPrimitiveSchema").McpElicitationPrimitiveSchema;
 export interface Interaction {
+  child?(
+    state: import("./turn.ts").SessionState,
+    nickname: string,
+  ): Interaction;
+  childInput?(task: string): void;
+  agentActivity?(
+    item: Extract<
+      import("@codex-v2/ThreadItem").ThreadItem,
+      { type: "subAgentActivity" }
+    >,
+  ): void;
   elicit?(request: McpInput, signal: AbortSignal): Promise<Dict | undefined>;
   diff?(value: string): void;
   summary?(event: SummaryEvent): void;
@@ -136,6 +148,7 @@ export interface Interaction {
     event: ThreadEvent,
     info?: {
       turnId: string;
+      rootTurnId?: string;
       sourceId?: string;
       lastUsage?: Partial<Usage>;
       details?: DisplayDetails;

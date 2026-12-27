@@ -37,7 +37,7 @@ import { ThreadUI } from "./interaction.ts";
 import { replay, goal, started, turn } from "./protocol.ts";
 
 const optional = (v: unknown) => (v == null ? undefined : string(v));
-function inputItems(raw: unknown): UserInput[] {
+export function inputItems(raw: unknown): UserInput[] {
   if (!Array.isArray(raw) || !raw.length)
     throw Error("input must contain at least one item");
   const items = raw.map((item): UserInput => {

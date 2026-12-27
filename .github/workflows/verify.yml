@@ -139,6 +139,7 @@ jobs:
           python3 tests/parity.py
           python3 tests/agents.py
           /usr/bin/python3 tests/delegation.py
+          /usr/bin/python3 tests/children.py
           python3 tests/mcp.py
           /usr/bin/python3 tests/elicitation.py
           /usr/bin/python3 tests/mcp_editor.py

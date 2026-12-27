@@ -317,6 +317,14 @@ function transcript(rows: Dict[]) {
       }
       continue;
     }
+    if (
+      row.type === "event_msg" &&
+      p.type === "context_inputs" &&
+      Array.isArray(p.ids)
+    ) {
+      for (const id of p.ids) if (typeof id === "string") contextual.add(id);
+      continue;
+    }
     if (row.type === "response_item" && p.type === "message") {
       if (typeof p.id === "string" && contextual.has(p.id)) continue;
       if (current) current.messages.push(p as InputItem);
@@ -393,6 +401,14 @@ export class History {
   // carry private response payloads through compaction for presentation.
   readonly #temporary: Dict[] = [];
   readonly #activity: Item[] = [];
+  readonly #hidden: string[] = [];
+  markContext(items: InputItem[]) {
+    for (const item of items) {
+      if (item.type !== "message" || !item.id) continue;
+      this.#contextIds.add(item.id);
+      if (this.#path) this.#hidden.push(item.id);
+    }
+  }
   recordActivity(item: Item) {
     this.#activity.push(item);
   }
@@ -421,6 +437,9 @@ export class History {
     });
     while (items.at(-1)?.type.endsWith("_call")) items.pop();
     this.items = normalize(items);
+    // An ephemeral child uses inherited input for the model only. Its
+    // public transcript starts with its own assignment.
+    if (!this.#path) this.#saved = this.items.length;
     for (const i of this.items) {
       if (!i.id) continue;
       const policy = parent.#retention.get(i.id);
@@ -597,6 +616,13 @@ export class History {
           )
             this.#retention.set(entry.id, policy);
         }
+      if (
+        r.type === "event_msg" &&
+        p.type === "context_inputs" &&
+        Array.isArray(p.ids)
+      )
+        for (const id of p.ids)
+          if (typeof id === "string") this.#contextIds.add(id);
       if (r.type === "event_msg" && p.type === "thread_goal_updated")
         this.goal =
           record(p.goal) && p.goal.threadId === this.id
@@ -704,6 +730,11 @@ export class History {
       data += row("event_msg", {
         type: "memory_mode",
         mode: this.meta.memory_mode,
+      });
+    if (this.#hidden.length)
+      data += row("event_msg", {
+        type: "context_inputs",
+        ids: this.#hidden.splice(0),
       });
     data += pending.map((i) => row("response_item", i)).join("");
     if (visible) data += row("event_msg", visible);

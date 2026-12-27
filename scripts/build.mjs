@@ -39,6 +39,7 @@ for (const name of [
 }
 // The fallback role bodies, shared guidance and modes are Rust string
 // constants in this release. Preserve trailing newlines in raw literals.
+prompts["agents/names"] = await upstream("core/assets/agent/agent_names.txt");
 const roles = await upstream("prompts/src/model_messages/multi_agent.rs");
 const hints = await upstream("prompts/src/multi_agent_instructions.rs");
 for (const [key, source, name] of [

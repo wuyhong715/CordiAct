@@ -63,6 +63,14 @@
 
 `thread/settings/update` 还可更新 `model`、`effort`、`summary`、`serviceTier`、协作模式和权限。当前实现要求没有活动回合，拒绝并发更改。生效后使用 `thread/settings/updated` 读取设置快照。
 
+## 子代理线程
+
+`thread/loaded/list` 包含本次连接中仍存活的子线程。用 `thread/read`、`thread/turns/list` 或 `thread/items/list` 读取子线程。子回合的 `threadId` 指向子线程，`turn.rootTurnId` 关联主回合。编辑器要按线程和回合 ID 分发通知，子任务先完成不代表主任务完成。
+
+- v1 的 `thread/list` 可传 `sourceKinds: ["subAgentThreadSpawn"]`。空闲子线程接受纯文本 `turn/start`，运行中接受 `turn/steer` 和 `turn/interrupt`。子线程继承主线程基础权限，不能在子线程启动请求中更改。
+- v2 在父回合产生 `subAgentActivity`，用其中的 `agentThreadId` 定位子线程。`canAcceptDirectInput` 为 `false`，直接发起回合会收到 `-32600`。子任务的协作包不会作为普通用户消息回放。
+- 当前子线程只驻留在主线程内存中。主线程关闭、回退或切换权限时一并回收。主线程历史里的工具活动可回放。
+
 ## 后台终端
 
 开启 `experimentalApi` 后可在回合进行中或完成后管理指定 `threadId` 的后台终端。`thread/backgroundTerminals/list` 按数字编号递增返回 `data`，支持 `limit` 与 `cursor`。取下一页时原样传入 `nextCursor`。列表中的 `itemId` 指向命令事件，`processId` 与模型看到的终端编号相同。列表只包含仍在运行的命令，查询不会消费输出。
@@ -190,6 +198,6 @@
 - `thread/turns/list` 默认倒序，`thread/items/list` 默认正序，均支持 `limit`、`cursor`、`sortDirection`。按回合读取条目时可以提供 `turnId` 和排除指定条目的 `{"type":"item","itemId":"..."}` 游标。已归档的会话需要在 `thread/list` 指定 `archived: true` 后才会列出。
 - `skills/list` 返回已启用和已禁用的本地技能。设置 `enabled` 和 `name` 或 `path` 中的一项，调用 `skills/config/write` 更新用户设置。收到 `skills/changed` 后刷新目录。启用会移除指定选择器的禁用项，仍可能受其他选择器约束。
 - `turn/start` 接受文本、本地图片、内嵌图片和技能选择。`{"type":"skill","name":"testing","path":"/绝对路径/SKILL.md"}` 只接受目录中已启用的名称和路径组合。通用 `mention` 不会读取文件。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
-- 日志按 CordiAct 私有目录隔离。CLI 会话可恢复用户及助手消息，编辑器会话还保留工具条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。
+- 日志按 CordiAct 私有目录隔离。CLI 会话可恢复消息、公开摘要和部分工具活动，编辑器会话还保留协议条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。
 - 支持 v2 的这部分字段与事件。原版的账户工作区信息、远程 WebSocket 监听、部分订阅通知、实验性参数和批量管理接口仍未移植。变更工作目录需要创建新会话。未知请求方法返回 `-32601`。
 - 可运行示例见 [tests/app_server.py](../tests/app_server.py)。测试使用同一发布版的 [协议定义](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/app-server-protocol/schema) 和独立的原版进程，仅连接回环地址。

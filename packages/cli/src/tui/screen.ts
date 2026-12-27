@@ -1,5 +1,6 @@
 // TypeScript port of Codex 0.180.0 tui/src/app, chatwidget, resume_picker
 // and bottom_pane/chat_composer (Apache-2.0). Only this object owns the TTY.
+import { randomUUIDv7 } from "node:crypto";
 import { basename } from "node:path";
 import {
   assets,
@@ -22,6 +23,7 @@ import { Terminal, safe, line, hints } from "../terminal.ts";
 import type { Args } from "../args.ts";
 import { Mentions } from "./mentions.ts";
 import { Composer } from "./composer.ts";
+import { AgentPane } from "./agents.ts";
 import { DiffPager } from "./diff-pager.ts";
 import { Keys, type Key } from "./keys.ts";
 import { render, inputColumns, type Block, type Picker } from "./frame.ts";
@@ -73,7 +75,7 @@ export class Screen extends Terminal {
   #oldRaw = false;
   #nextInput?: (s?: string) => void;
   #dialog?: Dialog;
-  #viewer?: { pager: DiffPager; done: () => void };
+  #viewer?: { pager: DiffPager | AgentPane; done: () => void };
   #readingDiff?: AbortController;
   #questions = Promise.resolve();
   #popupIndex = 0;
@@ -136,7 +138,11 @@ export class Screen extends Terminal {
     process.stderr.write("\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[H");
     process.stdin.resume();
     this.#tick = setInterval(() => {
-      if (this.#running || (this.#hold && this.#hold < Date.now()))
+      if (
+        this.#running ||
+        this.#viewer?.pager instanceof AgentPane ||
+        (this.#hold && this.#hold < Date.now())
+      )
         this.#schedule();
     }, 140);
     this.#tick.unref();
@@ -489,6 +495,18 @@ export class Screen extends Terminal {
       this.#popupIndex = 0;
       this.#hold = 0;
       if (busy) {
+        if (
+          name === "enter" &&
+          this.#agent &&
+          ["/agents", "/subagents", "/ps", "/stop", "/clean"].includes(
+            value.trim(),
+          )
+        ) {
+          void this.command(this.#agent, value, this.#signal).catch((e) =>
+            this.notice(errorText(e)),
+          );
+          return;
+        }
         if (name === "tab" || value.startsWith("/")) this.#queue.push(value);
         else this.#steer.push(value);
         this.#flash(name === "tab" ? "已加入下一轮" : "已等待发送");
@@ -552,6 +570,8 @@ export class Screen extends Terminal {
     });
   }
   override async ask(question: string, options: string[], signal: AbortSignal) {
+    // A live overview must never hide a new approval or question.
+    this.#viewer?.done();
     const task = this.#questions.then(() =>
       this.#choose(
         "选择答案或直接输入",
@@ -608,10 +628,29 @@ export class Screen extends Terminal {
     );
   }
 
+  protected override async showAgents(agent: Agent, root: boolean) {
+    const pane = new AgentPane(agent, root);
+    for (;;) {
+      await this.#openViewer(pane);
+      const member = pane.takeFollowUp();
+      if (!member) return;
+      const input = await this.ask(
+        "跟进 " + member.path + " · 输入新任务，留空返回",
+        [],
+        this.#signal,
+      );
+      if (input?.trim() && !this.#signal.aborted)
+        agent.state.group.direct(member.id, input, randomUUIDv7());
+    }
+  }
   protected override async showDiff(value: string) {
+    return this.#openViewer(new DiffPager(value));
+  }
+  async #openViewer(pager: DiffPager | AgentPane) {
     this.#signal.throwIfAborted();
+    if (this.#dialog || this.#viewer) return;
     const pending = Promise.withResolvers<void>();
-    this.#viewer = { pager: new DiffPager(value), done: pending.resolve };
+    this.#viewer = { pager, done: pending.resolve };
     this.#schedule();
     await pending.promise;
     this.#viewer = undefined;

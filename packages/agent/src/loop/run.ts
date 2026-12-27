@@ -176,7 +176,9 @@ export async function runTurn(turn: Turn, input: Content[]) {
   let started = false;
   try {
     await prepare(turn);
-    history.items.push(...turn.state.group.drain(history.id));
+    const priorMail = turn.state.group.drain(history.id);
+    history.markContext(priorMail);
+    history.items.push(...priorMail);
     const injections =
       !turn.initial &&
       !turn.options.isolated &&
@@ -260,6 +262,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
       if (priorGoal === "active" || changed.length) await history.saveGoal();
       else if (calls.length) await history.flush();
       const mail = turn.state.group.drain(history.id);
+      history.markContext(mail);
       for (const input of turn.ui.drain?.() ?? [])
         mail.push(message("user", ...input));
       if (mail.length) {
