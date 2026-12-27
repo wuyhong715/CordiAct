@@ -15,6 +15,7 @@ import { reviewTask, type ReviewTarget } from "./loop/review.ts";
 import { skillBodies } from "./loop/skills.ts";
 import { autoReview } from "./loop/guardian.ts";
 import { recordedReview } from "./loop/recorded-review.ts";
+export { queuedInput, Submissions, type Submission } from "./loop/queue.ts";
 export { InvalidFork } from "./loop/fork.ts";
 export { InvalidReview } from "./loop/recorded-review.ts";
 import { startMemories } from "./memories/index.ts";
@@ -69,6 +70,8 @@ export {
   History,
   listSessions,
   moveSession,
+  savedSession,
+  deleteSession,
   readTranscript,
   interrupted,
   type SavedTurn,

@@ -73,7 +73,7 @@ impl Servers {
         let entry = self.0.get(name).context("unknown MCP server")?;
         ensure!(entry.config.enabled, "MCP server disabled");
         if matches!(method, "mcp/login" | "mcp/logout" | "mcp/authStatus") {
-            return entry.oauth(name, method, params, reply).await;
+            return entry.oauth(name, method, &params, reply).await;
         }
         if method == "mcp/answer" {
             return entry.inputs.answer(params);
@@ -166,7 +166,13 @@ impl Servers {
 }
 
 impl Server {
-    async fn oauth(&self, name: &str, method: &str, params: Value, reply: &Reply) -> Result<Value> {
+    async fn oauth(
+        &self,
+        name: &str,
+        method: &str,
+        params: &Value,
+        reply: &Reply,
+    ) -> Result<Value> {
         use codex_rmcp_client::{
             McpOAuthClientRegistration as Registration, StreamableHttpRedirectMode,
             delete_oauth_tokens, perform_oauth_login_return_url, stored_oauth_credentials,

@@ -2,6 +2,7 @@
 // including launch_flags.rs and conversation_options.rs (Apache-2.0).
 import { resolve } from "node:path";
 import type { Approval, Sandbox, Resume } from "@cordiact/agent";
+import { assets } from "@cordiact/agent";
 import { tokens, UsageError } from "./grammar.ts";
 
 function validate(input: ReturnType<typeof tokens>) {
@@ -31,8 +32,8 @@ function validate(input: ReturnType<typeof tokens>) {
     fail("--profile 需要纯档案名");
   if (v["service-tier"] === "") fail("--service-tier 不能为空");
   if (v["remote-auth-token-env"] && !v.remote)
-    fail("--remote-auth-token-env 需要 --remote");
-  if (v.remote && v.cloud) fail("--remote 和 --cloud 互斥");
+    throw Error("--remote-auth-token-env 需要 --remote");
+  if (v.remote && v.cloud) throw Error("--remote 和 --cloud 互斥");
   if (command !== "mcp" && v.env && (!v.cloud || v.env.length !== 1))
     fail("--env 需要与 --cloud 一起使用并指定一个环境");
   if (v.trust && v["ignore-user-config"])
@@ -171,7 +172,7 @@ function validate(input: ReturnType<typeof tokens>) {
   if (command === "review" && (v["web-search"] || v["approvals-reviewer"]))
     throw Error("--web-search 和 --approvals-reviewer 不适用于 review");
   if (v["approvals-reviewer"] && v["approve-for-me"])
-    throw Error("--approvals-reviewer 与 --approve-for-me 互斥");
+    fail("--approvals-reviewer 与 --approve-for-me 互斥");
   if (exec && command !== "chat" && (v.subagents || v["no-subagents"]))
     throw Error("--subagents 和 --no-subagents 需要新会话");
   if (
@@ -240,8 +241,16 @@ export function parse(argv: string[]) {
   const overrides = [...(v.config ?? [])];
   for (const key of ["enable", "disable"] as const)
     for (const flag of v[key] ?? []) {
-      if (!/^[a-z][a-z0-9_]*$/.test(flag)) throw Error("无效功能名");
-      overrides.push("features." + flag + "=" + (key === "enable"));
+      const name = Object.hasOwn(assets.featureAliases, flag)
+        ? assets.featureAliases[flag]!
+        : flag;
+      if (
+        !assets.features.some((f) => f.name === name) &&
+        name !== "plan_tool" &&
+        name !== "tool_registry"
+      )
+        throw Error("Unknown feature flag: " + flag);
+      overrides.push("features." + name + "=" + (key === "enable"));
     }
   const preference = v.subagents ? true : v["no-subagents"] ? false : undefined;
   const memory = v["read-memories"]

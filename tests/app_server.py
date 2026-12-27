@@ -52,11 +52,21 @@ SPECIAL = {
 }
 
 
+@functools.lru_cache(maxsize=1)
+def experimental_schemas():
+    # Use the release archive independently of the product's exporter.
+    import os
+    source = SCHEMAS.parent / "precomputed/app-server-exports-experimental.json.zst"
+    decode = "const doc=JSON.parse(require('node:zlib').zstdDecompressSync(require('fs').readFileSync(0)));process.stdout.write(JSON.stringify(doc.json_schema))"
+    return json.loads(subprocess.check_output([os.environ.get("CORDIACT_NODE","node"),"-e",decode],input=source.read_bytes()))
+
 @functools.lru_cache(maxsize=None)
 def validator(method, is_response):
     name = "".join(s[:1].upper() + s[1:] for s in method.split("/"))
     schema = SPECIAL.get(method, "v2/" + name + ("Response" if is_response else "Notification"))
-    return Draft7Validator(json.loads((SCHEMAS / (schema + ".json")).read_text()))
+    filename=schema+".json"
+    file=SCHEMAS/filename
+    return Draft7Validator(json.loads(file.read_text() if file.exists() else experimental_schemas()[filename]))
 
 
 def check_schema(method, payload, response=False):

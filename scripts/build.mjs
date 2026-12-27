@@ -21,30 +21,50 @@ if (
   grammar
 )
   throw Error("apply_patch grammar differs from the pinned revision");
-// Keep the release order and lifecycle stages, but only advertise switches
-// backed by this port. In particular no cloud-only or removed toggles.
-const supported = new Set([
-  "memories",
-  "exec_permission_approvals",
-  "request_permissions_tool",
-  "multi_agent",
-  "multi_agent_v2",
-  "default_mode_request_user_input",
-  "goals",
-]);
+// Port the release feature *configuration catalog*, including historical
+// and hosted entries. The Linux CLI's defaults are compared against the
+// published binary in CI. This list is not the runtime capability list.
 const features = [];
+const featureAliases = {};
+const identifiers = new Map();
 const catalog = await upstream("features/src/lib.rs");
-for (const [, name, stage, value] of catalog.matchAll(
-  /audience: Audience::General,\s+key: "([a-z0-9_]+)",\s+stage: Stage::(Stable|UnderDevelopment|Deprecated),\s+default_enabled: (true|false),/g,
-)) {
-  if (!supported.delete(name)) continue;
+for (const block of catalog.split(/\n    FeatureSpec \{\n/).slice(1)) {
+  const id = block.match(/id: Feature::(\w+)/)?.[1];
+  const name = block.match(/key: "([\w.]+)"/)?.[1];
+  const stage = block.match(/stage:[\s\S]*?Stage::(\w+)/)?.[1];
+  const flag = block.match(/default_enabled: ([^,\n]+)/)?.[1];
+  if (!id || !name || !stage || !flag)
+    throw Error("unmatched Codex feature " + name);
+  if (
+    !["true", "false", "cfg!(windows)"].includes(flag) &&
+    name !== "statsig_gates"
+  )
+    throw Error("unresolved Linux default for " + name);
+  const param = (key) =>
+    stage === "Experimental"
+      ? block.match(new RegExp(key + ': "([^"]*)"'))[1]
+      : null;
+  identifiers.set(id, name);
   features.push({
     name,
-    stage: stage[0].toLowerCase() + stage.slice(1),
-    defaultEnabled: value === "true",
+    stage:
+      stage === "Experimental"
+        ? "beta"
+        : stage[0].toLowerCase() + stage.slice(1),
+    defaultEnabled: name === "statsig_gates" || flag === "true",
+    displayName: param("name"),
+    description: param("menu_description"),
+    announcement: param("announcement"),
   });
 }
-if (supported.size) throw Error("unmatched Codex feature: " + [...supported]);
+if (features.length !== 255 || identifiers.size !== features.length)
+  throw Error("upstream feature catalog changed");
+for (const [, key, id] of (await upstream("features/src/legacy.rs")).matchAll(
+  /legacy_key: "(\w+)",\s+feature: Feature::(\w+)/g,
+)) {
+  if (!identifiers.has(id)) throw Error("unknown feature alias " + key);
+  featureAliases[key] = identifiers.get(id);
+}
 const prompts = {};
 for (const name of [
   "compact/prompt",
@@ -195,6 +215,7 @@ const data = {
   commit: lock.commit,
   tools,
   features,
+  featureAliases,
   prompts,
   models,
 };
@@ -206,8 +227,21 @@ const helpers = await Promise.all(
     upstream("code-mode-runtime/src/runtime/" + name + ".js"),
   ),
 );
+// Stable and experimental protocol exports are published with the source
+// release. Keep them compressed until an explicit export request.
+const exportsByChannel = {};
+for (const channel of ["stable", "experimental"]) {
+  const path =
+    ".upstream/codex-rs/app-server-protocol/schema/precomputed/app-server-exports-" +
+    channel +
+    ".json.zst";
+  exportsByChannel[channel] = (await readFile(path)).toString("base64");
+}
 const result = await build({
-  define: { CODEX_CELL_HELPERS: JSON.stringify(helpers.join("\n")) },
+  define: {
+    CODEX_PROTOCOL_EXPORTS: JSON.stringify(exportsByChannel),
+    CODEX_CELL_HELPERS: JSON.stringify(helpers.join("\n")),
+  },
   entryPoints: {
     cli: "packages/cli/src/main.ts",
     cell: "packages/agent/src/tools/worker.ts",

@@ -12,13 +12,18 @@ interface FeatureSnapshot {
 }
 export function featureCatalog(flags: unknown): ExperimentalFeature[] {
   return assets.features.map((spec) => {
-    const value = record(flags) ? flags[spec.name] : undefined;
-    const enabled = record(value) ? value.enabled : value;
+    const [key, sub] = spec.name.split(".");
+    const value = record(flags) ? flags[key!] : undefined;
+    const enabled = record(value)
+      ? value[
+          sub ??
+            (key === "send_message_to_user_async" ? "root_agent" : "enabled")
+        ]
+      : sub
+        ? undefined
+        : value;
     return {
       ...spec,
-      displayName: null,
-      description: null,
-      announcement: null,
       enabled: typeof enabled === "boolean" ? enabled : spec.defaultEnabled,
     };
   });
@@ -89,7 +94,11 @@ export async function features(
   signal: AbortSignal,
   print: (value: unknown) => unknown,
 ) {
-  const [action, name] = args.words;
+  const [action, supplied] = args.words;
+  const name =
+    supplied && Object.hasOwn(assets.featureAliases, supplied)
+      ? assets.featureAliases[supplied]
+      : supplied;
   if (action === "list" && args.words.length === 1) {
     const list = featureCatalog(flags).sort((a, b) =>
       a.name < b.name ? -1 : a.name === b.name ? 0 : 1,
@@ -98,7 +107,12 @@ export async function features(
     else {
       const rows = list.map(({ name, stage, enabled }) => ({
         name,
-        stage: stage === "underDevelopment" ? "under development" : stage,
+        stage:
+          stage === "underDevelopment"
+            ? "under development"
+            : stage === "beta"
+              ? "experimental"
+              : stage,
         enabled,
       }));
       const keyWidth = Math.max(...rows.map((r) => r.name.length));
@@ -132,7 +146,20 @@ export async function features(
   );
   // Don't pin a default-off switch to false. Keep the nested v2 settings
   // even when disabling that feature. Rust performs a versioned TOML edit.
-  const nested = !enabled && name === "multi_agent_v2";
+  const nested =
+    !enabled &&
+    [
+      "multi_agent_v2",
+      "network_proxy",
+      "sleep_tool",
+      "runtime_agent_instances",
+      "guardianv2",
+      "guardianv3",
+      "send_message_to_user_async",
+      "code_mode",
+    ].includes(name);
+  const field =
+    name === "send_message_to_user_async" ? ".root_agent" : ".enabled";
   const result = await system.call<{ failure?: string }>(
     "config/batch",
     {
@@ -140,7 +167,7 @@ export async function features(
       expectedVersion: snapshot.user.version,
       edits: [
         {
-          keyPath: "features." + name + (nested ? ".enabled" : ""),
+          keyPath: "features." + name + (nested ? field : ""),
           value: enabled || feature.defaultEnabled || nested ? enabled : null,
           mergeStrategy: "replace",
         },

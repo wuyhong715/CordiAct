@@ -245,13 +245,15 @@ export class ThreadUI implements Interaction {
       delta: value,
     });
   }
+  clientUserMessageId?: string;
   #user(content: UserInput[]) {
     this.#end({
       type: "userMessage",
       id: randomUUIDv7(),
-      clientId: null,
+      clientId: this.clientUserMessageId ?? null,
       content,
     });
+    this.clientUserMessageId = undefined;
   }
   reviewMode(stage: "enter" | "exit", review: string, request?: string) {
     if (request)

@@ -20,10 +20,12 @@ import {
 } from "@cordiact/agent";
 import { changeDirectory } from "./directory.ts";
 import { sandbox } from "./command.ts";
+import { exportBindings } from "./server/exports.ts";
 import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
 import { features } from "./features.ts";
 import { parse, type Args } from "./args.ts";
+import { savedCommand } from "./saved.ts";
 import { executor } from "./executor.ts";
 import { cliHelp, UsageError } from "./grammar.ts";
 import { readPrompt, stdin } from "./prompt-input.ts";
@@ -145,25 +147,12 @@ async function start(
   if (command === "mcp") return mcp(args, c, system, signal, print);
   if (command === "features")
     return features(args, c.features, system, signal, print);
-  if (command === "archive" || command === "unarchive") {
-    const archive = command === "archive";
-    const id = v.last
-      ? (await listSessions(c, 5000, "", false, !archive)).sort(
-          (a, b) => b.updatedAt! - a.updatedAt!,
-        )[0]?.id
-      : args.words[0];
-    if (!id || args.words.length > (v.last ? 0 : 1))
-      throw Error("请提供会话 ID 或 --last");
-    const moved = await moveSession(system, c, id, archive);
-    print(
-      v.json
-        ? { id: moved.id, archived: archive }
-        : (archive ? "已归档  " : "已恢复  ") + moved.id,
-    );
+  if (["archive", "unarchive", "queue", "delete"].includes(command)) {
+    print(await savedCommand(args, c, system, signal));
     return;
   }
   if (command === "sessions") {
-    const sessions = (await listSessions(c, 5000, "", false, !!v.archived))
+    const sessions = (await listSessions(c, 5000, "", !!v.all, !!v.archived))
       .sort((a, b) => b.updatedAt! - a.updatedAt!)
       .slice(0, 20)
       .map((s) => ({
@@ -317,7 +306,6 @@ async function start(
     let prompt = initialPrompt;
     if (!args.interactive && command === "fork" && !prompt) {
       await current.state.history.flush();
-      if (!v.json) print(current.id);
       return;
     }
     if (!args.interactive) {
@@ -544,6 +532,11 @@ async function main() {
         print(m.id.padEnd(24) + m.effort.padEnd(10) + m.context_window);
     return;
   }
+  if (
+    args.route === "app-server generate-json-schema" ||
+    args.route === "app-server generate-ts"
+  )
+    return exportBindings(args);
   const binary = process.env.CORDIACT_SYSTEM;
   if (!binary) throw Error("请通过 cordiact 启动程序运行");
   args.root = await realpath(args.root);
@@ -572,6 +565,8 @@ async function main() {
       "logout",
       "mcp",
       "archive",
+      "queue",
+      "delete",
       "unarchive",
       "sandbox",
       "sessions",
@@ -596,6 +591,22 @@ async function main() {
   if (!args.interactive) process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   if (args.command === "app-server") {
+    if (args.v["print-startup-config"]) {
+      const sys = new System(binary, args.root, appHome());
+      try {
+        await sys.call("initialize", args.init, controller.signal);
+        print({
+          appServerVersion: assets.version,
+          configRequirements: {
+            supportsIndependentSpeedModes: true,
+            requirements: null,
+          },
+        });
+      } finally {
+        await sys.close();
+      }
+      return;
+    }
     if (args.interactive) process.on("SIGINT", cancel);
     try {
       await serve(args, binary, controller.signal);

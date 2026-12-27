@@ -17,11 +17,13 @@ import {
   System,
   listSessions,
   moveSession,
+  deleteSession,
   History,
   type Dict,
   type Settings,
   type Resume,
 } from "@cordiact/agent";
+import { Queue } from "./queue.ts";
 import { Searches } from "../search.ts";
 import { featurePage } from "../features.ts";
 import { childAction, children, resumeChild } from "./children.ts";
@@ -46,6 +48,7 @@ import { type Host, Session } from "./session.ts";
 class Server {
   readonly host: Host;
   readonly commands = new Commands();
+  readonly queue: Queue;
   readonly mcp: McpEditor;
   readonly accounts: Accounts;
   readonly searches: Searches;
@@ -55,6 +58,7 @@ class Server {
   #initialized = false;
   constructor(host: Host, system: System, c: Settings) {
     this.host = host;
+    this.queue = new Queue(host.home, host.rpc, this.sessions);
     this.mcp = new McpEditor(system, c, host.rpc);
     this.system = system;
     this.settings = c;
@@ -217,11 +221,13 @@ class Server {
         : undefined,
     );
     this.sessions.set(session.id, session);
+    this.queue.bind(session);
     const payload = await session.response(!p.excludeTurns, kind === "resume");
     return answer(payload, () => {
       if (kind !== "resume")
         rpc.notify("thread/started", { thread: payload.thread });
       session.mcp.start();
+      if (kind === "resume") this.queue.dispatch(session);
     });
   }
   async #read(p: Dict) {
@@ -297,6 +303,8 @@ class Server {
       });
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
+    if (method.startsWith("thread/queue/"))
+      return this.queue.handle(method, p, (id) => this.#find(id));
     if (method === "thread/settings/update" && !rpc.experimental)
       throw new RpcError(
         -32600,
@@ -504,6 +512,28 @@ class Server {
         return answer({}, () =>
           rpc.notify("thread/name/updated", { threadId, threadName: name }),
         );
+      }
+      case "thread/delete": {
+        const threadId = string(p.threadId);
+        if (
+          p.savedSideChatIds != null &&
+          (!Array.isArray(p.savedSideChatIds) || p.savedSideChatIds.length)
+        )
+          throw new RpcError(
+            -32600,
+            "cannot confirm saved side chat ownership",
+          );
+        const s = this.sessions.get(threadId);
+        if (s) {
+          await s.ready();
+          if (!s.ephemeral) await s.agent.state.history.flush();
+          await s.close();
+          this.sessions.delete(threadId);
+        }
+        if (!s?.ephemeral)
+          await deleteSession(this.system, this.settings, threadId);
+        this.queue.storage.clear(threadId);
+        return answer({}, () => rpc.notify("thread/deleted", { threadId }));
       }
       case "thread/archive":
       case "thread/unarchive": {

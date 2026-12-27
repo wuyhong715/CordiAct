@@ -151,7 +151,7 @@ trust_level = "trusted"
 
 ### 功能开关
 
-`cordiact features list` 列出已经移植的开关和当前状态，加 `--json` 可查看默认值。用 `cordiact features enable 名称` 或 `cordiact features disable 名称` 更新用户配置，重新启动后生效。仅本次生效的设置仍使用 `--enable` 和 `--disable`。启用记忆前请查看下方的费用和数据说明。
+`cordiact features list` 显示 0.180.0 的 255 个配置开关和当前设置，加 `--json` 可查看默认值。这个目录包含已移除的开关、其他平台和依赖托管服务的功能。开关状态只表示配置值，实际可用范围见[移植记录](docs/PORTING.md)。用 `cordiact features enable 名称` 或 `cordiact features disable 名称` 更新用户配置，重新启动后生效。仅本次生效的设置仍使用 `--enable` 和 `--disable`。启用记忆前请查看下方的费用和数据说明。
 
 | 开关 | 作用 |
 |---|---|

@@ -60,10 +60,11 @@ interface Assets {
       retirement_at: number | null;
     } | null;
   })[];
-  features: Pick<
+  features: Omit<
     import("@codex-v2/ExperimentalFeature").ExperimentalFeature,
-    "name" | "stage" | "defaultEnabled"
+    "enabled"
   >[];
+  featureAliases: Record<string, string>;
   prompts: Record<string, string>;
   permissions: { request: ToolSpec; exec: Record<string, unknown> };
   memories: ToolSpec;

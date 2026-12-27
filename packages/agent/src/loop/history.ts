@@ -5,6 +5,7 @@ import { randomUUIDv7 } from "node:crypto";
 import { constants } from "node:fs";
 import {
   link,
+  lstat,
   mkdir,
   realpath,
   rename,
@@ -234,6 +235,63 @@ export async function listSessions(
     if (found.length >= limit) break;
   }
   return found;
+}
+export async function savedSession(
+  settings: Settings,
+  target: string,
+  archived = false,
+  local = false,
+) {
+  const id = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(target)
+    ? target.toLowerCase()
+    : undefined;
+  const entries = await listSessions(
+    settings,
+    id ? 1 : 10000,
+    id ?? "",
+    !local,
+    archived,
+  );
+  return entries
+    .filter((s) => id || target === "last" || s.name === target)
+    .sort(
+      (a, b) =>
+        b.updatedAt! - a.updatedAt! || b.timestamp.localeCompare(a.timestamp),
+    )[0];
+}
+
+export async function deleteSession(
+  system: Requests,
+  settings: Settings,
+  id: string,
+) {
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw Error("invalid thread id");
+  const entry =
+    (await savedSession(settings, id)) ??
+    (await savedSession(settings, id, true));
+  if (!entry) throw Error("unknown thread");
+  const { path } = entry;
+  const before = await lstat(path, { bigint: true });
+  if (
+    !before.isFile() ||
+    before.nlink !== 1n ||
+    (await realpath(path)) !== path
+  )
+    throw Error("invalid session path");
+  await system.call("session/acquire", { path });
+  try {
+    const current = await lstat(path, { bigint: true });
+    if (
+      current.dev !== before.dev ||
+      current.ino !== before.ino ||
+      current.nlink !== 1n
+    )
+      throw Error("session changed during delete");
+    await unlink(path);
+  } finally {
+    await system.call("session/release", { path });
+  }
+  return entry;
 }
 // Archive under an unscanned sibling tree within sessions/. A hard link gives
 // no-clobber semantics on the private filesystem, including concurrent moves.

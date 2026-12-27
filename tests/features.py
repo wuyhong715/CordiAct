@@ -54,6 +54,16 @@ max_concurrent_threads_per_session = 2
 
 
 class Switches(unittest.TestCase):
+    def test_all_linux_release_flags(self):
+        def listing(binary):
+            with Api(None) as api, Editor(api,binary) as e:
+                e.initialize()
+                rows=e.call(METHOD)
+                assert len(rows["data"])==255
+                return [rows,e.call(METHOD,limit=60,cursor="103",compact=True),
+                        api.run(binary,"features","list",*([] if binary==REFERENCE else ["--disable","plugins"])).stdout]
+        self.assertEqual(listing(REFERENCE),listing(BIN))
+
     def test_catalog_and_loaded_thread_refresh(self):
         expected = catalog(REFERENCE)
         self.assertEqual(len(expected[0]["data"]), len(NAMES))
@@ -66,12 +76,13 @@ class Switches(unittest.TestCase):
         with Api(lambda r, n: 500) as api:
             path = api.codex / "config.toml"
             original = path.read_bytes()
-            for name in ["unknown", "memories.enabled", "multi_agent_v2.enabled", "network_proxy"]:
+            for name in ["unknown", "memories.enabled", "multi_agent_v2.enabled", "network_proxy.invalid"]:
                 proc = api.run(BIN, "features", "enable", name, check=False)
                 self.assertNotEqual(proc.returncode, 0)
             current = api.run(BIN, "features", "list", "--enable", "memories", "--json")
             rows = json.loads(current.stdout)
-            self.assertEqual([r["name"] for r in rows], sorted(NAMES))
+            self.assertEqual(len(rows),255)
+            self.assertTrue(set(NAMES).issubset({r["name"] for r in rows}))
             self.assertTrue(next(row for row in rows if row["name"] == "memories")["enabled"])
             self.assertEqual(path.read_bytes(), original)
             self.assertFalse(api.requests)

@@ -170,6 +170,7 @@ jobs:
           /usr/bin/python3 tests/recorded_reviews.py
           /usr/bin/python3 tests/memories.py
           /usr/bin/python3 tests/history.py
+          /usr/bin/python3 tests/submissions.py
           /usr/bin/python3 tests/forks.py
       - name: Exercise sandbox, authentication, sessions, cancellation and interactive CLI
         run: |

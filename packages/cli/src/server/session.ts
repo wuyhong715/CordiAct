@@ -478,7 +478,8 @@ export class Session {
     }
     return answer({}, () => this.#notifySettings(before));
   }
-  async start(p: Dict) {
+  drain?: () => void;
+  async start(p: Dict, claim?: () => void) {
     await this.ready();
     const { settings: c, options, history } = this.agent.state;
     if (p.cwd != null && (await realpath(string(p.cwd))) !== c.root)
@@ -512,6 +513,8 @@ export class Session {
       options.planMode = changes.plan;
       options.collaborationInstructions = changes.instructions;
     }
+    claim?.();
+    this.ui.clientUserMessageId = optional(p.clientUserMessageId);
     this.ui.input = input;
     this.ui.active = current;
     const controller = new AbortController();
@@ -544,6 +547,8 @@ export class Session {
         .finally(() => {
           this.#job = undefined;
           this.#cancel = undefined;
+          if (!controller.signal.aborted && current.status === "completed")
+            this.drain?.();
         });
     });
   }
@@ -808,6 +813,7 @@ export class Session {
     );
   }
   async close() {
+    this.drain = undefined;
     this.mcp.close();
     this.#cancel?.abort();
     try {
