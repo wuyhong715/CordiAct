@@ -187,6 +187,7 @@ jobs:
           /usr/bin/python3 tests/forks.py || failed=1
           python3 tests/integration.py || failed=1
           python3 tests/tui.py || failed=1
+          /usr/bin/python3 tests/remote_ui.py || failed=1
           python3 tests/side.py || failed=1
           python3 tests/recap.py || failed=1
           python3 tests/directory.py || failed=1

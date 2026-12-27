@@ -24,6 +24,9 @@ import type { Args } from "../args.ts";
 import { Mentions } from "./mentions.ts";
 import { Composer } from "./composer.ts";
 import { AgentPane } from "./agents.ts";
+import { workspaceHints } from "../remote-commands.ts";
+import { Overview, type Task } from "./overview.ts";
+import type { SessionView, ReplayBlock } from "../terminal.ts";
 import { DiffPager } from "./diff-pager.ts";
 import { Keys, type Key } from "./keys.ts";
 import { render, inputColumns, type Block, type Picker } from "./frame.ts";
@@ -36,7 +39,7 @@ export function canUseScreen(args: Args) {
     process.env.TERM !== "dumb" &&
     !!process.stderr.columns &&
     !!process.stderr.rows &&
-    ["chat", "fork", "resume"].includes(args.command)
+    ["chat", "fork", "resume", "agents"].includes(args.command)
   );
 }
 type Choice = Picker["items"][number];
@@ -76,7 +79,7 @@ export class Screen extends Terminal {
   #oldRaw = false;
   #nextInput?: (s?: string) => void;
   #dialog?: Dialog;
-  #viewer?: { pager: DiffPager | AgentPane; done: () => void };
+  #viewer?: { pager: DiffPager | AgentPane | Overview; done: () => void };
   #reading?: AbortController;
   #questions = Promise.resolve();
   #popupIndex = 0;
@@ -204,7 +207,12 @@ export class Screen extends Terminal {
     );
     if (mentions) return mentions;
     if (!/^\/[a-z-]*$/i.test(this.#draft.value)) return;
-    const items = commands.filter((c) => c.value.startsWith(this.#draft.value));
+    const items = commands.filter(
+      (c) =>
+        c.value.startsWith(this.#draft.value) &&
+        (!this.remoteState ||
+          workspaceHints.some(([name]) => name === c.label)),
+    );
     if (!items.length) return;
     return {
       title: "命令",
@@ -216,16 +224,29 @@ export class Screen extends Terminal {
     clearTimeout(this.#redraw);
     this.#redraw = undefined;
     if (!this.#started || this.#blocked) return;
+    // Keep the previous view visible until the new RPC session can accept
+    // keystrokes. A transient composer after closing the overview loses input.
+    if (
+      (this.args.command === "agents" || this.args.v.remote) &&
+      !this.#viewer &&
+      !this.#dialog &&
+      !this.#running &&
+      !this.#nextInput
+    )
+      return;
     const { stderr: out } = process;
+    const remote = this.remoteState;
     const agent = this.#agent?.state;
     const c = agent?.settings;
     const o = agent?.options;
     const info = o && modelInfo(o.model, c);
-    const model = o
-      ? o.model +
-        " · " +
-        (o.effort ?? c?.effort ?? info?.default_reasoning_level ?? "默认")
-      : "Codex " + assets.codex;
+    const model = remote
+      ? line(remote.model) + (remote.effort ? " · " + line(remote.effort) : "")
+      : o
+        ? o.model +
+          " · " +
+          (o.effort ?? c?.effort ?? info?.default_reasoning_level ?? "默认")
+        : "Codex " + assets.codex;
     const columns = out.columns || 80,
       rows = out.rows || 24;
     const dialog = this.#dialog;
@@ -262,7 +283,7 @@ export class Screen extends Terminal {
           ? "已向上滚动  ·  PgDn 返回"
           : busy
             ? work + queued
-            : (o?.planMode ? "规划模式" : "默认模式") +
+            : ((remote?.plan ?? o?.planMode) ? "规划模式" : "默认模式") +
               (this.#details ? "  ·  展开详情" : "") +
               queued);
     const used =
@@ -282,20 +303,23 @@ export class Screen extends Terminal {
         columns,
         rows,
         color: this.color,
-        title:
-          (o?.side ? "CordiAct  /  临时旁聊 · /back 返回" : "CordiAct") +
-          (c && !o?.side && columns > 50
-            ? "  /  " + (agent?.history.meta.name || basename(c.root) || "/")
-            : ""),
-        directory: c?.root ?? this.args.root,
-        fullAccess: c?.sandbox === "danger-full-access",
-        policy: c
-          ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
-            " · " +
-            (c.approval !== "never" && c.reviewer === "auto_review"
-              ? "独立审核"
-              : c.approval)
-          : "",
+        title: remote
+          ? "CordiAct  /  " + line(remote.title || basename(remote.root) || "/")
+          : (o?.side ? "CordiAct  /  临时旁聊 · /back 返回" : "CordiAct") +
+            (c && !o?.side && columns > 50
+              ? "  /  " + (agent?.history.meta.name || basename(c.root) || "/")
+              : ""),
+        directory: remote ? line(remote.root) : (c?.root ?? this.args.root),
+        fullAccess: remote?.fullAccess ?? c?.sandbox === "danger-full-access",
+        policy: remote
+          ? line(remote.policy)
+          : c
+            ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
+              " · " +
+              (c.approval !== "never" && c.reviewer === "auto_review"
+                ? "独立审核"
+                : c.approval)
+            : "",
         model,
         feed: this.#feed,
         composer: dialog?.editor ?? this.#draft,
@@ -481,6 +505,10 @@ export class Screen extends Terminal {
       ).catch(() => {});
       return;
     }
+    if (name === "backtab" && this.remoteState && !busy) {
+      this.remoteState.plan = !this.remoteState.plan;
+      return;
+    }
     if (name === "backtab" && this.#agent && !busy) {
       this.#agent.state.options.planMode = !this.#agent.state.options.planMode;
       return;
@@ -513,6 +541,23 @@ export class Screen extends Terminal {
       if (busy) {
         const agent = this.#agent;
         const active = agent?.shellTurnId;
+        if (
+          this.remoteState?.steer &&
+          name === "enter" &&
+          !value.trimStart().startsWith("/") &&
+          !value.startsWith("!")
+        ) {
+          const thread = this.remoteState;
+          void thread.steer!(value)
+            .then(() => {
+              if (this.remoteState === thread)
+                this.#append({ kind: "user", text: value });
+            })
+            .catch((e) =>
+              this.notice("未能追加输入，请重新发送  " + errorText(e)),
+            );
+          return;
+        }
         if (agent && active && name === "enter" && value.startsWith("!")) {
           void this.confirmUserCommand(agent, value, this.#signal)
             .then((request) => {
@@ -641,6 +686,70 @@ export class Screen extends Terminal {
       this.#render();
     });
   }
+  override async choose(
+    title: string,
+    choices: Choice[],
+    signal: AbortSignal,
+    current?: string,
+  ) {
+    return this.#choose(title, choices, signal, undefined, current);
+  }
+  override async overview(
+    tasks: Task[],
+    signal: AbortSignal,
+    current?: string,
+    refresh?: () => Promise<Task[]>,
+  ) {
+    signal.throwIfAborted();
+    this.#open();
+    const pane = new Overview(tasks, current);
+    let busy = false;
+    const tick = refresh
+      ? setInterval(() => {
+          if (busy || signal.aborted || this.#viewer?.pager !== pane) return;
+          busy = true;
+          void refresh()
+            .then(
+              (data) => pane.update(data),
+              (e) => {
+                pane.error = errorText(e);
+              },
+            )
+            .finally(() => {
+              busy = false;
+              this.#schedule();
+            });
+        }, 2000)
+      : undefined;
+    try {
+      await this.#openViewer(pane);
+      return pane.action;
+    } finally {
+      clearInterval(tick);
+    }
+  }
+  override editDraft(value: string) {
+    this.#draft.set(value);
+    this.#flash("已回退对话，工作区文件未变");
+  }
+  override remoteHeader(view: SessionView, replay?: ReplayBlock[]) {
+    this.#open();
+    this.remoteState = view;
+    if (replay) {
+      this.#stream = undefined;
+      this.#tools.clear();
+      this.#feed.length = 0;
+      this.#usage = undefined;
+      this.#offset = 0;
+      this.#draft = new Composer();
+      for (const block of replay) {
+        this.#append(block);
+        if (block.kind === "user") this.#draft.history.unshift(block.text);
+      }
+      this.#draft.history = [...new Set(this.#draft.history)].slice(0, 100);
+    }
+    this.#render();
+  }
   override async session(c: Settings, fork: boolean, signal: AbortSignal) {
     const sessions = await this.pickerSessions(c);
     const choices = sessions.map((r) => ({
@@ -684,7 +793,7 @@ export class Screen extends Terminal {
   protected override async showDiff(value: string) {
     return this.#openViewer(new DiffPager(value));
   }
-  async #openViewer(pager: DiffPager | AgentPane) {
+  async #openViewer(pager: DiffPager | AgentPane | Overview) {
     this.#signal.throwIfAborted();
     if (this.#dialog || this.#viewer) return;
     const pending = Promise.withResolvers<void>();
@@ -950,7 +1059,7 @@ export class Screen extends Terminal {
     this.#running = cancel;
     this.#failed = false;
     this.#offset = 0;
-    this.#append({ kind: "user", text: value });
+    if (value) this.#append({ kind: "user", text: value });
   }
   override finish() {
     this.#running = undefined;

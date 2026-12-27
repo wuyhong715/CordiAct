@@ -14,13 +14,20 @@ import { connect } from "./wire.ts";
 
 type Pending = ReturnType<typeof Promise.withResolvers<Dict>>;
 export type Notification = (method: string, params: Dict) => void;
-type Handler = (method: string, params: Dict) => Promise<Dict>;
+type Handler = (
+  method: string,
+  params: Dict,
+  signal: AbortSignal,
+) => Promise<Dict>;
 
 export class Client {
   #next = 0;
   #closed?: Error;
+  #cancellation = new AbortController();
+  readonly closed = this.#cancellation.signal;
   #pending = new Map<number | string, Pending>();
   #wire: Wire;
+  #inbound = new Map<unknown, AbortController>();
   #disconnected = Promise.withResolvers<Error>();
   readonly disconnected = this.#disconnected.promise;
   onMessage: Notification = () => {};
@@ -44,8 +51,11 @@ export class Client {
     const client = new Client(
       await connect(endpoint, signal, tokenEnv, timeout),
     );
+    return client.initialize(name, timeout);
+  }
+  async initialize(name: string, timeout = 10_000) {
     try {
-      client.info = await client.call(
+      this.info = await this.call(
         "initialize",
         {
           clientInfo: { name, version: assets.version },
@@ -56,10 +66,10 @@ export class Client {
         },
         timeout,
       );
-      client.send({ method: "initialized" });
-      return client;
+      this.send({ method: "initialized" });
+      return this;
     } catch (e) {
-      client.close();
+      this.close();
       throw e;
     }
   }
@@ -88,10 +98,14 @@ export class Client {
     }
   }
   async #request(id: unknown, method: string, params: Dict) {
+    if (this.#inbound.has(id)) throw Error("duplicate server request");
+    const cancel = new AbortController();
+    this.#inbound.set(id, cancel);
     let reply: Dict;
     try {
       let result: Dict;
-      if (this.onRequest) result = await this.onRequest(method, params);
+      if (this.onRequest)
+        result = await this.onRequest(method, params, cancel.signal);
       else if (method === "mcpServer/elicitation/request")
         result = { action: "cancel", content: null, _meta: null };
       else
@@ -111,7 +125,8 @@ export class Client {
         },
       };
     }
-    if (!this.#closed) this.send(reply);
+    if (this.#inbound.get(id) === cancel) this.#inbound.delete(id);
+    if (!this.#closed && !cancel.signal.aborted) this.send(reply);
   }
   async #receive() {
     try {
@@ -121,8 +136,13 @@ export class Client {
         if (m.method != null) {
           const method = string(m.method),
             params = object(m.params ?? {});
-          if (m.id == null) this.onMessage(method, params);
-          else
+          if (m.id == null) {
+            if (method === "serverRequest/resolved") {
+              this.#inbound.get(params.requestId)?.abort();
+              this.#inbound.delete(params.requestId);
+            }
+            this.onMessage(method, params);
+          } else
             void this.#request(m.id, method, params).catch((e) =>
               this.close(e),
             );
@@ -151,8 +171,11 @@ export class Client {
   close(reason: Error = aborted()) {
     if (this.#closed) return;
     this.#closed = reason;
+    this.#cancellation.abort(reason);
     for (const pending of this.#pending.values()) pending.reject(reason);
     this.#pending.clear();
+    for (const cancel of this.#inbound.values()) cancel.abort();
+    this.#inbound.clear();
     this.#disconnected.resolve(reason);
     this.#wire.close();
   }

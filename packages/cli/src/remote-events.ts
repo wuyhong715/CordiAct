@@ -130,6 +130,7 @@ export class RemoteTurn {
     readonly thread: string,
     readonly id: string,
     readonly emit: (e: ThreadEvent) => void,
+    private readonly ui?: import("./terminal.ts").Terminal,
   ) {}
   #next() {
     return "item_" + this.#n++;
@@ -283,12 +284,35 @@ export class RemoteTurn {
     const turn = p.turn as Turn | undefined;
     if ((p.turnId ?? turn?.id ?? this.id) !== this.id) return;
     switch (method) {
+      case "item/agentMessage/delta":
+        this.ui?.delta(string(p.delta));
+        break;
+      case "item/commandExecution/outputDelta": {
+        const item = this.#open.get(string(p.itemId));
+        if (item) this.ui?.commandDelta(item.id, string(p.delta));
+        break;
+      }
+      case "item/plan/delta":
+        this.ui?.plan({
+          type: "delta",
+          id: string(p.itemId),
+          text: string(p.delta),
+        });
+        break;
       case "turn/started":
         if (!this.#started) this.emit({ type: "turn.started" });
         this.#started = true;
         break;
       case "item/started":
       case "item/completed":
+        if (this.ui && record(p.item) && p.item.type === "plan") {
+          const id = string(p.item.id);
+          this.ui.plan(
+            method === "item/started"
+              ? { type: "start", id }
+              : { type: "complete", id, text: string(p.item.text) },
+          );
+        }
         this.#item(p.item as ThreadItem, method === "item/completed");
         break;
       case "rawResponseItem/completed":

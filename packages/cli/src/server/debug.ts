@@ -1,41 +1,12 @@
 // Port of OpenAI Codex rust-v0.180.0 app-server-test-client/src/lib.rs.
 // The trace is taken from the actual v2 transport, not synthesized from a
 // model response. A private duplex stream avoids opening a listener.
-import { PassThrough } from "node:stream";
-import { assets, object, string, aborted, type Dict } from "@cordiact/agent";
+import { pair } from "./duplex.ts";
+import { assets, object, string, type Dict } from "@cordiact/agent";
 import type { Args } from "../args.ts";
 import { Client } from "./client.ts";
 import { connected } from "./index.ts";
-import { MAX_FRAME, type Wire } from "./connection.ts";
 
-function pair() {
-  const requests = new PassThrough({ objectMode: true });
-  const replies = new PassThrough({ objectMode: true });
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    requests.end();
-    replies.end();
-  };
-  const wire = (
-    messages: PassThrough,
-    output: PassThrough,
-    prefix: string,
-  ): Wire => ({
-    messages,
-    close,
-    send(data) {
-      if (closed) throw aborted();
-      if (Buffer.byteLength(data) > MAX_FRAME)
-        throw Error("app-server frame exceeds 64 MiB");
-      const pretty = JSON.stringify(JSON.parse(data), null, 2);
-      process.stdout.write(pretty.replace(/^/gm, prefix + " ") + "\n");
-      output.write(data);
-    },
-  });
-  return [wire(replies, requests, ">"), wire(requests, replies, "<")] as const;
-}
 const defaultFields = (fields: string) =>
   Object.fromEntries(fields.split(/\s+/).map((key) => [key, null]));
 
@@ -44,7 +15,7 @@ export async function sendMessage(
   binary: string,
   signal: AbortSignal,
 ) {
-  const [local, remote] = pair();
+  const [local, remote] = pair(true);
   const client = new Client(local, true);
   const stop = () => client.close();
   signal.throwIfAborted();

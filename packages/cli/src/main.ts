@@ -13,8 +13,6 @@ import {
   listSessions,
   findSession,
   object,
-  reviewTarget,
-  type ReviewTarget,
   System,
   moveSession,
   type Resume,
@@ -22,7 +20,9 @@ import {
   type Settings,
 } from "@cordiact/agent";
 import { completion, modelCatalog } from "./release.ts";
+import { reviewArgs, slashReview } from "./review.ts";
 import { remote } from "./remote.ts";
+import { workspace } from "./remote-workspace.ts";
 import { daemon } from "./server/daemon.ts";
 import { localSocket } from "./server/wire.ts";
 import {
@@ -121,29 +121,6 @@ async function lastMessage(path: string, value: string) {
   } finally {
     await file.close();
   }
-}
-
-function reviewArgs(
-  input: string,
-  base?: string,
-  commit?: string,
-  title?: string,
-): ReviewTarget {
-  if (base != null) return reviewTarget({ type: "baseBranch", branch: base });
-  if (commit != null)
-    return reviewTarget({ type: "commit", sha: commit, title });
-  return input.trim()
-    ? reviewTarget({ type: "custom", instructions: input })
-    : { type: "uncommittedChanges" };
-}
-
-function slashReview(input: string) {
-  const rest = input.trim().slice("/review".length).trim();
-  if (rest === "--uncommitted") return reviewArgs("");
-  if (/^--base(\s|$)/.test(rest)) return reviewArgs("", rest.slice(6));
-  if (/^--commit(\s|$)/.test(rest))
-    return reviewArgs("", undefined, rest.slice(8));
-  return reviewArgs(rest);
 }
 
 async function start(
@@ -634,7 +611,7 @@ async function main() {
     return exportBindings(args);
   const binary = process.env.CORDIACT_SYSTEM;
   if (!binary) throw Error("请通过 cordiact 启动程序运行");
-  args.root = await realpath(args.root);
+  if (!args.v.remote) args.root = await realpath(args.root);
   const controller = new AbortController();
   if (args.command === "exec-server") {
     const stop = () => controller.abort();
@@ -651,6 +628,7 @@ async function main() {
   if (
     ![
       "chat",
+      "agents",
       "debug",
       "review",
       "resume",
@@ -735,12 +713,22 @@ async function main() {
     if (
       !args.v.remote &&
       !args.v["no-daemon"] &&
-      ["queue", "archive", "unarchive", "delete"].includes(args.command)
+      ["queue", "archive", "unarchive", "delete", "agents"].includes(
+        args.command,
+      )
     ) {
       const path = localSocket();
       if (await lstat(path).catch(() => undefined))
         args.v.remote = "unix://" + path;
     }
+    if (args.command === "agents" || (args.interactive && args.v.remote))
+      return await workspace(
+        args,
+        binary,
+        terminal,
+        controller.signal,
+        lastMessage,
+      );
     if (args.v.remote)
       return await remote(
         args,

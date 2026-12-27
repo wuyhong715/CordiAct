@@ -84,13 +84,23 @@ export async function runRemoteTurn(
   threadId: string,
   params: Dict,
   signal: AbortSignal,
+  options?: {
+    method?: "review/start" | "thread/compact/start" | "thread/shellCommand";
+    attach?: string;
+    early?: [string, Dict][];
+    ready?: (id: string) => void;
+  },
 ) {
   // The response and first notification can occupy the same socket read.
   // Do not attach a turn to another client's submission on this thread.
   let turn: RemoteTurn | undefined;
-  const early: [string, Dict][] = [];
+  const early: [string, Dict][] = options?.early ?? [];
+  const announced = Promise.withResolvers<string>();
   const previous = client.onMessage;
   client.onMessage = (method, p) => {
+    previous(method, p);
+    if (method === "turn/started" && p.threadId === threadId && p.turn)
+      announced.resolve(string(object(p.turn).id));
     if (turn) turn.handle(method, p);
     else if (early.length < 4096) early.push([method, p]);
     else throw Error("too many notifications before turn/start");
@@ -102,29 +112,60 @@ export async function runRemoteTurn(
         .catch(() => client.close());
   };
   let timeout: NodeJS.Timeout | undefined;
+  let announcementTimeout: NodeJS.Timeout | undefined;
   const stop = () => {
     interrupt();
     timeout = setTimeout(() => client.close(aborted()), 4000);
   };
   signal.addEventListener("abort", stop, { once: true });
+  let onDisconnect: (() => void) | undefined;
   try {
     signal.throwIfAborted();
-    const response = await client.call("turn/start", { ...params, threadId });
-    const id = string(object(response.turn).id);
-    turn = new RemoteTurn(threadId, id, (e) => terminal.event(e));
+    const response = options?.attach
+      ? undefined
+      : await client.call(options?.method ?? "turn/start", {
+          ...params,
+          threadId,
+        });
+    // Detach this turn's waiter when it finishes. Long-lived terminal
+    // sessions must not keep every closed turn until the socket closes.
+    client.closed.throwIfAborted();
+    const disconnected = new Promise<never>((_, reject) => {
+      onDisconnect = () => reject(client.closed.reason);
+      client.closed.addEventListener("abort", onDisconnect, { once: true });
+    });
+    const id =
+      options?.attach ??
+      (response?.turn
+        ? string(object(response.turn).id)
+        : await Promise.race([
+            announced.promise,
+            disconnected,
+            new Promise<never>((_, reject) => {
+              announcementTimeout = setTimeout(
+                () => reject(Error("turn/started timed out")),
+                15000,
+              );
+            }),
+          ]));
+    turn = new RemoteTurn(
+      threadId,
+      id,
+      (e) => terminal.event(e),
+      options ? terminal : undefined,
+    );
+    options?.ready?.(id);
+    if (options?.attach) turn.handle("turn/started", { turn: { id } });
     if (signal.aborted) interrupt();
-    const done = Promise.race([
-      turn.completion.promise,
-      client.disconnected.then((e) => {
-        throw e;
-      }),
-    ]);
+    const done = Promise.race([turn.completion.promise, disconnected]);
     for (const [method, p] of early) turn.handle(method, p);
     early.length = 0;
     return await done;
   } finally {
     signal.removeEventListener("abort", stop);
     clearTimeout(timeout);
+    clearTimeout(announcementTimeout);
+    if (onDisconnect) client.closed.removeEventListener("abort", onDisconnect);
     client.onMessage = previous;
   }
 }
@@ -234,7 +275,6 @@ export async function remote(
   const settings: { model?: string; effort?: string } = saved
     ? {}
     : remoteSettings(args);
-  if (args.interactive) throw Error("此构建尚未接入交互式远程会话");
   const prompt = saved ? "" : await readPrompt(args);
   const connecting = new AbortController();
   const stop = () => connecting.abort();

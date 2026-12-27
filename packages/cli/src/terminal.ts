@@ -27,6 +27,12 @@ import {
 } from "@cordiact/agent";
 import type { Args } from "./args.ts";
 import { agentListing } from "./tui/agents.ts";
+import {
+  taskName,
+  statusName,
+  type Task,
+  type OverviewAction,
+} from "./tui/overview.ts";
 import { terminalInput } from "./elicitation.ts";
 import type { McpInput } from "@cordiact/agent";
 import { gitDiff } from "./git-diff.ts";
@@ -129,7 +135,79 @@ export function sideCommand(input: string) {
   return /^\/(?:side|btw)(?:\s+([\s\S]*))?$/.exec(input.trim());
 }
 
+export type SessionView = {
+  id: string;
+  title?: string | null;
+  root: string;
+  model: string;
+  effort?: string | null;
+  policy: string;
+  fullAccess: boolean;
+  plan: boolean;
+  steer?: (value: string) => Promise<void>;
+};
+export type ReplayBlock = {
+  kind: "user" | "assistant" | "notice" | "plan" | "error" | "tool";
+  text: string;
+};
+export type Choice = { label: string; hint?: string; value: string };
+
 export class Terminal implements Interaction {
+  protected remoteState?: SessionView;
+  #restored?: string;
+  editDraft(value: string) {
+    this.#restored = value;
+  }
+  remoteHeader(view: SessionView, replay?: ReplayBlock[]) {
+    this.remoteState = view;
+    if (replay) {
+      this.notice(
+        "CordiAct  ·  " +
+          line(view.model) +
+          "  ·  " +
+          line(view.root) +
+          "  ·  " +
+          line(view.policy),
+      );
+      for (const block of replay)
+        this.notice((block.kind === "user" ? "› " : "  ") + safe(block.text));
+    }
+  }
+  async choose(
+    title: string,
+    choices: Choice[],
+    signal: AbortSignal,
+    _current?: string,
+  ) {
+    const labels = choices.map(
+      (c) => line(c.label) + (c.hint ? "  ·  " + line(c.hint) : ""),
+    );
+    const answer = await this.ask(title, labels, signal);
+    if (!answer) return;
+    return choices[labels.indexOf(answer)]?.value;
+  }
+  async overview(
+    tasks: Task[],
+    signal: AbortSignal,
+    _current?: string,
+    _refresh?: () => Promise<Task[]>,
+  ): Promise<OverviewAction | undefined> {
+    const answer = await this.choose(
+      "代理指挥中心",
+      [
+        ...tasks.map((t) => ({
+          label: taskName(t),
+          hint: statusName(t) + " · " + t.thread.cwd,
+          value: t.thread.id,
+        })),
+        { label: "新建任务", value: "new" },
+      ],
+      signal,
+    );
+    if (answer === "new") return { type: "new" };
+    const task = tasks.find((t) => t.thread.id === answer);
+    if (task) return { type: "open", task };
+  }
   readonly args: Args;
   readonly color: boolean;
   #partial = false;
@@ -182,7 +260,10 @@ export class Terminal implements Interaction {
     this.proposal = undefined;
   }
   finish() {}
-  close() {}
+  #inputCancel?: AbortController;
+  close() {
+    this.#inputCancel?.abort();
+  }
   protected account(event: ThreadEvent) {
     if (event.type === "turn.completed") {
       this.inputTokens += event.usage.input_tokens;
@@ -237,13 +318,24 @@ export class Terminal implements Interaction {
     return true;
   }
   async implementation(agent: Agent, signal: AbortSignal) {
+    const { options } = agent.state;
+    return this.implementationChoice(
+      !!options.planMode,
+      !!options.side,
+      signal,
+    );
+  }
+  async implementationChoice(
+    plan: boolean,
+    side: boolean,
+    signal: AbortSignal,
+  ) {
     const markdown = this.proposal;
     this.proposal = undefined;
-    const { options } = agent.state;
-    if (!options.planMode || !markdown?.trim() || !this.canOfferPlan()) return;
+    if (!plan || !markdown?.trim() || !this.canOfferPlan()) return;
     const keep = "在当前会话执行";
     const fresh = "只带方案到新会话执行";
-    const choices = [keep, ...(!options.side ? [fresh] : []), "继续规划"];
+    const choices = [keep, ...(!side ? [fresh] : []), "继续规划"];
     const answer = await this.question(
       "是否执行这份方案？",
       choices,
@@ -251,7 +343,7 @@ export class Terminal implements Interaction {
       true,
     );
     if (answer === keep) return { fresh: false, markdown };
-    if (!options.side && answer === fresh) return { fresh: true, markdown };
+    if (!side && answer === fresh) return { fresh: true, markdown };
   }
   commandDelta(_id: string, delta: string) {
     process.stderr.write(safe(delta));
@@ -359,6 +451,7 @@ export class Terminal implements Interaction {
     if (!this.args.interactive) return;
     signal?.throwIfAborted();
     const local = new AbortController();
+    this.#inputCancel = local;
     const combined = signal
       ? AbortSignal.any([signal, local.signal])
       : local.signal;
@@ -385,7 +478,13 @@ export class Terminal implements Interaction {
       process.stderr.write("\x1b[?2004h");
     }
     try {
-      const answer = await rl.question(prompt, { signal: combined });
+      const reading = rl.question(prompt, { signal: combined });
+      if (!signal && this.#restored) {
+        // Restore as one edit, never inject control keys or submit input.
+        rl.write(line(this.#restored));
+        this.#restored = undefined;
+      }
+      const answer = await reading;
       if (pasted) {
         this.notice("已忽略粘贴的答复，请手动输入答复");
         return;
@@ -405,6 +504,7 @@ export class Terminal implements Interaction {
         process.stdin.off("keypress", guard);
         process.stderr.write("\x1b[?2004l");
       }
+      if (this.#inputCancel === local) this.#inputCancel = undefined;
       rl.close();
       process.stdin.pause();
     }
