@@ -1,52 +1,134 @@
-//! A small palette and a single stroke vocabulary, independent of system
-//! symbol fonts. Tiny-skia paints the same controls on the Debian X11 guest.
+//! Dual palettes and vector icons for Iced's software renderer. Color is
+//! resolved at draw time, so existing widgets survive theme changes.
 use canvas::{Geometry, LineCap, LineJoin, Path, Stroke};
 use iced::{
     Alignment, Border, Color, Element, Font, Point, Rectangle, Renderer, Theme, color, font, mouse,
-    widget::{self, button, canvas, container, row, text},
+    widget::{self, button, canvas, container, row, scrollable, text, text_input, tooltip},
 };
 
 use crate::Msg;
 pub type Ui<'a> = Element<'a, Msg>;
-pub const NAV: Color = color!(0x162630);
-pub const SELECT: Color = color!(0x2b444d);
-pub const NAV_TEXT: Color = color!(0xd5e2e5);
-pub const NAV_DIM: Color = color!(0x9bb0b7);
-pub const BRAND: Color = color!(0x76e3c1);
-pub const GREEN: Color = color!(0x096954);
-pub const PALE: Color = color!(0xe4f4ec);
-pub const PAPER: Color = color!(0xf7f9f9);
-pub const INK: Color = color!(0x172a33);
-pub const DIM: Color = color!(0x576b74);
-pub const EDGE: Color = color!(0xdce4e6);
-pub const RED: Color = color!(0xae3b35);
-pub const AMBER: Color = color!(0x965519);
-pub const WHITE: Color = Color::WHITE;
+
+#[derive(Clone, Copy)]
+pub struct Paint(Color, Color);
+impl Paint {
+    pub fn get(self, theme: &Theme) -> Color {
+        if theme.extended_palette().is_dark {
+            self.1
+        } else {
+            self.0
+        }
+    }
+}
+pub const CLEAR: Paint = Paint(Color::TRANSPARENT, Color::TRANSPARENT);
+pub const PAPER: Paint = Paint(color!(0xfdfdfb), color!(0x181b1c));
+pub const PANEL: Paint = Paint(Color::WHITE, color!(0x242829));
+pub const NAV: Paint = Paint(color!(0xf2f4f0), color!(0x111415));
+pub const SELECT: Paint = Paint(color!(0xe5ebe5), color!(0x292f30));
+pub const HOVER: Paint = Paint(color!(0xedf1ed), color!(0x313839));
+pub const INK: Paint = Paint(color!(0x1c2b27), color!(0xf3f6f4));
+pub const BODY: Paint = Paint(color!(0x35433f), color!(0xd9dfdc));
+pub const DIM: Paint = Paint(color!(0x5f6c67), color!(0xa4b0ac));
+pub const EDGE: Paint = Paint(color!(0xe1e6df), color!(0x333b3b));
+pub const HAIRLINE: Paint = Paint(color!(0xcbd4cd), color!(0x485350));
+pub const GREEN: Paint = Paint(color!(0x09684e), color!(0x7de0b7));
+pub const PALE: Paint = Paint(color!(0xdff2e8), color!(0x203f36));
+pub const PRIMARY: Paint = Paint(color!(0x0b7257), color!(0x80e3bf));
+pub const ON_PRIMARY: Paint = Paint(Color::WHITE, color!(0x102d24));
+pub const RED: Paint = Paint(color!(0xad3735), color!(0xff9b96));
+pub const ROSE: Paint = Paint(color!(0xfcebe8), color!(0x482929));
+pub const AMBER: Paint = Paint(color!(0x915113), color!(0xffc785));
+pub const HONEY: Paint = Paint(color!(0xfff2dc), color!(0x44341f));
+pub const BLUE: Paint = Paint(color!(0x365b98), color!(0x9abffb));
+pub const SKY: Paint = Paint(color!(0xeaf1fd), color!(0x223449));
+pub const SELECTION: Paint = Paint(color!(0xb6e5d1), color!(0x315f51));
+// Both faces are distributed by Debian on CordiHost. Explicit selection keeps
+// fallback bitmap fonts from taking over code on font-rich desktops.
+pub const UI_FONT: Font = Font::with_name("WenQuanYi Micro Hei");
+pub const MONO: Font = Font::with_name("DejaVu Sans Mono");
 pub const BOLD: Font = Font {
     weight: font::Weight::Bold,
     ..Font::DEFAULT
 };
 
-pub fn surface(bg: Color, edge: Color, r: f32) -> container::Style {
-    container::Style {
-        background: Some(bg.into()),
-        border: Border {
-            color: edge,
-            width: if edge == Color::TRANSPARENT { 0. } else { 1. },
-            radius: r.into(),
-        },
+pub fn outline(color: Color, radius: f32) -> Border {
+    Border {
+        color,
+        width: if color == Color::TRANSPARENT { 0. } else { 1. },
+        radius: radius.into(),
+    }
+}
+pub fn surface(bg: Paint, edge: Paint, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |theme| container::Style {
+        background: Some(bg.get(theme).into()),
+        border: outline(edge.get(theme), radius),
+        text_color: Some(INK.get(theme)),
         ..Default::default()
     }
 }
-pub fn block(bg: Color) -> container::Style {
-    surface(bg, Color::TRANSPARENT, 0.)
+pub fn block(bg: Paint) -> impl Fn(&Theme) -> container::Style {
+    surface(bg, CLEAR, 0.)
 }
-pub fn label<'a>(s: impl Into<String>, px: f32, fg: Color) -> widget::Text<'a> {
+pub fn label<'a>(s: impl Into<String>, px: f32, fg: Paint) -> widget::Text<'a> {
     text(s.into())
         .size(px)
-        .color(fg)
+        .style(move |t| text::Style {
+            color: Some(fg.get(t)),
+        })
         .wrapping(text::Wrapping::WordOrGlyph)
 }
+pub fn shortened(s: &str, count: usize) -> String {
+    if s.chars().nth(count).is_none() {
+        s.to_owned()
+    } else {
+        format!("{}…", s.chars().take(count).collect::<String>())
+    }
+}
+pub fn code(s: impl Into<String>) -> widget::Text<'static> {
+    label(s, 14., BODY).font(MONO).line_height(1.55)
+}
+pub fn rule() -> Ui<'static> {
+    container(widget::space())
+        .width(iced::Fill)
+        .height(1)
+        .style(block(EDGE))
+        .into()
+}
+pub fn tag<'a>(s: impl Into<String>, fg: Paint, bg: Paint) -> Ui<'a> {
+    container(label(s, 12., fg))
+        .padding([4, 8])
+        .style(surface(bg, CLEAR, 6.))
+        .into()
+}
+pub fn input_style(t: &Theme, status: text_input::Status) -> text_input::Style {
+    let edge = match status {
+        text_input::Status::Focused { .. } => PRIMARY,
+        _ => HAIRLINE,
+    };
+    text_input::Style {
+        background: PANEL.get(t).into(),
+        border: outline(edge.get(t), 9.),
+        icon: DIM.get(t),
+        value: INK.get(t),
+        placeholder: DIM.get(t),
+        selection: SELECTION.get(t),
+    }
+}
+pub fn scroll_style(t: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let active = matches!(
+        status,
+        scrollable::Status::Hovered {
+            is_vertical_scrollbar_hovered: true,
+            ..
+        } | scrollable::Status::Dragged { .. }
+    );
+    let mut style = scrollable::default(t, status);
+    style.vertical_rail.background = None;
+    style.vertical_rail.scroller.background = if active { DIM } else { HAIRLINE }.get(t).into();
+    style.vertical_rail.scroller.border.radius = 8.into();
+    style
+}
+
 #[derive(Clone, Copy)]
 pub enum Tone {
     Primary,
@@ -56,45 +138,56 @@ pub enum Tone {
     Nav,
     Selected,
     Stop,
-    Outline,
+    Flat,
 }
 impl Tone {
-    fn colors(self) -> (Color, Color, Color, Color) {
-        let none = Color::TRANSPARENT;
+    pub fn fg(self) -> Paint {
         match self {
-            Self::Primary => (GREEN, color!(0x04513e), WHITE, none),
-            Self::Quiet => (none, color!(0xe8eeee), DIM, none),
-            Self::Light => (WHITE, color!(0xf0f7f4), INK, EDGE),
-            Self::Active => (PALE, color!(0xd4eee4), GREEN, none),
-            Self::Nav => (none, SELECT, NAV_TEXT, none),
-            Self::Selected => (SELECT, color!(0x34545e), WHITE, none),
-            Self::Stop => (color!(0xffeeea), color!(0xfdded6), RED, none),
-            Self::Outline => (none, SELECT, BRAND, color!(0x3d6b6c)),
+            Self::Primary => ON_PRIMARY,
+            Self::Quiet => DIM,
+            Self::Light | Self::Flat => INK,
+            Self::Active | Self::Selected => GREEN,
+            Self::Nav => BODY,
+            Self::Stop => RED,
+        }
+    }
+    fn colors(self) -> (Paint, Paint, Paint) {
+        match self {
+            Self::Primary => (PRIMARY, Paint(color!(0x085a44), color!(0xa2edd0)), CLEAR),
+            Self::Quiet | Self::Flat => (CLEAR, HOVER, CLEAR),
+            Self::Light => (PANEL, HOVER, EDGE),
+            Self::Active => (PALE, Paint(color!(0xcde9dc), color!(0x2a5045)), CLEAR),
+            Self::Nav => (CLEAR, SELECT, CLEAR),
+            Self::Selected => (Paint(color!(0xd8ebe1), color!(0x213f35)), PALE, CLEAR),
+            Self::Stop => (ROSE, Paint(color!(0xfadbd6), color!(0x5c3333)), CLEAR),
         }
     }
 }
 pub fn style(tone: Tone) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, state| {
-        let (mut bg, hover, mut fg, edge) = tone.colors();
-        match state {
-            button::Status::Hovered | button::Status::Pressed => bg = hover,
-            button::Status::Disabled => {
-                fg = color!(0x76898c);
-                bg = color!(0xe6ecec);
-            }
-            _ => {}
-        }
+    move |theme, state| {
+        let (base, hover, edge) = tone.colors();
+        let (bg, fg) = match state {
+            button::Status::Hovered => (hover, tone.fg()),
+            button::Status::Pressed => (hover, tone.fg()),
+            button::Status::Disabled => (SELECT, DIM),
+            _ => (base, tone.fg()),
+        };
+        let edge = if matches!(state, button::Status::Pressed) {
+            fg.get(theme).scale_alpha(0.4)
+        } else {
+            edge.get(theme)
+        };
         button::Style {
-            background: Some(bg.into()),
-            text_color: fg,
-            border: surface(bg, edge, 8.).border,
+            background: Some(bg.get(theme).into()),
+            text_color: fg.get(theme),
+            border: outline(edge, 8.),
             ..Default::default()
         }
     }
 }
 pub fn btn<'a>(s: impl Into<String>, tone: Tone, msg: Msg) -> widget::Button<'a, Msg> {
     button(text(s.into()).size(14))
-        .padding([8, 13])
+        .padding([8, 12])
         .style(style(tone))
         .on_press(msg)
 }
@@ -104,19 +197,51 @@ pub fn item<'a>(
     tone: Tone,
     msg: Msg,
 ) -> widget::Button<'a, Msg> {
-    let (_, _, fg, _) = tone.colors();
     button(
-        row![icon(glyph, 17., fg), text(s.into()).size(14)]
+        row![icon(glyph, 17., tone.fg()), text(s.into()).size(14)]
             .align_y(Alignment::Center)
-            .spacing(9),
+            .spacing(8),
     )
-    .padding([9, 11])
+    .padding([8, 11])
     .style(style(tone))
     .on_press(msg)
+}
+pub fn hint<'a>(content: impl Into<Ui<'a>>, tip: impl Into<String>) -> Ui<'a> {
+    tooltip(content, label(tip, 12., PAPER), tooltip::Position::Bottom)
+        .padding(7)
+        .gap(6)
+        .snap_within_viewport(true)
+        .delay(std::time::Duration::from_millis(480))
+        .style(surface(INK, CLEAR, 6.))
+        .into()
+}
+pub fn tool<'a>(g: Glyph, tip: impl Into<String>, m: Msg) -> Ui<'a> {
+    hint(
+        button(icon(g, 18., BODY))
+            .padding(8)
+            .style(style(Tone::Quiet))
+            .on_press(m),
+        tip,
+    )
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Glyph {
     Mark,
+    Sun,
+    Moon,
+    Panel,
+    Down,
+    Pencil,
+    Copy,
+    Branch,
+    Model,
+    Shield,
+    Run,
+    Pin,
+    Settings,
+    Slash,
+    UpRight,
+    Minus,
     Plus,
     Folder,
     Chat,
@@ -139,13 +264,13 @@ pub enum Glyph {
     Help,
     Terminal,
 }
-struct Drawing(Glyph, Color);
+struct Drawing(Glyph, Paint);
 #[derive(Default)]
 struct GeometryState {
     cache: canvas::Cache,
     key: std::cell::Cell<Option<(Glyph, Color)>>,
 }
-pub fn icon<'a>(glyph: Glyph, size: f32, fg: Color) -> Ui<'a> {
+pub fn icon<'a>(glyph: Glyph, size: f32, fg: Paint) -> Ui<'a> {
     canvas(Drawing(glyph, fg)).width(size).height(size).into()
 }
 impl canvas::Program<Msg> for Drawing {
@@ -154,11 +279,12 @@ impl canvas::Program<Msg> for Drawing {
         &self,
         state: &Self::State,
         renderer: &Renderer,
-        _: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let key = (self.0, self.1);
+        let fg = self.1.get(theme);
+        let key = (self.0, fg);
         if state.key.replace(Some(key)) != Some(key) {
             state.cache.clear();
         }
@@ -167,7 +293,7 @@ impl canvas::Program<Msg> for Drawing {
             let p = Point::new;
             let stroke = Stroke::default()
                 .with_width(1.75)
-                .with_color(self.1)
+                .with_color(fg)
                 .with_line_cap(LineCap::Round)
                 .with_line_join(LineJoin::Round);
             let chain = |pts: &[(f32, f32)]| {
@@ -181,6 +307,110 @@ impl canvas::Program<Msg> for Drawing {
             let mut line = |pts: &[(f32, f32)]| f.stroke(&chain(pts), stroke);
             use Glyph::*;
             match self.0 {
+                Sun => {
+                    for i in 0..8 {
+                        let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                        let (y, x) = angle.sin_cos();
+                        line(&[
+                            (12. + x * 7.6, 12. + y * 7.6),
+                            (12. + x * 10., 12. + y * 10.),
+                        ]);
+                    }
+                    f.stroke(&Path::circle(p(12., 12.), 4.5), stroke);
+                }
+                Moon => f.stroke(
+                    &Path::new(|b| {
+                        b.move_to(p(20.8, 14.3));
+                        b.bezier_curve_to(p(15., 17.), p(7., 11.), p(10., 3.));
+                        b.bezier_curve_to(p(-3., 6.), p(6., 26.), p(17., 19.5));
+                        b.quadratic_curve_to(p(20., 17.8), p(20.8, 14.3));
+                    }),
+                    stroke,
+                ),
+                Panel => {
+                    line(&[(3., 4.), (21., 4.), (21., 20.), (3., 20.), (3., 4.)]);
+                    line(&[(9., 4.), (9., 20.)]);
+                }
+                Down => line(&[(6., 9.), (12., 15.), (18., 9.)]),
+                Pencil => {
+                    line(&[(20., 13.), (20., 20.), (4., 20.), (4., 4.), (11., 4.)]);
+                    line(&[
+                        (9., 15.),
+                        (10., 11.),
+                        (18., 3.),
+                        (21., 6.),
+                        (13., 14.),
+                        (9., 15.),
+                    ]);
+                }
+                Copy => {
+                    line(&[(8., 8.), (20., 8.), (20., 21.), (8., 21.), (8., 8.)]);
+                    line(&[(4., 16.), (4., 3.), (15., 3.)]);
+                }
+                Branch => {
+                    line(&[(6., 8.), (6., 16.)]);
+                    line(&[(6., 15.), (10., 12.), (15., 12.), (18., 9.), (18., 8.)]);
+                    for (x, y) in [(6., 5.), (18., 5.), (6., 19.)] {
+                        f.stroke(&Path::circle(p(x, y), 2.6), stroke);
+                    }
+                }
+                Model => {
+                    line(&[(5., 5.), (19., 5.), (19., 19.), (5., 19.), (5., 5.)]);
+                    line(&[(9., 9.), (15., 9.), (15., 15.), (9., 15.), (9., 9.)]);
+                    for i in [9., 15.] {
+                        line(&[(i, 2.), (i, 5.)]);
+                        line(&[(i, 19.), (i, 22.)]);
+                        line(&[(2., i), (5., i)]);
+                        line(&[(19., i), (22., i)]);
+                    }
+                }
+                Shield => {
+                    line(&[
+                        (12., 2.),
+                        (20., 5.),
+                        (20., 13.),
+                        (17., 18.),
+                        (12., 22.),
+                        (7., 18.),
+                        (4., 13.),
+                        (4., 5.),
+                        (12., 2.),
+                    ]);
+                    line(&[(8.5, 11.), (11., 14.), (15.5, 9.)]);
+                }
+                Run => line(&[(6., 3.5), (20., 12.), (6., 20.5), (6., 3.5)]),
+                Pin => {
+                    line(&[(3., 21.), (9., 15.)]);
+                    line(&[
+                        (4., 10.),
+                        (10., 9.),
+                        (15., 4.),
+                        (15., 2.),
+                        (22., 9.),
+                        (20., 9.),
+                        (15., 14.),
+                        (14., 20.),
+                        (4., 10.),
+                    ]);
+                }
+                Settings => {
+                    for (y, c) in [(6., 9.), (12., 16.), (18., 10.)] {
+                        line(&[(3., y), (c - 2., y)]);
+                        line(&[(c + 2., y), (21., y)]);
+                    }
+                    for (y, c) in [(6., 9.), (12., 16.), (18., 10.)] {
+                        f.stroke(&Path::circle(p(c, y), 2.), stroke);
+                    }
+                }
+                Slash => {
+                    line(&[(15., 6.), (9., 18.)]);
+                    f.stroke(&Path::circle(p(12., 12.), 9.5), stroke);
+                }
+                UpRight => {
+                    line(&[(5., 19.), (18., 6.)]);
+                    line(&[(7., 6.), (18., 6.), (18., 17.)]);
+                }
+                Minus => line(&[(5., 12.), (19., 12.)]),
                 Mark => {
                     f.stroke(
                         &chain(&[
@@ -197,7 +427,7 @@ impl canvas::Program<Msg> for Drawing {
                         &chain(&[(11.2, 8.8), (14.6, 12.), (11.2, 15.2)]),
                         stroke.with_width(2.5),
                     );
-                    f.fill(&Path::circle(p(19.6, 12.), 1.4), self.1);
+                    f.fill(&Path::circle(p(19.6, 12.), 1.4), fg);
                 }
                 Plus => {
                     line(&[(12., 4.), (12., 20.)]);
@@ -318,11 +548,8 @@ impl canvas::Program<Msg> for Drawing {
                     }
                 }
                 Check => line(&[(4., 12.), (10., 18.), (20., 6.)]),
-                Stop => f.fill(
-                    &chain(&[(5., 5.), (19., 5.), (19., 19.), (5., 19.)]),
-                    self.1,
-                ),
-                Dot => f.fill(&Path::circle(p(12., 12.), 7.), self.1),
+                Stop => f.fill(&chain(&[(5., 5.), (19., 5.), (19., 19.), (5., 19.)]), fg),
+                Dot => f.fill(&Path::circle(p(12., 12.), 7.), fg),
                 Chevron => line(&[(9., 5.), (16., 12.), (9., 19.)]),
                 Close => {
                     line(&[(5., 5.), (19., 19.)]);
@@ -338,7 +565,7 @@ impl canvas::Program<Msg> for Drawing {
                         (12., 13.),
                         (12., 14.),
                     ]);
-                    f.fill(&Path::circle(p(12., 17.5), 1.), self.1);
+                    f.fill(&Path::circle(p(12., 17.5), 1.), fg);
                     f.stroke(&Path::circle(p(12., 12.), 9.5), stroke);
                 }
                 Terminal => {

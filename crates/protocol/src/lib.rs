@@ -1,13 +1,19 @@
 #![forbid(unsafe_code)]
 //! The client protocol is distinct from the private agent channel.
+mod appearance;
 mod client;
 mod collaboration;
+mod commands;
 mod paths;
+mod timeline;
+pub use appearance::Appearance;
 pub use client::{Client, Link, Notice, input, open_browser};
 pub use collaboration::{
     Member, MemoryNote, MemoryStatus, TaskView, TeamMessage, TeamSignal, TeamView,
 };
+pub use commands::{command_prefix, match_actions};
 pub use paths::{Paths, private_dir, sibling};
+pub use timeline::{Activity, timeline};
 
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};

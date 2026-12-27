@@ -4,13 +4,19 @@
 
 **0.2.0-alpha.2** · [GitHub Actions 构建与验证](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) · [项目记忆与 Agent Team](docs/memory-and-teams.md) · [实现范围与限制](docs/alpha.md) · [Apache-2.0](LICENSE)
 
+[![浅色工作台，输入框下方可直接查看项目、搜索代码、阅读文件和查看变更](docs/images/workbench.png)](docs/images/workbench.png)
+
+打开项目即可输入任务。点击输入框内的模型名称选择推理路线，离线也能浏览和搜索代码。两端都可以按 `Ctrl+K` 搜索插件命令，按 `F4` 切换外观。
+
+[终端首页](docs/images/terminal-home.png) · [命令面板](docs/images/commands.png) · [阅读代码](docs/images/conversation.png) · [深色工作台](docs/images/dark.png) · [双端快捷键](docs/alpha.md#对话与快捷键)
+
 Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上下文、模型适配、工具、技能与双端动作由 TypeScript 插件提供。官方循环和社区循环使用[同一套 SDK](packages/sdk/src/index.ts)，更换循环无需重编底座或客户端。原 Android 项目已迁至 [CordiPure](https://github.com/wuyhong715/CordiPure)。
 
 | 终端 | 独立图形工作台 |
 | --- | --- |
 | [![终端中审阅 parser.py 的修改](docs/images/terminal.png)](docs/images/terminal.png) | [![工作台接管终端发起的任务，展示同一个修改](docs/images/approval.png)](docs/images/approval.png) |
 
-两端审阅相同的示例修复。终端截图来自[本地 XTerm 测试](tests/native.py)，使用离线的社区示例循环。工作台截图来自 [Linux ARM64 双端测试](https://github.com/wuyhong715/CordiAct/actions/runs/51984260790)，使用官方循环和本地模拟模型。两种循环都实际修改项目副本并运行单元测试。[查看工作台首页](docs/images/workbench.png) · [在 CordiHost 来宾内接管同一个回合](docs/cordihost.md#来宾实测)
+两端都在审阅 `parser.py` 的空行修复。[原生客户端测试](tests/native.py)分别驱动 XTerm 中的离线社区循环和工作台中的官方循环，后者使用本地模拟模型。两次都在项目副本上添加回归测试、修改文件并复验。[查看双端接管过程](docs/cordihost.md#来宾实测)
 
 ## 让新会话沿用项目经验，让队友分工协作
 

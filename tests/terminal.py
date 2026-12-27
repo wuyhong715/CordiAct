@@ -76,6 +76,47 @@ class Pty(unittest.TestCase):
         observer.wait(lambda v: v["plan"] == {"revision": "2", "text": "修复解析"})
         self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan", "plan"])
 
+    def test_palette_and_local_appearance(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        t = Terminal(p)
+        self.addCleanup(t.close)
+        t.ready()
+        monitor = Client(p, observe=True)
+        t.send("\x0b")  # Ctrl+K
+        t.ready("查找命令")
+        t.send("read\r")
+        t.drain(.35)
+        self.assertFalse(monitor.snapshot()["events"])
+        t.send("parser.py\r")
+        t.drain(.5)
+        monitor.wait(lambda v: not v["turn"] and any("def records" in e["text"] for e in v["events"]))
+        self.assertEqual(monitor.view["events"][0]["text"], "/read parser.py")
+        t.send("\x1b[15~")  # F5
+        t.ready("任务记录")
+        t.send("\x1b")
+        t.drain()
+        t.send("/set-plan Keep\x0b")
+        t.drain()
+        t.send("search\r")
+        t.ready("已有草稿")
+        t.send(" this draft\r")
+        t.drain(.45)
+        monitor.wait(lambda v: v["plan"]["text"] == "Keep this draft")
+        t.send("\x1bOS")  # F4
+        t.drain(.4)
+        self.assertEqual((p.state / "appearance").read_text().strip(), "dark")
+        self.assertIn(b"48;2;24;27;28", t.output)
+        t.send("\x04")
+        t.drain()
+        self.assertEqual(t.process.wait(timeout=3), 0)
+        monitor.wait(lambda v: not v["controller"])
+        other = Terminal(p)
+        self.addCleanup(other.close)
+        other.drain(.6)
+        self.assertIn(b"48;2;24;27;28", other.output)
+
     def test_memory_and_live_board_keys(self):
         from collaboration import board, submit
         p = Project()

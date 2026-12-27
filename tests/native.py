@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 
-from screen import capture
+from screen import capture, pixel, region_checksum
 from models import Fixture, repair_reply
 from sessions import BIN, Client, Project, PACKAGE, enable
 from terminal import Terminal
@@ -45,6 +45,15 @@ class Window:
         time.sleep(.35)
         x("mousemove", "--window", self.id, 225, 63)
 
+    def wait_pixel(self, left, top, color, seconds=8):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            value = pixel(left, top)
+            if value == color:
+                return
+            time.sleep(.1)
+        raise AssertionError(f"Expected {color:#08x} at ({left},{top}), got {value:#08x}")
+
     def submit(self, line):
         x("type", "--delay", 24, "--", line)
         x("key", "Return")
@@ -63,6 +72,105 @@ def pss(pid):
 
 
 class Handoff(unittest.TestCase):
+    def test_theme_sidebar_and_command_search(self):
+        """Visual state and action insertion on an unmodified offline project."""
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        gui = Window(p)
+        self.addCleanup(gui.close)
+        monitor = Client(p, observe=True)
+        monitor.wait(lambda v: v["controller"] == "gui")
+        shots = Path(os.environ.get("CORDIACT_SHOTS", "artifacts/screens")) / "workbench"
+        shots.mkdir(parents=True, exist_ok=True)
+        gui.wait_pixel(4, 280, 0xF2F4F0)
+        gui.wait_pixel(700, 80, 0xFDFDFB)
+        self.assertFalse(monitor.view["memory"]["enabled"])
+        self.assertEqual(monitor.view["memory"]["learn"], "off")
+        capture(shots / "welcome.png")
+        gui.click(844, 28)
+        gui.wait_pixel(4, 280, 0x111415)
+        gui.wait_pixel(700, 80, 0x181B1C)
+        capture(shots / "dark.png")
+        self.assertEqual((p.state / "appearance").read_text().strip(), "dark")
+        x("key", "ctrl+b")
+        gui.wait_pixel(4, 280, 0x181B1C)
+        x("key", "F4")
+        gui.wait_pixel(4, 280, 0xFDFDFB)
+        x("key", "ctrl+b")
+        gui.wait_pixel(4, 280, 0xF2F4F0)
+        # Account text must be painted on first entry, including areas
+        # previously left blank by the welcome screen.
+        gui.click(82, 565)
+        gui.wait_pixel(256, 137, 0xF2F4F0)
+        time.sleep(.4)
+        capture(shots / "account.png")
+        account = region_checksum(240, 208, 380, 58)
+        for color in (0x181B1C, 0xFDFDFB):
+            x("key", "F4")
+            gui.wait_pixel(700, 80, color)
+        self.assertEqual(account, region_checksum(240, 208, 380, 58))
+        # Wait for the actual page, not an assumed rendering delay. Software
+        # rendering can lag behind the session on small or busy machines.
+        x("key", "Escape")
+        gui.wait_pixel(18, 355, 0xD8EBE1)  # Current session selected
+        x("key", "ctrl+k")
+        gui.wait_pixel(639, 224, 0xDFF2E8)  # First command highlighted
+        capture(shots / "commands.png")
+        x("type", "--delay", 40, "read")
+        x("key", "Return")
+        gui.wait_pixel(18, 355, 0xD8EBE1)
+        self.assertFalse(monitor.snapshot()["events"])
+        gui.submit("parser.py")
+        monitor.wait(lambda v: not v["turn"] and any("def records" in e["text"] for e in v["events"]))
+        self.assertEqual(monitor.view["events"][0]["text"], "/read parser.py")
+        gui.wait_pixel(832, 270, 0xF2F4F0)  # File block
+        gui.wait_pixel(924, 548, 0x0B7257)  # Send available
+        capture(shots / "conversation.png")
+        x("key", "F5")
+        gui.wait_pixel(17, 213, 0xD8EBE1)  # Task log selected
+        capture(shots / "activity.png")
+        x("key", "Escape")
+        gui.wait_pixel(924, 548, 0x0B7257)
+        # Opening the palette with a real draft must not overwrite it.
+        x("type", "--delay", 40, "/set-plan Keep")
+        x("key", "ctrl+k")
+        gui.wait_pixel(639, 224, 0xDFF2E8)
+        x("key", "Down", "Return")
+        gui.wait_pixel(655, 63, 0xFFF2DC)  # Existing draft notice
+        gui.submit(" this draft")
+        monitor.wait(lambda v: v["plan"]["text"] == "Keep this draft")
+        self.assertIsNone(gui.process.poll())
+
+    def test_compact_review_requires_last_page_and_allows_denial(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        setup = Client(p)
+        setup.control("mode", mode="code")
+        setup.start("printf blocked > declined # " + "page " * 1900, "run")
+        pending = setup.pending()
+        self.assertGreater(len(pending["preview"]), 8192)
+        gui = Window(p)
+        self.addCleanup(gui.close)
+        gui.click(952, 27)
+        setup.wait(lambda v: v["controller"] == "gui")
+        x("windowsize", gui.id, 546, 390)
+        time.sleep(1.4)
+        shots = Path(os.environ.get("CORDIACT_SHOTS", "artifacts/screens")) / "workbench"
+        shots.mkdir(parents=True, exist_ok=True)
+        capture(shots / "compact-review.png")
+        # The first page of a long preview is never enough for approval.
+        gui.click(482, 360)
+        self.assertEqual(setup.pending()["operation"], pending["operation"])
+        self.assertFalse((p.ws / "declined").exists())
+        gui.click(386, 360)
+        result = setup.ended()
+        self.assertIn("拒绝", result["text"])
+        self.assertTrue(any(e["kind"] == "denied" and e["turn"] == result["turn"]
+                            for e in setup.view["events"]))
+        self.assertFalse((p.ws / "declined").exists())
+
     def test_memory_and_team_panels(self):
         """Exercise the native controls, including ephemeral controller-only notes."""
         from collaboration import board, submit
@@ -85,7 +193,7 @@ class Handoff(unittest.TestCase):
         self.addCleanup(gui.close)
         shots = Path(os.environ.get("CORDIACT_SHOTS", "artifacts/screens")) / "collaboration"
         shots.mkdir(parents=True, exist_ok=True)
-        gui.click(84, 345)
+        gui.click(84, 174)
         monitor.wait(lambda v: not v["turn"] and v["events"][-1]["text"].startswith("已查看或管理"))
         self.assertFalse(monitor.view.get("memory_notes"))
         time.sleep(1.8)
@@ -94,25 +202,34 @@ class Handoff(unittest.TestCase):
         self.assertIsNone(monitor.view["pending"])
         # Pin an automatically generated entry from the controller-only page.
         previous = monitor.view["events"][-1]["seq"]
-        gui.click(281, 545)
+        gui.click(795, 388)
         monitor.wait(lambda v: not v["turn"] and v["events"][-1]["seq"] != previous)
         import sqlite3
         with sqlite3.connect(p.state / "sessions.sqlite3") as db:
             self.assertEqual(db.execute("SELECT pinned FROM memories WHERE origin='user'").fetchone(), (1,))
-        x("key", "F3")
+        # Pinning and updating the setting keep this panel open.
         time.sleep(1.6)
-        gui.click(486, 248)
+        gui.click(405, 230)
         monitor.wait(lambda v: not v["turn"] and v["memory"]["learn"] == "off")
         self.assertTrue(monitor.view["memory"]["enabled"])
+        time.sleep(1.4)
+        self.assertFalse(monitor.snapshot().get("memory_notes"))
+        gui.click(797, 154)
+        capture(shots / "settings.png")
+        gui.click(797, 154)
         x("key", "F2")
-        time.sleep(.6)
+        gui.wait_pixel(17, 134, 0xD8EBE1)
         capture(shots / "plan.png")
-        gui.click(295, 224)
+        gui.click(887, 153)
         monitor.wait(lambda v: not v["turn"] and all(t["status"] == "done" for t in v["team"]["tasks"]))
         self.assertIn("def records", monitor.view["team"]["tasks"][0]["result"])
-        gui.click(84, 389)
-        time.sleep(.55)
+        gui.wait_pixel(899, 216, 0x0B7257)  # Filled end of the progress bar
         capture(shots / "team.png")
+        for left, active, name in ((341, 312, "members"), (409, 386, "messages"), (270, 247, "tasks")):
+            gui.click(left, 267)
+            gui.wait_pixel(active, 267, 0xDFF2E8)
+            capture(shots / f"{name}.png")
+        gui.click(84, 134)
         x("windowsize", gui.id, 546, 390)
         time.sleep(.6)
         capture(shots / "compact-team.png")
@@ -152,6 +269,11 @@ class Handoff(unittest.TestCase):
         monitor.wait(lambda v: v["controller"] == "tui")
         time.sleep(.6)
         capture(shots / "welcome.png")
+        x("key", "ctrl+k")
+        time.sleep(.4)
+        capture(shots / "commands.png")
+        x("key", "Escape")
+        time.sleep(.3)
         x("type", "--delay", 24, "--", "Fix blank lines")
         x("key", "Return")
         for i, change in enumerate(("test_blank.py", "python3", "parser.py", "python3")):
@@ -330,7 +452,7 @@ class Handoff(unittest.TestCase):
             print(json.dumps(result))
             return
         if sender == "gui":
-            gui.click(82, 476)
+            gui.click(82, 255)
             time.sleep(.8)
             capture(shots / "plugin-manager.png")
 

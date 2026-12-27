@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
+mod actions;
 mod collaboration;
+mod companion;
+mod conversation;
 mod design;
 mod screen;
+mod settings;
 use clap::Parser;
+use collaboration::TeamTab;
 use cordiact_protocol::{
-    Command, Event, Link, Mode, Notice, Project, Request, USAGE, View, id, input, open_browser,
-    visible,
+    Appearance, Command, Event, Link, Mode, Notice, Project, Request, USAGE, View, id, input,
+    open_browser, visible,
 };
 use design::Ui;
 use iced::{
@@ -57,6 +62,18 @@ enum Msg {
     Mode(Mode),
     Usage,
     Copy(String),
+    Copied(String, String),
+    Theme,
+    Sidebar,
+    Query(String),
+    Select(i32),
+    Pick(String),
+    Latest,
+    MemorySettings,
+    Dismiss,
+    PluginTab(settings::PluginTab),
+    TeamTab(TeamTab),
+    Manage(String),
     CopyLogin,
     New,
     Open(String),
@@ -82,6 +99,15 @@ struct Studio {
     width: f32,
     height: f32,
     follow: bool,
+    appearance: Appearance,
+    collapsed: bool,
+    query: String,
+    selected: usize,
+    team_tab: TeamTab,
+    plugin_tab: settings::PluginTab,
+    memory_settings: bool,
+    refresh_notes: bool,
+    copied: Option<(String, std::time::Instant)>,
 }
 
 impl Studio {
@@ -106,6 +132,15 @@ impl Studio {
                 height: 596.,
                 open: String::new(),
                 follow: true,
+                appearance: Appearance::load(Appearance::Light),
+                collapsed: false,
+                query: String::new(),
+                selected: 0,
+                team_tab: TeamTab::Tasks,
+                plugin_tab: settings::PluginTab::Extensions,
+                memory_settings: false,
+                refresh_notes: false,
+                copied: None,
             },
             Task::batch([operation::focus("prompt"), Task::run(events, |_| Msg::Poll)]),
         )
@@ -128,7 +163,11 @@ impl Studio {
         if line.trim() == "/edit-plan" {
             return self.update(Msg::Fill(v.edit_plan(&v.plan.text)));
         }
+        if line.trim().is_empty() {
+            return Task::none();
+        }
         let message = match line.trim() {
+            "/" => Some(Pane::Actions),
             "/account" => Some(Pane::Account),
             "/login-link" => Some(Pane::Login),
             "/plugins" => Some(Pane::Plugins),
@@ -182,6 +221,10 @@ impl Studio {
                         self.project.session = view.session.clone();
                         self.pane = Pane::Chat;
                         self.history.clear();
+                        self.copied = None;
+                        self.team_tab = TeamTab::Tasks;
+                        self.memory_settings = false;
+                        self.refresh_notes = false;
                         self.follow = true;
                         if !active.root.is_empty() {
                             self.editor = text_editor::Content::new();
@@ -194,6 +237,9 @@ impl Studio {
                             .map(|a| (a.ticket.clone(), a.operation.clone()))
                     };
                     if ticket(active) != ticket(&view) {
+                        if active.owner && self.notice == "已接管会话" {
+                            self.notice.clear();
+                        }
                         self.page = 0;
                         self.review_started = view
                             .pending
@@ -221,6 +267,24 @@ impl Studio {
                     }
                     if self.follow && self.pane == Pane::Chat && view.pending.is_none() {
                         tasks.push(operation::snap_to_end("chat"));
+                    }
+                    // Never retain controller-only note content across a change of owner.
+                    // Only request a fresh page once a local setting change has completed.
+                    let new_event =
+                        active.events.last().map(|e| &e.seq) != view.events.last().map(|e| &e.seq);
+                    if !view.owner || self.pane != Pane::Memory {
+                        self.refresh_notes = false;
+                    }
+                    if new_event
+                        && view.turn.is_none()
+                        && matches!(self.pane, Pane::Memory | Pane::Team)
+                    {
+                        if let Some(error) = view.events.last().filter(|e| e.kind == "error") {
+                            self.notice = error.text.clone();
+                        } else if self.refresh_notes && Self::needs_notes(&view) {
+                            self.send(Ok(view.control(view.submit("list", Some("memory".into())))));
+                        }
+                        self.refresh_notes = false;
                     }
                     self.data = *view;
                 }
@@ -264,18 +328,84 @@ impl Studio {
         match msg {
             Msg::Poll => return self.tick(),
             Msg::Resize(size) => {
+                let had_sidebar = self.has_sidebar();
                 self.width = size.width;
                 self.height = size.height;
+                if self.width >= 790. && self.pane == Pane::Navigation {
+                    self.pane = Pane::Chat;
+                }
+                if had_sidebar != self.has_sidebar() {
+                    return self.focus_pane();
+                }
+                if self.pane == Pane::Chat && self.follow {
+                    return operation::snap_to_end("chat");
+                }
             }
             Msg::Retry => {
                 return {
                     let (mut new, task) = Self::new(self.project.clone());
                     std::mem::swap(&mut self.editor, &mut new.editor);
+                    new.width = self.width;
+                    new.height = self.height;
+                    new.collapsed = self.collapsed;
+                    new.appearance = self.appearance;
                     *self = new;
                     task
                 };
             }
             Msg::Scroll(follow) => self.follow = follow,
+            Msg::Latest => {
+                self.follow = true;
+                return operation::snap_to_end("chat");
+            }
+            Msg::Theme => {
+                if self.appearance.toggle().is_err() {
+                    self.notice = "外观已切换，但无法保存。请检查状态目录的写入权限。".into();
+                }
+            }
+            Msg::Sidebar => {
+                if self.width < 790. {
+                    if v.pending.is_none() {
+                        return self.update(if self.pane == Pane::Navigation {
+                            Msg::Escape
+                        } else {
+                            Msg::Pane(Pane::Navigation)
+                        });
+                    }
+                } else {
+                    self.collapsed = !self.collapsed;
+                    return self.focus_pane();
+                }
+            }
+            Msg::Query(query) => {
+                self.query = query;
+                self.selected = 0;
+                return operation::snap_to("commands", operation::RelativeOffset::START);
+            }
+            Msg::Select(delta) => {
+                if self.pane == Pane::Actions {
+                    self.selected = self
+                        .selected
+                        .saturating_add_signed(delta as isize)
+                        .min(self.matches().len().saturating_sub(1));
+                    return operation::scroll_to(
+                        "commands",
+                        operation::AbsoluteOffset {
+                            x: 0.,
+                            y: (self.selected.saturating_sub(1) as f32) * actions::ROW_HEIGHT,
+                        },
+                    );
+                }
+            }
+            Msg::Pick(command) => {
+                let draft = self.editor.text();
+                if let Some(prefix) = cordiact_protocol::command_prefix(&draft)
+                    && command.starts_with(prefix)
+                {
+                    self.editor = text_editor::Content::new();
+                }
+                return self.update(Msg::Fill(format!("/{command} ")));
+            }
             Msg::Edit(action) => self.editor.perform(action),
             Msg::Fill(s) => {
                 let draft = self.editor.text();
@@ -293,28 +423,45 @@ impl Studio {
             }
             Msg::Submit => return self.lines(self.editor.text(), true),
             Msg::Send(s) => return self.lines(s, false),
+            Msg::Manage(s) => {
+                self.notice.clear();
+                let request = input(v, &s);
+                self.refresh_notes =
+                    self.pane == Pane::Memory && s != "/memory list" && request.is_ok();
+                self.send(request);
+            }
+            Msg::MemorySettings => self.memory_settings = !self.memory_settings,
+            Msg::Dismiss => self.notice.clear(),
+            Msg::PluginTab(tab) => {
+                self.plugin_tab = tab;
+                return operation::snap_to("panel", operation::RelativeOffset::START);
+            }
+            Msg::TeamTab(tab) => {
+                self.team_tab = tab;
+                return operation::snap_to("panel", operation::RelativeOffset::START);
+            }
             Msg::Pane(pane) => {
+                if v.pending.is_some() || v.account.welcome.is_some() {
+                    return Task::none();
+                }
+                if pane == Pane::Actions {
+                    self.query = cordiact_protocol::command_prefix(&self.editor.text())
+                        .unwrap_or("")
+                        .to_owned();
+                    self.selected = 0;
+                }
                 if pane == Pane::Open {
                     self.open = v.root.clone();
                 }
-                if pane == Pane::Memory
-                    && v.owner
-                    && v.turn.is_none()
-                    && v.memory.as_ref().is_some_and(|m| m.saved > 0)
-                    && v.memory_notes.is_empty()
-                    && v.allows("memory")
-                    && v.catalog.actions.iter().any(|a| a.id == "memory")
-                {
+                if pane == Pane::Team && self.pane != Pane::Team {
+                    self.team_tab = TeamTab::Tasks;
+                }
+                if pane == Pane::Memory && Self::needs_notes(v) {
                     self.send(Ok(v.control(v.submit("list", Some("memory".into())))));
                 }
-                let focus = match pane {
-                    Pane::Open => operation::focus("workspace"),
-                    Pane::Chat => operation::focus("prompt"),
-                    _ => operation::snap_to("panel", operation::RelativeOffset::START),
-                };
                 self.pane = pane;
                 self.notice.clear();
-                return focus;
+                return self.focus_pane();
             }
             Msg::Escape => {
                 self.notice.clear();
@@ -330,6 +477,11 @@ impl Studio {
                 }
             }
             Msg::Arm => {
+                if self.copied.as_ref().is_some_and(|(_, since)| {
+                    since.elapsed() >= std::time::Duration::from_millis(1500)
+                }) {
+                    self.copied = None;
+                }
                 if self
                     .review_started
                     .is_some_and(|since| since.elapsed() >= std::time::Duration::from_millis(420))
@@ -351,10 +503,14 @@ impl Studio {
                     self.notice = USAGE.into();
                 }
             }
-            Msg::Copy(text) => return iced::clipboard::write(text),
+            Msg::Copy(text) => return self.update(Msg::Copied(String::new(), text)),
+            Msg::Copied(key, text) => {
+                self.copied = Some((key, std::time::Instant::now()));
+                return iced::clipboard::write(text);
+            }
             Msg::CopyLogin => {
                 if let Some(url) = self.link.login_link() {
-                    return iced::clipboard::write(url.to_owned());
+                    return self.update(Msg::Copied("login".into(), url.to_owned()));
                 }
             }
             Msg::New => return self.lines(format!("/resume session-{}", &id()[..6]), false),
@@ -376,28 +532,64 @@ impl Studio {
         }
         Task::none()
     }
+    fn needs_notes(v: &View) -> bool {
+        v.owner
+            && v.turn.is_none()
+            && v.memory.as_ref().is_some_and(|m| m.saved > 0)
+            && v.memory_notes.is_empty()
+            && v.allows("memory")
+            && v.catalog.actions.iter().any(|a| a.id == "memory")
+    }
+    fn focus_pane(&self) -> Task<Msg> {
+        match self.pane {
+            Pane::Open => operation::focus("workspace"),
+            Pane::Actions => Task::batch([
+                operation::focus("query"),
+                operation::snap_to("commands", operation::RelativeOffset::START),
+            ]),
+            Pane::Chat if self.follow => {
+                Task::batch([operation::focus("prompt"), operation::snap_to_end("chat")])
+            }
+            Pane::Chat => operation::focus("prompt"),
+            _ => operation::snap_to("panel", operation::RelativeOffset::START),
+        }
+    }
+    fn copied(&self, key: &str) -> bool {
+        self.copied.as_ref().is_some_and(|(seq, _)| seq == key)
+    }
     fn subscriptions(&self) -> Subscription<Msg> {
         Subscription::batch([
-            if self.review_started.is_some() {
+            if self.review_started.is_some() || self.copied.is_some() {
                 iced::time::every(std::time::Duration::from_millis(120)).map(|_| Msg::Arm)
             } else {
                 Subscription::none()
             },
             window::resize_events().map(|(_, s)| Msg::Resize(s)),
-            keyboard::listen().filter_map(|e| match e {
-                keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::F2),
+            iced::event::listen_with(|event, _, _| {
+                use keyboard::{Key, key::Named};
+                let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    modifiers,
+                    repeat,
                     ..
-                } => Some(Msg::Pane(Pane::Team)),
-                keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::F3),
-                    ..
-                } => Some(Msg::Pane(Pane::Memory)),
-                keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                    ..
-                } => Some(Msg::Escape),
-                _ => None,
+                }) = event
+                else {
+                    return None;
+                };
+                match key.as_ref() {
+                    Key::Named(Named::ArrowUp) => Some(Msg::Select(-1)),
+                    Key::Named(Named::ArrowDown) => Some(Msg::Select(1)),
+                    _ if repeat => None,
+                    Key::Named(Named::F1) => Some(Msg::Pane(Pane::Help)),
+                    Key::Named(Named::F2) => Some(Msg::Pane(Pane::Team)),
+                    Key::Named(Named::F3) => Some(Msg::Pane(Pane::Memory)),
+                    Key::Named(Named::F4) if modifiers.is_empty() => Some(Msg::Theme),
+                    Key::Named(Named::F5) => Some(Msg::Pane(Pane::Details)),
+                    Key::Named(Named::Escape) => Some(Msg::Escape),
+                    Key::Character("k") if modifiers.command() => Some(Msg::Pane(Pane::Actions)),
+                    Key::Character("b") if modifiers.command() => Some(Msg::Sidebar),
+                    _ => None,
+                }
             }),
         ])
     }
@@ -486,7 +678,11 @@ fn main() -> iced::Result {
         Studio::view,
     )
     .title("CordiAct")
-    .theme(|_: &Studio| Theme::Light)
+    .default_font(design::UI_FONT)
+    .theme(|s: &Studio| match s.appearance {
+        Appearance::Light => Theme::Light,
+        Appearance::Dark => Theme::Dark,
+    })
     .window(window_settings(screen))
     .subscription(Studio::subscriptions)
     .antialiasing(true)
