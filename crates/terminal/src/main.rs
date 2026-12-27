@@ -5,7 +5,7 @@ mod tui;
 use anyhow::{Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use cordiact_protocol::{
-    Client, Command, Project, Provider, Request, View, event_title, input, visible,
+    Client, Command, Permission, Project, Provider, Request, View, event_title, input, visible,
 };
 use std::{
     io::{self, IsTerminal},
@@ -34,6 +34,23 @@ enum Action {
         prompt: String,
         #[arg(long)]
         json: bool,
+        /// 仅本次任务开放本机权限，命令可读写项目外文件并联网
+        #[arg(long, requires = "confirm")]
+        full_access: bool,
+        #[arg(long, requires = "full_access")]
+        confirm: bool,
+    },
+    /// 查看权限与命令沙盒，或设置此会话的权限档
+    Permissions {
+        #[arg(value_enum)]
+        level: Option<Permission>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 设置独立审批模型，如 reviewer api 模型名。用 reviewer off 清除
+    Reviewer {
+        provider: Option<String>,
+        model: Option<String>,
     },
     /// 显示会话、模式和控制端
     Status {
@@ -91,16 +108,14 @@ enum Plugin {
 fn ask(mut client: Client, view: View, prompt: String, json: bool) -> Result<()> {
     ensure!(view.owner, "当前会话由其他客户端控制");
     let req = input(&view, &prompt)?;
-    ensure!(
-        matches!(
-            req,
-            Request::Control {
-                command: Command::Submit { .. },
-                ..
-            }
-        ),
-        "ask 只接受任务或插件动作"
-    );
+    let Request::Control {
+        command: Command::Submit { action, .. },
+        ..
+    } = &req
+    else {
+        bail!("ask 只接受任务或插件动作")
+    };
+    let run = action.as_deref() == Some("run");
     let result = client.call(&req)?;
     let turn = result["turn"].as_str().unwrap_or_default();
     let mut revision = view.revision;
@@ -118,7 +133,21 @@ fn ask(mut client: Client, view: View, prompt: String, json: bool) -> Result<()>
             }
             continue;
         }
-        let events: Vec<_> = s.events.iter().filter(|e| e.turn == turn).collect();
+        let mut events: Vec<_> = s.events.into_iter().filter(|e| e.turn == turn).collect();
+        // A large command may fill the event page with the final answer.
+        // Read the preceding receipt instead of using assistant text as a status.
+        if run && events.len() == 1 && events[0].kind == "assistant" {
+            let page = client.call(&Request::History {
+                before: events[0].seq.clone(),
+            })?;
+            let mut previous: Vec<_> =
+                serde_json::from_value::<Vec<cordiact_protocol::Event>>(page)?
+                    .into_iter()
+                    .filter(|e| e.turn == turn)
+                    .collect();
+            previous.append(&mut events);
+            events = previous;
+        }
         let Some(event) = events.last() else {
             bail!("任务已结束，请通过 history 查看结果")
         };
@@ -131,7 +160,22 @@ fn ask(mut client: Client, view: View, prompt: String, json: bool) -> Result<()>
             !refused,
             "非交互模式已拒绝待审操作，请在交互终端或图形工作台重试"
         );
+        ensure!(
+            !events.iter().any(|e| e.kind == "denied"),
+            "操作已被拒绝，没有自动重试"
+        );
         ensure!(event.kind == "assistant", "任务未成功结束");
+        // A coding turn can intentionally run a failing test and then fix it.
+        // For explicit /run the receipt is the result of the requested action.
+        if run {
+            ensure!(
+                events.iter().any(|e| e.kind == "ok")
+                    && !events
+                        .iter()
+                        .any(|e| matches!(e.kind.as_str(), "failed" | "conflict" | "unknown")),
+                "命令执行或回写未成功，请核对任务记录"
+            );
+        }
         break;
     }
     Ok(())
@@ -167,13 +211,67 @@ fn main() -> Result<()> {
         action,
         Action::Team { .. }
             | Action::Status { .. }
+            | Action::Permissions { level: None, .. }
+            | Action::Reviewer { provider: None, .. }
             | Action::History { .. }
             | Action::Plugins { command: None }
     );
     let (mut c, v) = Client::connect(&project, "cli")?;
     match action {
         Action::Gui | Action::Doctor { .. } => unreachable!(),
-        Action::Ask { prompt, json } => ask(c, v, prompt, json)?,
+        Action::Ask {
+            prompt,
+            json,
+            full_access,
+            confirm,
+        } => {
+            let view = if full_access {
+                c.call(&v.control(Command::Permissions {
+                    level: Permission::Full,
+                    confirm,
+                }))?;
+                c.snapshot("")?
+                    .ok_or_else(|| anyhow::anyhow!("未收到本次权限"))?
+            } else {
+                v
+            };
+            ask(c, view, prompt, json)?;
+        }
+        Action::Permissions { level, json } => {
+            if let Some(level) = level {
+                ensure!(
+                    level != Permission::Full,
+                    "完全访问只限当前连接。单次任务使用 ask --full-access --confirm，交互端使用 /permissions full --confirm"
+                );
+                c.call(&v.control(Command::Permissions {
+                    level,
+                    confirm: false,
+                }))?;
+            }
+            if let Some(v) = c.snapshot("")? {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "permissions": v.settings.permissions, "policy": v.settings.permissions.policy(),
+                            "sandbox": v.sandbox, "reviewer": v.settings.reviewer,
+                            "reviewer_ready": v.reviewer_ready,
+                        })
+                    );
+                } else {
+                    println!("{}", visible(&v.permissions_info()));
+                }
+            }
+        }
+        Action::Reviewer { provider, model } => {
+            if let Some(provider) = provider {
+                let line = format!("/reviewer {provider} {}", model.unwrap_or_default());
+                c.call(&input(&v, &line)?)?;
+            }
+            if let Some(v) = c.snapshot("")? {
+                println!("审批模型  {}", visible(&v.reviewer_label()));
+            }
+        }
         Action::Status { json } => println!(
             "{}",
             if json {

@@ -4,13 +4,14 @@ mod collaboration;
 mod companion;
 mod conversation;
 mod design;
+mod permissions;
 mod screen;
 mod settings;
 use clap::Parser;
 use collaboration::TeamTab;
 use cordiact_protocol::{
-    Appearance, Command, Event, Link, Mode, Notice, Project, Request, TAKEOVER_NOTICE, USAGE, View,
-    id, input, open_browser, visible,
+    Appearance, Command, Event, Link, Notice, Permission, Project, Provider, Request,
+    TAKEOVER_NOTICE, USAGE, View, id, input, open_browser, visible,
 };
 use design::Ui;
 use iced::{
@@ -36,6 +37,9 @@ enum Pane {
     Team,
     Plugins,
     Account,
+    Permissions,
+    ConfirmFull,
+    Reviewer,
     Login,
     Actions,
     Details,
@@ -59,7 +63,11 @@ enum Msg {
     Arm,
     Welcome(String),
     Decide(String, bool),
-    Mode(Mode),
+    Permission(Permission),
+    ReviewerProvider(Provider),
+    ReviewerName(String),
+    SaveReviewer,
+    ClearReviewer,
     Usage,
     Copy(String),
     Copied(String, String),
@@ -106,12 +114,14 @@ struct Studio {
     team_tab: TeamTab,
     plugin_tab: settings::PluginTab,
     memory_settings: bool,
+    reviewer_provider: Provider,
+    reviewer_name: String,
     refresh_notes: bool,
     copied: Option<(String, std::time::Instant)>,
 }
 
 impl Studio {
-    fn new(project: Project) -> (Self, Task<Msg>) {
+    fn new(project: Project, size: Size) -> (Self, Task<Msg>) {
         let (mut wake, events) = iced::futures::channel::mpsc::channel(1);
         let link = Link::notifying(project.clone(), "gui", move || {
             let _ = wake.try_send(());
@@ -128,8 +138,8 @@ impl Studio {
                 history: vec![],
                 page: 0,
                 review_started: None,
-                width: 1000.,
-                height: 596.,
+                width: size.width,
+                height: size.height,
                 open: String::new(),
                 follow: true,
                 appearance: Appearance::load(Appearance::Light),
@@ -139,6 +149,8 @@ impl Studio {
                 team_tab: TeamTab::Tasks,
                 plugin_tab: settings::PluginTab::Extensions,
                 memory_settings: false,
+                reviewer_provider: Provider::Api,
+                reviewer_name: String::new(),
                 refresh_notes: false,
                 copied: None,
             },
@@ -169,6 +181,8 @@ impl Studio {
         let message = match line.trim() {
             "/" => Some(Pane::Actions),
             "/account" => Some(Pane::Account),
+            "/permissions" | "/sandbox" => Some(Pane::Permissions),
+            "/reviewer" => Some(Pane::Reviewer),
             "/login-link" => Some(Pane::Login),
             "/plugins" => Some(Pane::Plugins),
             "/board" => Some(Pane::Team),
@@ -230,6 +244,12 @@ impl Studio {
                             self.editor = text_editor::Content::new();
                         }
                         tasks.push(operation::focus("prompt"));
+                    }
+                    if view.epoch != active.epoch
+                        && matches!(self.pane, Pane::ConfirmFull | Pane::Reviewer)
+                    {
+                        self.pane = Pane::Permissions;
+                        self.reviewer_name.clear();
                     }
                     view.sync_takeover_notice(active, &mut self.notice);
                     if !changed
@@ -357,10 +377,9 @@ impl Studio {
             }
             Msg::Retry => {
                 return {
-                    let (mut new, task) = Self::new(self.project.clone());
+                    let (mut new, task) =
+                        Self::new(self.project.clone(), Size::new(self.width, self.height));
                     std::mem::swap(&mut self.editor, &mut new.editor);
-                    new.width = self.width;
-                    new.height = self.height;
                     new.collapsed = self.collapsed;
                     new.appearance = self.appearance;
                     *self = new;
@@ -472,6 +491,18 @@ impl Studio {
                         .to_owned();
                     self.selected = 0;
                 }
+                if pane == Pane::Reviewer {
+                    self.reviewer_provider = v
+                        .settings
+                        .reviewer
+                        .as_ref()
+                        .map_or(Provider::Api, |r| r.provider);
+                    self.reviewer_name = v
+                        .settings
+                        .reviewer
+                        .as_ref()
+                        .map_or_else(String::new, |r| r.model.clone());
+                }
                 if pane == Pane::Open {
                     self.open = v.root.clone();
                 }
@@ -486,12 +517,53 @@ impl Studio {
                 return self.focus_pane();
             }
             Msg::Escape => {
+                if matches!(self.pane, Pane::ConfirmFull | Pane::Reviewer) {
+                    return self.update(Msg::Pane(Pane::Permissions));
+                }
                 self.notice.clear();
                 self.pane = Pane::Chat;
                 return operation::focus("prompt");
             }
             Msg::Takeover => self.send(Ok(v.takeover())),
-            Msg::Mode(mode) => self.send(Ok(v.control(Command::Mode { mode }))),
+            Msg::Permission(level) => {
+                if !v.owner || v.turn.is_some() || self.closed {
+                    return Task::none();
+                }
+                if level == Permission::Full && self.pane != Pane::ConfirmFull {
+                    return self.update(Msg::Pane(Pane::ConfirmFull));
+                }
+                self.notice.clear();
+                self.send(Ok(v.control(Command::Permissions {
+                    level,
+                    confirm: level == Permission::Full,
+                })));
+                if level == Permission::Full {
+                    self.pane = Pane::Permissions;
+                    return self.focus_pane();
+                }
+            }
+            Msg::ReviewerProvider(provider) => {
+                if self.reviewer_provider != provider {
+                    self.reviewer_name.clear();
+                }
+                self.reviewer_provider = provider;
+            }
+            Msg::ReviewerName(name) => self.reviewer_name = name,
+            Msg::SaveReviewer | Msg::ClearReviewer => {
+                if !v.owner || v.turn.is_some() || self.closed || self.pane != Pane::Reviewer {
+                    return Task::none();
+                }
+                let (provider, model) = if matches!(msg, Msg::ClearReviewer) {
+                    (Provider::Offline, String::new())
+                } else {
+                    (
+                        self.reviewer_provider,
+                        self.reviewer_name.trim().to_string(),
+                    )
+                };
+                self.notice.clear();
+                self.send(Ok(v.control(Command::Reviewer { provider, model })));
+            }
             Msg::Cancel => self.send(v.cancel().map(|c| v.control(c))),
             Msg::Welcome(ticket) => {
                 if v.account.welcome.as_ref() == Some(&ticket) {
@@ -567,6 +639,10 @@ impl Studio {
     fn focus_pane(&self) -> Task<Msg> {
         match self.pane {
             Pane::Open => operation::focus("workspace"),
+            Pane::Reviewer => Task::batch([
+                operation::focus("reviewer"),
+                operation::snap_to("panel", operation::RelativeOffset::START),
+            ]),
             Pane::Actions => Task::batch([
                 operation::focus("query"),
                 operation::snap_to("commands", operation::RelativeOffset::START),
@@ -609,6 +685,7 @@ impl Studio {
                     Key::Named(Named::F3) => Some(Msg::Pane(Pane::Memory)),
                     Key::Named(Named::F4) if modifiers.is_empty() => Some(Msg::Theme),
                     Key::Named(Named::F5) => Some(Msg::Pane(Pane::Details)),
+                    Key::Named(Named::F6) => Some(Msg::Pane(Pane::Permissions)),
                     Key::Named(Named::Escape) => Some(Msg::Escape),
                     Key::Character("k") if modifiers.command() => Some(Msg::Pane(Pane::Actions)),
                     Key::Character("b") if modifiers.command() => Some(Msg::Sidebar),
@@ -701,10 +778,12 @@ fn main() -> iced::Result {
     // can reset (or terminate) the display. Iced boots after its event loop
     // owns a display connection, so release the probe at that point.
     let probe = std::cell::Cell::new(Some(connection));
+    let settings = window_settings(screen);
+    let initial_size = settings.size;
     iced::application(
         move || {
             let _ = probe.take();
-            Studio::new(project.clone())
+            Studio::new(project.clone(), initial_size)
         },
         Studio::update,
         Studio::view,
@@ -715,7 +794,7 @@ fn main() -> iced::Result {
         Appearance::Light => Theme::Light,
         Appearance::Dark => Theme::Dark,
     })
-    .window(window_settings(screen))
+    .window(settings)
     .subscription(Studio::subscriptions)
     .antialiasing(true)
     .run()

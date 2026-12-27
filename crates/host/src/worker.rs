@@ -377,7 +377,7 @@ impl Worker {
         } else {
             vec![]
         };
-        let task = json!({"id":run.id,"prompt":run.prompt,"history":history,"mode":settings.mode,"provider":settings.provider,"model":settings.model,"action":run.action,"mcp":mcp,"maxSteps":steps,
+        let task = json!({"id":run.id,"prompt":run.prompt,"history":history,"mode":settings.mode,"permissions":settings.permissions,"policy":settings.permissions.policy(),"provider":settings.provider,"model":settings.model,"action":run.action,"mcp":mcp,"maxSteps":steps,
             "plan":run.config.plan,"memory":memory,"teammate":run.member,
             "capabilities":self.ext.grants});
         if run.member.is_none() {

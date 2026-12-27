@@ -1,6 +1,8 @@
 //! Conversation, streaming replies, editor, and single-operation review.
 use crate::{Msg, Pane, Studio, companion::companion, design::*};
-use cordiact_protocol::{Activity, Approval, Event, Mode, Provider, event_title, timeline};
+use cordiact_protocol::{
+    Activity, Approval, Event, Mode, Permission, Provider, event_title, timeline,
+};
 use iced::{
     Alignment::Center,
     Fill, Padding,
@@ -145,23 +147,27 @@ impl Studio {
                 placeholder: DIM.get(t),
                 selection: SELECTION.get(t),
             });
-        let mode = |m: Mode, name: &str, tip: &str| {
-            let tone = if v.settings.mode == m {
-                Tone::Active
-            } else {
-                Tone::Quiet
-            };
-            hint(btn(name, tone, Msg::Mode(m)).padding([7, 10]), tip)
+        let level = v.settings.permissions;
+        let tone = if level == Permission::Full {
+            Tone::Stop
+        } else {
+            Tone::Active
         };
-        let modes = container(
-            row![
-                mode(Mode::Plan, "计划", "只读计划，不修改项目"),
-                mode(Mode::Code, "执行", "允许提议修改，每项操作仍需审批")
-            ]
-            .spacing(1),
-        )
-        .padding(3)
-        .style(surface(NAV, CLEAR, 10.));
+        let modes = hint(
+            button(
+                row![
+                    icon(Glyph::Shield, 17., tone.fg()),
+                    label(level.label(), 14., tone.fg()),
+                    icon(Glyph::Down, 13., tone.fg())
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([9, 10])
+            .style(style(tone))
+            .on_press(Msg::Pane(Pane::Permissions)),
+            format!("权限与沙盒    F6    ·    {}", level.boundary()),
+        );
         let billing = if v.settings.provider == Provider::Offline {
             "离线 · 选择模型".into()
         } else {
@@ -315,7 +321,7 @@ impl Studio {
         };
         if matches!(
             e.kind.as_str(),
-            "ok" | "started" | "failed" | "conflict" | "denied" | "unknown"
+            "ok" | "started" | "failed" | "conflict" | "denied" | "unknown" | "review"
         ) {
             let plain = e.text.lines().next().unwrap_or_default();
             let title = plain
@@ -328,7 +334,9 @@ impl Studio {
                 .map_or(title, |(s, _)| s);
             let line = row![
                 icon(
-                    if e.kind == "ok" {
+                    if e.kind == "review" {
+                        Glyph::Shield
+                    } else if e.kind == "ok" {
                         Glyph::Check
                     } else {
                         Glyph::Terminal

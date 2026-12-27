@@ -20,7 +20,7 @@ export const planning: Plugin = {
     ctx.action({
       id: "follow-plan",
       title: "按计划继续",
-      description: "把当前版本的计划提交给 Agent。仍遵守当前模式和逐项审批",
+      description: "把当前版本的计划提交给 Agent。仍遵守当前权限和审批策略",
       async run(turn) {
         const plan = turn.plan;
         if (!plan?.text) return "请先用 /set-plan 保存计划。";

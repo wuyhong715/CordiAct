@@ -1,5 +1,7 @@
 //! Workspace file operations are relative to an open directory. Every path
 //! component is opened separately, so an intermediate symlink is never followed.
+mod stage;
+pub use stage::Stage;
 use std::fs::{File, Permissions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -64,6 +66,9 @@ fn protected(name: &str) -> bool {
             | ".pypirc"
             | ".git-credentials"
             | ".docker"
+            | ".codex"
+            | ".cordiact"
+            | ".claude"
             | ".config"
             | ".local"
             | ".bash_history"
@@ -494,6 +499,14 @@ impl Change {
         )
     }
     fn prepare(path: String, before: Option<Snapshot>, after: String) -> Result<Self> {
+        // Skills remain readable, but a tool or staged command cannot install
+        // or silently rewrite agent instructions for subsequent turns.
+        ensure!(
+            !components(&path)?
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(".agents")),
+            ".agents 技能目录只读"
+        );
         ensure!(
             after.len() <= FILE_LIMIT && !after.contains('\0'),
             "修改后文件过大或含二进制数据"

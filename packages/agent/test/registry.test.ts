@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Plugin, Task, Receipt } from "@cordiact/sdk";
+import type { Operation, Plugin, Task, Receipt } from "@cordiact/sdk";
 import { Registry, type Bridge } from "../src/registry.ts";
 import { defaults } from "../src/builtin.ts";
 import { harness } from "@cordiact/testkit";
@@ -164,5 +164,121 @@ test("phone actions are offline, explicit and restricted to advertised CordiHost
   expect(calls).toEqual([]);
   expect(await run('ls {"remote":"d1"}')).toContain("page one");
   expect(calls).toEqual(["android_ls"]);
+  await registry.dispose();
+});
+
+test("run preserves the requested boundary and reports published files", async () => {
+  const registry = await Registry.assemble(defaults);
+  const commands: Operation[] = [];
+  const bridge: Bridge = {
+    async progress() {},
+    async request() {
+      throw Error("local command unexpectedly called a model");
+    },
+    async perform(id, op) {
+      commands.push(op);
+      return {
+        id,
+        status: "ok",
+        value: {
+          exit_code: 0,
+          sandbox: "workspace-write",
+          written: ["out.txt"],
+          omitted_inputs: 2,
+        },
+      };
+    },
+  };
+  const submit = (prompt: string) =>
+    registry.run(
+      { ...task, provider: "offline", mode: "code", action: "run", prompt },
+      bridge,
+      new AbortController().signal,
+    );
+  for (const invalid of ["--host", "--read-only", "--everywhere echo go", ""]) {
+    expect(await submit(invalid)).toContain("用法");
+  }
+  const script = "printf ok > out.txt";
+  expect(await submit(script)).toContain("已回写  out.txt");
+  expect(await submit("--workspace " + script)).toContain("workspace-write");
+  await submit("--read-only cat out.txt");
+  await submit("--host git status");
+  const base = { kind: "command", program: "/bin/sh", args: ["-c", script] };
+  expect(commands).toEqual([
+    base,
+    { ...base, scope: "workspace" },
+    { ...base, scope: "read-only", args: ["-c", "cat out.txt"] },
+    {
+      ...base,
+      scope: "host",
+      args: ["-c", "git status"],
+      justification: expect.stringContaining("本机"),
+    },
+  ]);
+  await registry.dispose();
+});
+
+test("the coding loop validates scopes and stops at the first denied proposal", async () => {
+  const registry = await Registry.assemble(defaults);
+  const commands: Operation[] = [];
+  let requests = 0;
+  const bridge: Bridge = {
+    async progress() {},
+    async perform(id, op): Promise<Receipt> {
+      if (op.kind === "list")
+        return { id, status: "ok", value: { entries: [] } };
+      commands.push(op);
+      return { id, status: "denied", value: {}, error: "审批模型拒绝" };
+    },
+    async request(input) {
+      requests++;
+      expect(input.instructions).toContain("reviewer: model");
+      const spec = input.tools.find((t) => t.name === "run_command");
+      expect(spec?.parameters.required).toEqual(["program", "args"]);
+      const args = { program: "git", args: ["status"] };
+      const proposals = [
+        { ...args, scope: "host" },
+        { ...args, scope: "host", justification: "  " },
+        { ...args, scope: "wildcard" },
+        { ...args, scope: "workspace", justification: "forged" },
+        { ...args, scope: "host", justification: "需要当前 Git 状态" },
+        { ...args, scope: "workspace" },
+      ];
+      return {
+        step: "1",
+        text: "",
+        calls: proposals.map((p, i) => ({
+          id: "op" + i,
+          name: "run_command",
+          arguments: JSON.stringify(p),
+        })),
+      };
+    },
+  };
+  const result = await registry.run(
+    {
+      ...task,
+      mode: "code",
+      permissions: "review",
+      policy: {
+        sandbox: "workspace-write",
+        approval: "always",
+        approver: "model",
+      },
+    },
+    bridge,
+    new AbortController().signal,
+  );
+  expect(result).toContain("审批模型拒绝");
+  expect(requests).toBe(1);
+  expect(commands).toEqual([
+    {
+      kind: "command",
+      program: "git",
+      args: ["status"],
+      scope: "host",
+      justification: "需要当前 Git 状态",
+    },
+  ]);
   await registry.dispose();
 });

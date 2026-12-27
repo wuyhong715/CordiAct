@@ -89,7 +89,7 @@ class Local(unittest.TestCase):
         self.assertEqual(other.view["memory"]["saved"], 2)
         p2 = self.p.root / "other"
         p2.mkdir()
-        separate = other.call("session.attach", version=1, root=str(p2), session="main", client="test", observe=False)
+        separate = other.call("session.attach", version=2, root=str(p2), session="main", client="test", observe=False)
         self.assertEqual(separate["memory"]["saved"], 0)
         main = Client(self.p)
         submit(main, "/memory clear --confirm")

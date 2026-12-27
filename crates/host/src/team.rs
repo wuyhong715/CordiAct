@@ -28,6 +28,7 @@ pub struct Budget {
     models: AtomicUsize,
     reserve_summary: bool,
     operations: AtomicUsize,
+    reviews: AtomicUsize,
     ran: AtomicBool,
 }
 impl Budget {
@@ -48,6 +49,13 @@ impl Budget {
             "已用完本轮可分配的模型请求额度"
         );
         Ok(())
+    }
+    pub fn review(&self) -> bool {
+        self.reviews
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 12).then_some(n + 1)
+            })
+            .is_ok()
     }
     pub fn operation(&self) -> Result<()> {
         ensure!(
@@ -222,6 +230,7 @@ impl Run {
                 let mut config = self.config.clone();
                 if work.member.plan {
                     config.settings.mode = Mode::Plan;
+                    config.settings.permissions = cordiact_protocol::Permission::ReadOnly;
                 }
                 // No private parent plan or transcript is inherited.
                 config.plan = Default::default();
@@ -236,6 +245,8 @@ impl Run {
                     config,
                     id: self.id.clone(),
                     cancel,
+                    user_request: self.user_request.clone(),
+                    refused: AtomicBool::new(false),
                     prompt,
                     action,
                     generation: self.generation.clone(),
@@ -300,7 +311,7 @@ impl Run {
             ensure!(
                 action != "run"
                     || (self.config.settings.mode == Mode::Code && !self.prompt.is_empty()),
-                "队友执行命令需要 /code、非只读角色和命令内容"
+                "队友执行命令需要可执行的会话权限、非只读角色和命令内容"
             );
         } else if self.config.settings.provider == Provider::Offline
             && self.config.catalog.plugins.iter().any(|p| p == "coding")
@@ -326,6 +337,20 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::Budget;
+    #[test]
+    fn reviews_share_a_separate_limited_budget() {
+        let budget = Budget::new(true);
+        for _ in 0..12 {
+            assert!(budget.review());
+        }
+        assert!(!budget.review());
+        for _ in 0..23 {
+            budget.model(true).unwrap();
+        }
+        assert!(!budget.review());
+        budget.model(false).unwrap();
+    }
+
     #[test]
     fn auto_reserves_the_last_request_for_the_lead() {
         for auto in [false, true] {

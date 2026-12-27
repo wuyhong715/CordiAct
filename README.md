@@ -2,11 +2,11 @@
 
 [CordiAct](https://github.com/wuyhong715/CordiAct) 是 [CordiHost](https://github.com/wuyhong715/CordiHost) 的官方配套开源编程 Agent，也可以在普通 Linux 上独立运行。用终端发起任务，切换到图形工作台审阅差异，再回到终端检查测试结果。两端共享同一个回合。
 
-**0.2.0-alpha.2** · [GitHub Actions 构建与验证](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) · [项目记忆与 Agent Team](docs/memory-and-teams.md) · [实现范围与限制](docs/alpha.md) · [Apache-2.0](LICENSE)
+**0.2.0-alpha.3** · [GitHub Actions 构建与验证](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) · [权限、沙盒与独立审批](docs/permissions.md) · [项目记忆与 Agent Team](docs/memory-and-teams.md) · [实现范围与限制](docs/alpha.md) · [Apache-2.0](LICENSE)
 
 [![浅色工作台，输入框下方可直接查看项目、搜索代码、阅读文件和查看变更](docs/images/workbench.png)](docs/images/workbench.png)
 
-打开项目即可输入任务。点击输入框内的模型名称选择推理路线，离线也能浏览和搜索代码。两端都可以按 `Ctrl+K` 搜索插件命令，按 `F4` 切换外观。
+打开项目即可输入任务。点击输入框内的模型名称选择推理路线，离线也能浏览和搜索代码。两端都可以按 `Ctrl+K` 搜索插件命令，按 `F4` 切换外观，按 `F6` 查看或调整权限。
 
 [终端首页](docs/images/terminal-home.png) · [命令面板](docs/images/commands.png) · [阅读代码](docs/images/conversation.png) · [深色工作台](docs/images/dark.png) · [双端快捷键](docs/alpha.md#对话与快捷键)
 
@@ -18,6 +18,18 @@ Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上
 
 两端都在审阅 `parser.py` 的空行修复。[原生客户端测试](tests/native.py)分别驱动 XTerm 中的离线社区循环和工作台中的官方循环，后者使用本地模拟模型。两次都在项目副本上添加回归测试、修改文件并复验。[查看双端接管过程](docs/cordihost.md#来宾实测)
 
+## 选择权限和独立审批模型
+
+工作台点输入框左下角的盾牌，或在任一端按 **F6**。新会话只读，需要写代码时可选逐项确认、工作区自动或模型审批。完全访问会解除命令隔离，需要额外确认，断开或移交控制权即撤销。
+
+[![工作区自动档、独立审批设置与实际沙盒后端](docs/images/permissions.png)](docs/permissions.md)
+
+- `/code` 开启逐项确认，`/permissions workspace` 自动处理项目内写入和断网命令。`/plan` 回到只读。
+- 用 `/reviewer api 模型名` 或 `/reviewer chatgpt 模型名` 单独指定审批模型，再用 `/permissions review` 启用。每次只提交当前用户请求和待审操作，不附带主对话、记忆或工具。只有低风险允许结果会自动执行，明确拒绝即停止。未配置或结果不可靠时由你判断。独立请求可能产生额外用量。
+- 沙盒在过滤后的项目副本中执行，成功后仅回写核对通过的文本文件。命令不能联网。运行 `cordiact doctor` 查看内核支持，隔离不可用时会阻止命令。需要真实 Git 目录或网络时，用 `/run --host 命令` 显式申请单次本机权限。MCP 和手机工具仍由你逐项确认。
+
+[查看五档差异、Linux 后端、回写限制和脚本用法](docs/permissions.md)
+
 ## 让新会话沿用项目经验，让队友分工协作
 
 | 项目记忆 · F3 | 团队协作 · F2 |
@@ -26,7 +38,7 @@ Rust 底座负责会话、凭据、审批、执行与恢复。编程循环、上
 
 - **长期记忆默认关闭。** 选好模型后用 `/memory on` 开启本项目当前路线的回忆和自动生成。回答完成后，后台模型抽取可复用事实、合并已有记忆并直接保存，无需审批。每轮最多额外请求两次，可能计费。未选模型或模型不可用时降级为本地原文提取。
 - `/memory status` 查看生成状态，`/memory model local` 强制本地提取。`/memory show 编号` 查看来源，`/forget 编号` 遗忘。`/memory chat off` 仅停用本会话，`/memory off` 关闭本项目当前路线的记忆。
-- 选定模型后，`/team plan 分别检查解析逻辑和测试覆盖` 请负责人分工。核对后用 `/team run` 执行。队友可直接通信、认领任务、等待依赖。`/team summary` 汇总结论，`/team auto 目标` 一次完成三步。团队可能产生多次模型费用。每次改动仍需用户批准。
+- 选定模型后，`/team plan 分别检查解析逻辑和测试覆盖` 请负责人分工。核对后用 `/team run` 执行。队友可直接通信、认领任务、等待依赖。`/team summary` 汇总结论，`/team auto 目标` 一次完成三步。团队可能产生多次模型费用。队友沿用会话权限，只读队友始终只读。
 - [离线组队示例、开关、存储范围和恢复](docs/memory-and-teams.md)。截图来自[原生客户端测试](tests/native.py)。升级前请先备份会话库，数据格式将升级到版本 3。
 
 ## 安装与运行
@@ -60,7 +72,7 @@ cordiact -C /path/to/project
 
 ## 不用账号试一次真实修复
 
-以下演示只操作示例副本。外部插件会先补回归测试，再运行 Python 单元测试确认失败，修复空行解析，最后重新验证。四次执行都要单独批准。
+以下演示只操作示例副本。外部插件会先补回归测试，再运行 Python 单元测试确认失败，修复空行解析，最后重新验证。示例采用逐项确认，需要可用的命令沙盒和四次独立批准。
 
 ```sh
 base="$HOME/.local/opt/cordiact/current"
@@ -84,13 +96,13 @@ cordiact -C "$example"
 | --- | --- |
 | ChatGPT 套餐 | `/login` 或「账号与模型 → Continue with ChatGPT」。登录后从 `/account` 选择获准模型，使用 `/model chatgpt 模型标识`。`/usage` 管理用量，`/logout` 退出。需要与底座共享本机回环的浏览器和符合条件的账号 |
 | 独立 API | 启动底座前设置 `CORDIACT_API_KEY`，可选设置 `CORDIACT_API_BASE` 和 `CORDIACT_API_MODEL`。使用 `/model api 模型名`。请求按对应服务商规则计费 |
-| 审查与执行 | `/plan` 只读，`/code` 允许提议编辑、命令和 MCP 操作。`/run 命令` 经审批调用 `/bin/sh -c`。命令拥有本机用户权限，可[配置开发工具目录](docs/alpha.md#在审批后使用开发工具) |
+| 审查与执行 | `/permissions` 选择权限，`/sandbox` 查看边界。`/run 命令` 按当前档位调用 `/bin/sh -c`。本机命令可[配置开发工具目录](docs/alpha.md#在审批后使用开发工具) |
 | 计划 | `/set-plan 计划内容`、`/edit-plan`、`/outline` 和 `/follow-plan`。两端共享版本，按当前模式执行 |
-| 文件变更 | `/changes` 查看本会话的受控写入，`/changes 编号` 核对差异，`/restore 编号` 经审批恢复一次编辑。详见[恢复边界](docs/alpha.md#计划变更与恢复) |
+| 文件变更 | `/changes` 查看本会话的受控写入，`/changes 编号` 核对差异，`/restore 编号` 按当前权限恢复一次编辑。详见[恢复边界](docs/alpha.md#计划变更与恢复) |
 | 会话 | `/resume 名称`、`/takeover`、`/cancel`、`/status`、`/history`、`/help`。终端 `Ctrl+C` 可取消活动任务，`/quit` 关闭客户端 |
 | 插件 | `/install /绝对路径/包.tgz`、`/plugins`、`/enable --trust 包标识`、`/disable builtin:skills`、`/enable builtin:skills`、`/disable`、`/rollback --trust`。详见[外部包开发](docs/alpha.md#社区插件) |
 
-SiWC 实现使用[开源客户端官方直连流程](https://developers.openai.com/siwc/token-sharing-open-source)。公开 CI 使用本地替身，真实账号、套餐推理与手机端浏览器回调需单独验收。命令和第三方进程可能访问项目以外的文件与网络。请使用独立、可信的用户环境。
+SiWC 实现使用[开源客户端官方直连流程](https://developers.openai.com/siwc/token-sharing-open-source)。公开 CI 使用本地替身，真实账号、套餐推理与手机端浏览器回调需单独验收。本机命令和受信任的第三方进程可能访问项目以外的文件与网络。请使用独立、可信的用户环境。
 
 ## 用 TypeScript 开发插件
 

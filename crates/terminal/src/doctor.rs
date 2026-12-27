@@ -58,6 +58,12 @@ pub fn check(as_json: bool) -> Result<()> {
                 "底座与 Node.js 26 握手成功 · {} 个发行插件 · {} 个动作 · {} 项工具",
                 report["plugins"], report["actions"], report["tools"]
             );
+            println!(
+                "命令沙盒  {}",
+                report["sandbox"]["detail"]
+                    .as_str()
+                    .unwrap_or("当前版本未提供")
+            );
         }
         if let Some(library) = missing {
             println!("工作台    无法加载 {library} 或其依赖。请核对 X11 系统库和完整安装包。");

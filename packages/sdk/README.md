@@ -4,12 +4,12 @@
 
 ## 在独立目录中试用
 
-准备同一构建的 `cordiact-sdk-0.2.0-alpha.2.tgz` 和 `cordiact-testkit-0.2.0-alpha.2.tgz`。安装 Linux 发行物后可在下方默认路径找到，也可以直接解压 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的 `SDK-and-native-evidence-*`，将 `kit` 改为解压目录的绝对路径。系统的 `PATH` 中需有 `node`、`npm` 和 `tsc`。仅使用 Agent 的用户无需全局安装这些开发工具。
+准备同一构建的 `cordiact-sdk-0.2.0-alpha.3.tgz` 和 `cordiact-testkit-0.2.0-alpha.3.tgz`。安装 Linux 发行物后可在下方默认路径找到，也可以直接解压 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的 `SDK-and-native-evidence-*`，将 `kit` 改为解压目录的绝对路径。系统的 `PATH` 中需有 `node`、`npm` 和 `tsc`。仅使用 Agent 的用户无需全局安装这些开发工具。
 
 ```sh
 kit="$HOME/.local/opt/cordiact/current/examples"
-sdk="$kit/cordiact-sdk-0.2.0-alpha.2.tgz"
-testkit="$kit/cordiact-testkit-0.2.0-alpha.2.tgz"
+sdk="$kit/cordiact-sdk-0.2.0-alpha.3.tgz"
+testkit="$kit/cordiact-testkit-0.2.0-alpha.3.tgz"
 work="$(mktemp -d)"
 cd "$work"
 tar -xzf "$sdk" --strip-components=2 package/starter
@@ -41,6 +41,26 @@ cordiact -C "$project"
 - 替换 `loop`、`context`、`model`、`memory` 或 `team` 时，在清单和入口中同时声明 `provides` 与 `requires`，激活时用 `ctx.provide` 与 `ctx.get` 装配。可参考[完全替换编程循环的示例](https://github.com/wuyhong715/CordiAct/blob/main/examples/test-first/index.ts)和[公共类型](https://github.com/wuyhong715/CordiAct/blob/main/packages/sdk/src/index.ts)。
 - API 1 的权限包括 `read`、`write`、`command`、`model`、`mcp`、`memory` 和 `team`。**同一 Agent 实例内的扩展共用一个 Node 进程，底座取各外部包声明权限的交集。** 只启用本示例就会把当前组合限制为只读，暂停在线模型和命令。需要恢复原能力时先停用它。权限检查不能替代对可执行代码的审查。
 - 运行时只导入自包含 ESM。需要依赖库时请自行打包，保留许可证与必要声明。归档必须包含 `package.json`、`cordiact.json`、`plugin.mjs` 和 `LICENSE`，不含生命周期脚本、运行时依赖或额外源码。详细约束见[当前版本说明](https://github.com/wuyhong715/CordiAct/blob/main/docs/alpha.md#社区插件)。
+
+### 提议命令
+
+`turn.permissions` 提供当前档位，`turn.policy` 展示沙盒、审批条件和审批人。两个字段可选，用于兼容 API 1 的旧测试夹具。由 Rust 按真实会话、插件能力与队友角色共同限制，修改 TS 对象不能提权。插件需要声明 `command` 能力，写入和运行命令时先检查 `turn.mode`。
+
+```ts
+if (turn.mode === "plan") return "当前只读，跳过测试";
+const result = await turn.perform("unit-tests", {
+  kind: "command",
+  program: "python3",
+  args: ["-B", "-m", "unittest"],
+  scope: "read-only",
+});
+if (result.status !== "ok") {
+  return String(result.error ?? result.value.reason ?? result.status);
+}
+return String(result.value.stdout || result.value.stderr || "测试通过");
+```
+
+省略 `scope` 时遵循当前会话。`read-only` 运行在只读副本，`workspace` 请求可回写的断网副本。成功后检查回执中的 `sandbox`、`backend`、`written` 和 `omitted_inputs`。不要把命令退出码 0 当成文件已回写的证明。仅在用户明确需要本机操作时才提议 `{ kind: "command", program: "git", args: ["status"], scope: "host", justification: "需要读取真实工作区中的 Git 元数据" }`。拒绝或失败后不要自行扩大范围或重试。详见[权限与沙盒](https://github.com/wuyhong715/CordiAct/blob/main/docs/permissions.md)。
 
 ### 为回合添加上下文或替换服务
 

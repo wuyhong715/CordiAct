@@ -121,18 +121,48 @@ export const workspace: Plugin = {
     ctx.action({
       id: "run",
       title: "运行命令",
-      description: "/run 命令，审批后使用 sh 执行",
+      description:
+        "/run [--read-only|--workspace|--host] 命令，默认遵守当前权限",
       async run(t) {
-        if (!t.prompt.trim()) return "用法 /run 命令";
-        const r = await t.perform("command", {
-          kind: "command",
+        const line = t.prompt.trim();
+        const match = /^--(read-only|workspace|host)(?:\s+|$)/u.exec(line);
+        const script = line.slice(match?.[0].length ?? 0);
+        if (!script || (line.startsWith("--") && !match))
+          return "用法 /run [--read-only|--workspace|--host] 命令";
+        const command = {
+          kind: "command" as const,
           program: "/bin/sh",
-          args: ["-c", t.prompt],
-        });
-        return (
-          r.error ??
-          `退出码 ${r.value.exit_code ?? "未知"}\n${r.value.stdout ?? ""}${r.value.stderr ?? ""}`
+          args: ["-c", script],
+        };
+        const scope = match?.[1];
+        const r = await t.perform(
+          "command",
+          scope === "host"
+            ? {
+                ...command,
+                scope,
+                justification:
+                  "本次 /run 明确申请在本机执行，可访问项目外文件和网络",
+              }
+            : scope === "workspace" || scope === "read-only"
+              ? { ...command, scope }
+              : command,
         );
+        if (r.error) return r.error;
+        const v = r.value;
+        return [
+          `退出码 ${v.exit_code ?? "未知"}` +
+            (v.sandbox ? `  ·  ${v.sandbox}` : ""),
+          v.reason,
+          v.omitted_inputs ? `副本已跳过 ${v.omitted_inputs} 项` : "",
+          v.omitted_outputs ? `已忽略 ${v.omitted_outputs} 项临时输出` : "",
+          Array.isArray(v.written) && v.written.length
+            ? `已回写  ${v.written.join("、")}`
+            : "",
+          `${v.stdout ?? ""}${v.stderr ?? ""}`,
+        ]
+          .filter(Boolean)
+          .join("\n");
       },
     });
   },

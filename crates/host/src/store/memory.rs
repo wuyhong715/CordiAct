@@ -594,7 +594,7 @@ fn excerpt(answer: &str) -> String {
     }
     body
 }
-fn sensitive_prompt(s: &str) -> bool {
+pub(crate) fn sensitive_prompt(s: &str) -> bool {
     s.len() > 4096
         || s.lines()
             .any(|line| !line.trim().is_empty() && clean(line).is_err())

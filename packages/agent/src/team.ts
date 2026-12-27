@@ -16,7 +16,7 @@ import type {
 import { strings, withTools } from "./scoped.ts";
 
 const help = [
-  "Agent Team  ·  两名队友可并行工作。每个任务有独立上下文，写入和命令仍逐项审批。",
+  "Agent Team  ·  两名队友可并行工作。每个任务有独立上下文，写入和命令遵守会话权限，只读队友不会获得写权限。",
   "/team plan 目标  ·  请负责人提出分工，核对后用 /team run",
   "/team auto 目标  ·  自动分工、并行执行并汇总，按所选模型多次计费",
   "/team new 目标  ·  新建本地任务板",

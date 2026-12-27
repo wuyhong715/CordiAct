@@ -37,6 +37,8 @@ pub struct Config {
     pub previous: Option<Previous>,
     // Persist only the fingerprint of the selected model destination.
     pub route: String,
+    #[serde(default)]
+    pub reviewer_route: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

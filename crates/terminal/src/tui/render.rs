@@ -1,6 +1,8 @@
 //! Rendering only. Keys, ownership and the approval gate live in tui.rs.
 use super::{App, Appearance, Picker, match_actions, visible, wrap};
-use cordiact_protocol::{Activity, Event, PLAN_NOTICE, Provider, View, event_title, timeline};
+use cordiact_protocol::{
+    Activity, Event, PLAN_NOTICE, Permission, Provider, View, event_title, timeline,
+};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
@@ -165,7 +167,7 @@ fn detail<'a>(rows: &mut Vec<Line<'a>>, e: &'a Event, width: usize, p: Palette) 
         "unknown" | "interrupted" | "plan" => p.amber,
         _ => p.dim,
     };
-    if matches!(e.kind.as_str(), "started" | "ok") && !e.text.contains('\n') {
+    if matches!(e.kind.as_str(), "started" | "ok" | "review") && !e.text.contains('\n') {
         let title = e
             .text
             .rsplit_once(" · ")
@@ -425,6 +427,132 @@ fn command_picker(f: &mut Frame, area: Rect, v: &View, picker: &Picker, p: Palet
 }
 
 impl App {
+    fn permission_screen(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        p: Palette,
+        menu: super::PermissionMenu,
+    ) {
+        let w = usize::from(area.width);
+        let h = area.height;
+        let v = &self.view;
+        if menu.confirming {
+            let mut rows = vec![Line::from("确认完全访问".fg(p.red).bold()), Line::raw("")];
+            add(
+                &mut rows,
+                "接下来，命令将以你的 Linux 用户权限运行。可读写项目外的文件、访问凭据和网络，修改前不再逐项询问。",
+                w,
+                p.text,
+            );
+            rows.push(Line::raw(""));
+            add(
+                &mut rows,
+                "只对本次控制连接有效。切档、退出或移交控制权即可撤销。MCP 和手机工具仍需单独确认。",
+                w,
+                p.text,
+            );
+            self.step = usize::from(h - 3);
+            self.limit = rows.len().saturating_sub(self.step);
+            self.offset = self.limit.min(self.offset);
+            f.render_widget(
+                Paragraph::new(
+                    rows.into_iter()
+                        .skip(self.offset)
+                        .take(self.step)
+                        .collect::<Vec<_>>(),
+                ),
+                Rect::new(area.x, 2, area.width, h - 3),
+            );
+            let hint = if self.offset == self.limit {
+                "f 确认开启  Esc 取消"
+            } else {
+                "n 下一页  Esc 取消"
+            };
+            f.render_widget(Line::from(hint.fg(p.red).bold()), line(area, h - 1));
+            return;
+        }
+        let top = if h >= 18 { 4 } else { 2 };
+        f.render_widget(
+            Line::from("分档权限  ·  F6".fg(p.green).bold()),
+            line(area, top - 1),
+        );
+        for (i, level) in Permission::ALL.into_iter().enumerate() {
+            let selected = i == menu.index;
+            let active = level == v.settings.permissions;
+            let fg = if level == Permission::Full {
+                p.red
+            } else if selected {
+                p.green
+            } else {
+                p.text
+            };
+            let mark = if active { "  当前" } else { "" };
+            let name = format!(
+                " {} {}  {}{}",
+                if selected { "›" } else { " " },
+                i + 1,
+                level.label(),
+                mark
+            );
+            let row = Line::from(name.fg(fg).bold()).bg(if selected { p.mint } else { p.paper });
+            f.render_widget(row, line(area, top + i as u16));
+        }
+        let level = Permission::ALL[menu.index];
+        let mut rows = Vec::new();
+        let reviewer = format!("审批模型  {}", v.reviewer_label());
+        let current = format!("{}  ·  {}", level.boundary(), v.sandbox.detail);
+        if h >= 17 {
+            rows.push(Line::raw(""));
+        }
+        add(
+            &mut rows,
+            level.description(),
+            w,
+            if level == Permission::Full {
+                p.red
+            } else {
+                p.text
+            },
+        );
+        if h >= 17 {
+            rows.push(Line::raw(""));
+        }
+        add(
+            &mut rows,
+            &current,
+            w,
+            if v.sandbox.available { p.dim } else { p.amber },
+        );
+        add(&mut rows, &reviewer, w, p.blue);
+        add(
+            &mut rows,
+            "/reviewer api|chatgpt 模型名    /reviewer off",
+            w,
+            p.dim,
+        );
+        add(
+            &mut rows,
+            "审批会发送本次请求和操作内容，可能产生额外用量。MCP 仍需人工确认。",
+            w,
+            p.dim,
+        );
+        f.render_widget(
+            Paragraph::new(rows),
+            Rect::new(area.x, top + 5, area.width, h.saturating_sub(top + 6)),
+        );
+        let hint = if !v.owner {
+            "观察中 · Esc 返回"
+        } else if v.turn.is_some() {
+            "任务结束后可切换 · Esc"
+        } else if w >= 44 {
+            "↑ ↓ 或 1–5 选择     Enter 应用     Esc 返回"
+        } else {
+            "1–5 选择 Enter 应用 Esc"
+        };
+        f.render_widget(Line::from(hint.fg(p.green).bold()), line(area, h - 1));
+    }
+
     pub(super) fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
         let p = Palette::new(self.appearance);
@@ -439,6 +567,10 @@ impl App {
         }
         let v = &self.view;
         header(f, line(area, 0), v, self.closed, p);
+        if let Some(menu) = self.permissions {
+            self.permission_screen(f, inner, p, menu);
+            return;
+        }
         if let Some(picker) = &self.picker {
             command_picker(f, inner, v, picker, p);
             return;
@@ -618,8 +750,10 @@ impl App {
             && m.running > 0
         {
             format!("正在整理 {} 个回合的记忆   F3 记忆   F2 团队", m.running)
-        } else if w >= 58 {
-            "Ctrl+K 命令    F1 帮助    F2 团队    F3 记忆    Ctrl+D 退出".into()
+        } else if w >= 66 {
+            "Ctrl+K 命令   F1 帮助   F2 团队   F3 记忆   F6 权限   Ctrl+D 退出".into()
+        } else if w >= 48 {
+            "Ctrl+K 命令  F2 团队  F3 记忆  F6 权限".into()
         } else if w >= 36 {
             "Ctrl+K 命令   F2 团队   F3 记忆".into()
         } else {
@@ -660,7 +794,11 @@ impl App {
             top + pad + (row - first) as u16,
         ));
         let status = Line::from(vec![
-            v.settings.mode.label().fg(p.green).bold(),
+            match v.settings.permissions {
+                Permission::Full => "完全访问 · 可联网".fg(p.red).bold(),
+                Permission::Manual => "允许提议修改 · 逐项确认".fg(p.green).bold(),
+                level => level.label().fg(p.green).bold(),
+            },
             "  ·  ".fg(p.dim),
             v.billing().fg(p.text),
         ]);

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use cordiact_protocol::{
-    Appearance, Command, Event, Link, Notice, Project, Request, USAGE, View, command_prefix,
-    event_title, match_actions, open_browser, visible,
+    Appearance, Command, Event, Link, Notice, Permission, Project, Request, USAGE, View,
+    command_prefix, event_title, match_actions, open_browser, visible,
 };
 use crossterm::{
     event::{
@@ -110,7 +110,14 @@ fn wrap(text: &str, width: usize) -> Vec<&str> {
     }
     out
 }
+#[derive(Clone, Copy)]
+struct PermissionMenu {
+    index: usize,
+    confirming: bool,
+}
+
 struct App {
+    permissions: Option<PermissionMenu>,
     appearance: Appearance,
     picker: Option<Picker>,
     link: Link,
@@ -131,6 +138,7 @@ struct App {
 impl App {
     fn new(project: Project) -> Self {
         Self {
+            permissions: None,
             appearance: Appearance::load(Appearance::Light),
             picker: None,
             link: Link::open(project, "tui"),
@@ -166,6 +174,7 @@ impl App {
                         || self.view.session != v.session
                         || self.view.root != v.root
                     {
+                        self.permissions = None;
                         self.choice = None;
                         self.picker = None;
                         self.offset = 0;
@@ -187,6 +196,9 @@ impl App {
                     }
                     if self.view.account.status != v.account.status && !v.account.login_pending {
                         self.notice.clear();
+                    }
+                    if self.view.epoch != v.epoch || v.turn != self.view.turn {
+                        self.permissions = None;
                     }
                     v.sync_takeover_notice(&self.view, &mut self.notice);
                     if self.board {
@@ -214,6 +226,7 @@ impl App {
                 Notice::Disconnected(s) => {
                     self.notice = s;
                     self.closed = true;
+                    self.permissions = None;
                     self.picker = None;
                     self.view.pending = None;
                     self.page = None;
@@ -248,6 +261,11 @@ impl App {
         }
         self.notice.clear();
         self.offset = 0;
+        if line == "/permissions" {
+            self.show_permissions();
+            self.draft = Draft::default();
+            return false;
+        }
         if line == "/" {
             self.picker = Some(Picker::default());
             self.draft = Draft::default();
@@ -337,6 +355,80 @@ impl App {
             _ => {}
         }
     }
+    fn show_permissions(&mut self) {
+        self.history = None;
+        self.board = false;
+        self.page = None;
+        self.offset = 0;
+        self.permissions = Some(PermissionMenu {
+            index: Permission::ALL
+                .iter()
+                .position(|p| *p == self.view.settings.permissions)
+                .unwrap_or(0),
+            confirming: false,
+        });
+    }
+
+    fn permission_key(&mut self, key: KeyEvent, mut menu: PermissionMenu) {
+        use KeyCode::*;
+        let can_change =
+            self.view.owner && self.view.turn.is_none() && !self.closed && self.can_review;
+        if key.kind != KeyEventKind::Press {
+            return;
+        }
+        if menu.confirming {
+            if key.code == Char('f')
+                && key.modifiers.is_empty()
+                && can_change
+                && self.offset == self.limit
+                && self.changed.elapsed() >= Duration::from_millis(220)
+            {
+                self.send(Ok(self.view.control(Command::Permissions {
+                    level: Permission::Full,
+                    confirm: true,
+                })));
+                self.permissions = None;
+            } else if matches!(key.code, Esc | F(6)) {
+                self.permissions = Some(PermissionMenu {
+                    confirming: false,
+                    ..menu
+                });
+                self.offset = 0;
+            } else if matches!(key.code, Down | PageDown | Char('n' | ' ')) {
+                self.offset = (self.offset + self.step).min(self.limit);
+            } else if matches!(key.code, Up | PageUp | Char('p')) {
+                self.offset = self.offset.saturating_sub(self.step);
+            }
+            return;
+        }
+        match key.code {
+            F(6) | Esc => {
+                self.permissions = None;
+                return;
+            }
+            Char(c @ '1'..='5') => menu.index = c as usize - '1' as usize,
+            Down => menu.index = (menu.index + 1) % Permission::ALL.len(),
+            Up => menu.index = (menu.index + Permission::ALL.len() - 1) % Permission::ALL.len(),
+            Enter if can_change => {
+                let level = Permission::ALL[menu.index];
+                if level == Permission::Full {
+                    menu.confirming = true;
+                    self.changed = Instant::now();
+                    self.offset = 0;
+                } else {
+                    self.send(Ok(self.view.control(Command::Permissions {
+                        level,
+                        confirm: false,
+                    })));
+                    self.permissions = None;
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.permissions = Some(menu);
+    }
+
     fn key(&mut self, key: KeyEvent) -> bool {
         if key.kind == KeyEventKind::Release {
             return false;
@@ -348,6 +440,11 @@ impl App {
             F(4) if key.modifiers.is_empty() => {
                 if self.appearance.toggle().is_err() {
                     self.notice = "外观已切换，但未能保存。请检查状态目录权限。".into();
+                }
+            }
+            _ if self.permissions.is_some() => {
+                if let Some(menu) = self.permissions {
+                    self.permission_key(key, menu);
                 }
             }
             _ if self.picker.is_some() => self.picker_key(key),
@@ -415,6 +512,7 @@ impl App {
                 self.history = None;
                 self.offset = 0;
             }
+            F(6) => self.show_permissions(),
             F(5) => {
                 self.history = self
                     .view
@@ -467,7 +565,7 @@ impl App {
                 self.history = None;
                 self.board = false;
                 self.page = Some(format!(
-                    "快捷键\nCtrl+K 命令搜索   F2 团队   F3 记忆   F4 切换主题   F5 记录\nCtrl+J 换行   Ctrl+U 清空输入   Esc 返回\n\n{}",
+                    "快捷键\nCtrl+K 命令搜索   F2 团队   F3 记忆   F4 切换主题   F5 记录   F6 权限\nCtrl+J 换行   Ctrl+U 清空输入   Esc 返回\n\n{}",
                     self.view.help()
                 ));
                 self.offset = 0;
@@ -500,7 +598,10 @@ impl App {
         false
     }
     fn paste(&mut self, text: &str) {
-        if self.view.pending.is_some() || self.view.account.welcome.is_some() {
+        if self.permissions.is_some()
+            || self.view.pending.is_some()
+            || self.view.account.welcome.is_some()
+        {
             self.choice = None;
             return;
         }

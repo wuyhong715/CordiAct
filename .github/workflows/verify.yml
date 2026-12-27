@@ -41,7 +41,7 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.machine }}"
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y xvfb xterm xauth xdotool x11-apps x11-utils icewm fonts-dejavu-core fonts-wqy-microhei libxkbcommon-x11-0 libxi6 libx11-xcb1 libxcursor1 libxrandr2
+          sudo apt-get install --no-install-recommends -y bubblewrap xvfb xterm xauth xdotool x11-apps x11-utils icewm fonts-dejavu-core fonts-wqy-microhei libxkbcommon-x11-0 libxi6 libx11-xcb1 libxcursor1 libxrandr2
       - name: Prepare Node and Rust
         run: |
           bash scripts/node.sh "$CORDIACT_NODE_DIR"
@@ -96,12 +96,17 @@ jobs:
           python3 tests/wire.py
           python3 tests/sessions.py
           python3 tests/models.py
+      - name: Permission presets, kernel sandbox, independent review and fail-closed behavior
+        run: |
+          "$CORDIACT_BIN/cordiact" doctor --json
+          python3 tests/permissions.py
       - name: Long-term memory and concurrent agent teams
         run: python3 tests/collaboration.py
       - name: Native PTY and X11 clients
         run: |
           python3 tests/terminal.py
           xvfb-run -a -s "-screen 0 1024x640x24" python3 tests/native.py
+          xvfb-run -a -s "-screen 0 640x480x24" python3 tests/compact.py
           xvfb-run -a -s "-screen 0 1024x640x24" python3 tests/desktop.py
       - name: Package and validate the offline distribution
         run: |

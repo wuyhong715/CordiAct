@@ -6,7 +6,9 @@ use crate::{
     workspace::Workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
-use cordiact_protocol::{Approval, Command, Mode, Provider, TAKEOVER_NOTICE, View, id, visible};
+use cordiact_protocol::{
+    Approval, Command, Mode, Permission, Provider, Reviewer, TAKEOVER_NOTICE, View, id, visible,
+};
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -25,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 const APPROVAL_TTL: Duration = Duration::from_secs(300);
 struct Gate {
     approval: Approval,
-    decision: oneshot::Sender<bool>,
+    decision: oneshot::Sender<Option<CancellationToken>>,
 }
 #[derive(Clone)]
 struct MemoryDisplay {
@@ -42,11 +44,14 @@ struct Active {
 }
 struct Live {
     controller: Option<(String, String)>,
+    authority: CancellationToken,
     epoch: String,
     phase: String,
     active: Option<Active>,
     pending: Option<Gate>,
     config: Config,
+    // Deliberately outside Config so unrelated edits cannot persist this grant.
+    full_access: bool,
     generation: String,
     mcp_names: Vec<String>,
     // The last explicitly requested memory page exists only for this
@@ -54,7 +59,20 @@ struct Live {
     memory_page: Option<MemoryDisplay>,
 }
 impl Live {
+    fn effective(&self) -> Config {
+        let mut cfg = self.config.clone();
+        if self.full_access {
+            cfg.settings.permissions = Permission::Full;
+            cfg.settings.mode = Mode::Code;
+        }
+        cfg
+    }
     fn transfer(&mut self, next: Option<(String, String)>) {
+        if std::mem::take(&mut self.full_access) && self.active.is_some() {
+            self.cancel();
+        }
+        self.authority.cancel();
+        self.authority = CancellationToken::new();
         self.memory_page = None;
         self.epoch = id();
         self.controller = next;
@@ -96,6 +114,9 @@ pub struct Run {
     pub id: String,
     pub cancel: CancellationToken,
     pub prompt: String,
+    /// Original controller input, never the Agent's description of its task.
+    pub user_request: Arc<str>,
+    pub refused: AtomicBool,
     pub action: Option<String>,
     pub generation: String,
     pub member: Option<Work>,
@@ -112,6 +133,13 @@ impl Session {
         mut config: Config,
         name: String,
     ) -> Self {
+        // Migrate legacy mode-only sessions. Never restore an unrestricted grant.
+        config.settings.permissions = match (config.settings.mode, config.settings.permissions) {
+            (Mode::Plan, _) | (_, Permission::Full) => Permission::ReadOnly,
+            (Mode::Code, Permission::ReadOnly) => Permission::Manual,
+            (_, level) => level,
+        };
+        config.settings.mode = config.settings.permissions.mode();
         if config.settings.composition == Default::default() {
             config.catalog = core.runtime.default.clone();
         }
@@ -122,11 +150,13 @@ impl Session {
             name,
             live: Mutex::new(Live {
                 controller: None,
+                authority: CancellationToken::new(),
                 epoch: id(),
                 phase: "就绪".into(),
                 active: None,
                 pending: None,
                 config,
+                full_access: false,
                 generation: id(),
                 mcp_names: vec![],
                 memory_page: None,
@@ -175,9 +205,19 @@ impl Session {
     pub async fn detach(&self, who: &str) {
         let mut s = self.live.lock().await;
         if s.owner(who) {
+            self.revoke_connection(&mut s).await;
             s.transfer(None);
             self.core.auth.cancel_login(who);
             self.touch();
+        }
+    }
+    async fn revoke_connection(&self, s: &mut Live) {
+        if s.full_access && s.config.settings.mode == Mode::Plan {
+            if s.active.is_some() {
+                s.cancel();
+            }
+            *self.mcp.lock().await = None;
+            s.mcp_names.clear();
         }
     }
     pub async fn takeover(&self, who: &str, kind: &str, epoch: &str) -> Result<Value> {
@@ -186,6 +226,7 @@ impl Session {
         if let Some((owner, _)) = &s.controller {
             self.core.auth.cancel_login(owner);
         }
+        self.revoke_connection(&mut s).await;
         s.transfer(Some((who.into(), kind.into())));
         self.touch();
         Ok(json!({"info":TAKEOVER_NOTICE}))
@@ -227,7 +268,9 @@ impl Session {
                 } else {
                     s.phase.clone()
                 },
-                settings: s.config.settings.clone(),
+                settings: s.effective().settings,
+                reviewer_ready: s.config.reviewer_route_matches(&self.core.auth),
+                sandbox: self.core.sandbox.status.clone(),
                 plan: s.config.plan.clone(),
                 account: self.core.auth.account(who),
                 endpoint: self.core.auth.endpoint.clone(),
@@ -448,7 +491,7 @@ impl Session {
                     route == s.config.route,
                     "模型目的地或账号已变化，请重新选择模型"
                 );
-                let turn = self.store.begin(key, fingerprint, display).await?;
+                let turn = self.store.begin(key, fingerprint, display.clone()).await?;
                 s.memory_page = None;
                 s.active = Some(Active {
                     epoch: s.epoch.clone(),
@@ -462,9 +505,11 @@ impl Session {
                     && prompt.split_whitespace().next() == Some("auto");
                 let task = Run {
                     session: Arc::clone(self),
-                    config: s.config.clone(),
+                    config: s.effective(),
                     id: turn.clone(),
                     cancel,
+                    user_request: display.into(),
+                    refused: AtomicBool::new(false),
                     prompt,
                     action,
                     generation,
@@ -502,7 +547,7 @@ impl Session {
                 );
                 let gate = s.pending.take().context("审批已消费")?;
                 gate.decision
-                    .send(allow)
+                    .send(allow.then(|| s.authority.child_token()))
                     .map_err(|_| anyhow::anyhow!("审批已过期"))?;
                 s.phase = if allow { "正在复核" } else { "已拒绝" }.into();
             }
@@ -533,15 +578,29 @@ impl Session {
                 s.config = next;
             }
             Command::Mode { mode } => {
+                let level = if mode == Mode::Plan {
+                    Permission::ReadOnly
+                } else {
+                    Permission::Manual
+                };
+                self.set_permissions(&mut s, level, false).await?;
+            }
+            Command::Permissions { level, confirm } => {
+                self.set_permissions(&mut s, level, confirm).await?;
+            }
+            Command::Reviewer { provider, model } => {
                 s.idle()?;
+                ensure!(
+                    (provider == Provider::Offline) == model.is_empty(),
+                    "请明确指定审批模型，或使用 /reviewer off"
+                );
+                let (model, route, _) = self.core.auth.select(provider, &model)?;
                 let mut next = s.config.clone();
-                next.settings.mode = mode;
+                next.settings.reviewer =
+                    (provider != Provider::Offline).then_some(Reviewer { provider, model });
+                next.reviewer_route = route;
                 self.store.configure(&next).await?;
                 s.config = next;
-                if mode == Mode::Plan {
-                    *self.mcp.lock().await = None;
-                    s.mcp_names.clear();
-                }
             }
             Command::Model { provider, model } => {
                 s.idle()?;
@@ -596,7 +655,7 @@ impl Session {
             } => {
                 s.idle()?;
                 ensure!(
-                    trust && s.config.settings.mode == Mode::Code,
+                    trust && (s.full_access || s.config.settings.mode == Mode::Code),
                     "启动 MCP 需要执行模式和明确的本机程序信任"
                 );
                 if program == cordiact_protocol::CORDI && args == ["mcp"] {
@@ -651,6 +710,25 @@ impl Session {
         Ok(Value::Null)
     }
 
+    async fn set_permissions(&self, s: &mut Live, level: Permission, confirm: bool) -> Result<()> {
+        s.idle()?;
+        if level == Permission::Full {
+            ensure!(confirm, "完全访问可读写项目外文件并联网，须明确确认");
+            s.full_access = true;
+        } else {
+            let mut next = s.config.clone();
+            next.settings.permissions = level;
+            next.settings.mode = level.mode();
+            self.store.configure(&next).await?;
+            s.config = next;
+            s.full_access = false;
+            if level == Permission::ReadOnly {
+                *self.mcp.lock().await = None;
+                s.mcp_names.clear();
+            }
+        }
+        Ok(())
+    }
     pub async fn stop(&self) {
         let mut s = self.live.lock().await;
         self.cancel_learning();
@@ -674,13 +752,24 @@ impl Run {
             }
         }
     }
+    /// Automatic grants belong to the controller that submitted this turn.
+    pub async fn original_controller(&self) -> Option<CancellationToken> {
+        let s = self.session.live.lock().await;
+        (s.controller.is_some()
+            && !self.cancel.is_cancelled()
+            && s.active
+                .as_ref()
+                .is_some_and(|a| a.id == self.id && a.epoch == s.epoch))
+        .then(|| s.authority.child_token())
+    }
+
     pub async fn approve(
         &self,
         child: &mut Child,
         op: &str,
         title: &str,
         preview: String,
-    ) -> Result<bool> {
+    ) -> Result<Option<CancellationToken>> {
         let session = &self.session;
         let (tx, rx) = oneshot::channel();
         let approval = Approval {
@@ -704,9 +793,9 @@ impl Run {
         }
         let allow = tokio::select! {
             biased;
-            _=self.cancel.cancelled()=>false,
-            _=child.wait()=>false,
-            result=timeout(APPROVAL_TTL,rx)=>matches!(result,Ok(Ok(true))),
+            _=self.cancel.cancelled()=>None,
+            _=child.wait()=>None,
+            result=timeout(APPROVAL_TTL,rx)=>result.ok().and_then(Result::ok).flatten(),
         };
         let mut s = session.live.lock().await;
         s.pending = None;
@@ -715,7 +804,7 @@ impl Run {
             child.try_wait()?.is_none(),
             "Agent 在审批期间退出，已撤销本次操作"
         );
-        Ok(allow && !self.cancel.is_cancelled())
+        Ok(allow.filter(|a| !a.is_cancelled() && !self.cancel.is_cancelled()))
     }
 
     async fn drive(&self) -> Result<String> {

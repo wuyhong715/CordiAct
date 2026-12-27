@@ -5,6 +5,10 @@ mod client;
 mod collaboration;
 mod commands;
 mod paths;
+mod permissions;
+pub use permissions::{
+    ApprovalPolicy, Approver, Permission, Policy, Reviewer, Sandbox, SandboxStatus,
+};
 mod timeline;
 pub use appearance::Appearance;
 pub use client::{Client, Link, Notice, input, open_browser};
@@ -19,7 +23,9 @@ use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const VERSION: u16 = 1;
+// v1 clients label all code sessions as manually approved. They cannot
+// safely operate persistent workspace or independent-review sessions.
+pub const VERSION: u16 = 2;
 pub const FRAME: usize = 1_048_576;
 pub const CORDI: &str = "/usr/local/bin/cordi";
 pub fn id() -> String {
@@ -167,6 +173,10 @@ pub struct Approval {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub mode: Mode,
+    #[serde(default)]
+    pub permissions: Permission,
+    #[serde(default)]
+    pub reviewer: Option<Reviewer>,
     pub provider: Provider,
     pub model: String,
     #[serde(flatten)]
@@ -192,6 +202,10 @@ pub struct View {
     pub turn: Option<String>,
     pub phase: String,
     pub settings: Settings,
+    #[serde(default)]
+    pub sandbox: SandboxStatus,
+    #[serde(default)]
+    pub reviewer_ready: bool,
     #[serde(default)]
     pub plan: Plan,
     pub account: Account,
@@ -289,6 +303,15 @@ pub enum Command {
     },
     Mode {
         mode: Mode,
+    },
+    Permissions {
+        level: Permission,
+        #[serde(default)]
+        confirm: bool,
+    },
+    Reviewer {
+        provider: Provider,
+        model: String,
     },
     Model {
         provider: Provider,
@@ -394,6 +417,7 @@ pub fn event_title(kind: &str) -> &'static str {
         "memory" => "项目记忆",
         "assistant" => "CordiAct",
         "progress" => "进度",
+        "review" => "权限审批",
         "plan" => "计划",
         "started" => "记录",
         "ok" => "完成",
@@ -411,7 +435,9 @@ impl View {
     pub fn help(&self) -> String {
         let mut lines = vec![
             "输入任务，或使用下面的命令。".to_string(),
-            "/plan   只读计划     /code   提议修改".into(),
+            "/plan   只读计划     /code   逐项确认".into(),
+            "/permissions   分档权限、命令沙盒和独立审批模型     F6".into(),
+            "/permissions workspace|review     /reviewer api|chatgpt 模型名".into(),
             "/set-plan 计划内容     /edit-plan   编辑     /clear-plan   清空".into(),
             "/cancel   停止     /takeover   接管".into(),
             "/open 绝对路径     /resume 会话名".into(),
@@ -486,7 +512,7 @@ impl View {
     }
     pub fn status(&self) -> String {
         format!(
-            "项目  {}\n会话  {}\n可用会话  {}\n控制端  {}\n任务  {}\n状态  {}\n费用来源  {}\n模式  {}\nAgent  {}\nMCP  {}\n项目记忆  {}\n团队协作  {}",
+            "项目  {}\n会话  {}\n可用会话  {}\n控制端  {}\n任务  {}\n状态  {}\n费用来源  {}\n模式  {} · {}\n沙盒  {}\n审批模型  {}\nAgent  {}\nMCP  {}\n项目记忆  {}\n团队协作  {}",
             visible(&self.root),
             self.session,
             self.sessions.join(" · "),
@@ -495,6 +521,9 @@ impl View {
             self.phase,
             self.billing(),
             self.settings.mode.label(),
+            self.settings.permissions.label(),
+            self.settings.permissions.boundary(),
+            self.reviewer_label(),
             self.worker.map_or("未加载".into(), |p| format!("PID {p}")),
             self.mcp.join(" · "),
             self.memory
@@ -550,6 +579,7 @@ impl View {
             "/board" => self.board_info(),
             "/team" if self.turn.is_some() => self.board_info(),
             "/status" => self.status(),
+            "/permissions" | "/sandbox" | "/reviewer" => self.permissions_info(),
             "/account" => self.account_info(),
             "/plugins" => self.plugins(),
             "/help" => self.help(),

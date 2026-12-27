@@ -73,7 +73,7 @@ class ManagedDesktop(unittest.TestCase):
         self.assertLessEqual(x + w, left + width)
         self.assertLessEqual(y + h, top + height)
         gui.click(w - 65, h - 36)
-        self.assertEqual(observer.ended()["text"], "退出码 0\nchecked")
+        self.assertEqual(observer.ended()["text"], "退出码 0  ·  workspace-write\nchecked")
 
 
 if __name__ == "__main__":

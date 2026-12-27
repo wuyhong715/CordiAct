@@ -15,6 +15,13 @@ export type Parameters = { [name: string]: Json };
 export type Capability =
   "read" | "write" | "command" | "model" | "mcp" | "memory" | "team";
 export type Mode = "plan" | "code";
+export type Permission =
+  "read-only" | "manual" | "workspace" | "review" | "full";
+export interface ExecutionPolicy {
+  readonly sandbox: "read-only" | "workspace-write" | "danger-full-access";
+  readonly approval: "deny" | "always" | "on-request" | "never";
+  readonly approver: "user" | "model";
+}
 export type Provider = "offline" | "api" | "chatgpt";
 
 export interface ExtensionManifest {
@@ -48,7 +55,10 @@ export type Operation =
       old_text: string;
       new_text: string;
     }
-  | { kind: "command"; program: string; args: string[] }
+  | ({ kind: "command"; program: string; args: string[] } & (
+      | { scope?: "default" | "read-only" | "workspace"; justification?: never }
+      | { scope: "host"; justification: string }
+    ))
   | { kind: "mcp"; server: string; tool: string; arguments: Parameters };
 export interface Receipt {
   id: string;
@@ -88,6 +98,9 @@ export interface Task {
   id: string;
   prompt: string;
   mode: Mode;
+  /** Informational. Only native controls can select a policy. The host enforces it. */
+  readonly permissions?: Permission;
+  readonly policy?: ExecutionPolicy;
   provider: Provider;
   model: string;
   history: TextMessage[];

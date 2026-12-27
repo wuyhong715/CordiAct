@@ -35,7 +35,7 @@ class Client:
         self.sock.connect(str(project.socket))
         self.reader = self.sock.makefile("rb")
         project.clients.append(self)
-        self.view = self.call("session.attach", version=1, root=str(project.ws),
+        self.view = self.call("session.attach", version=2, root=str(project.ws),
                               session=session, client=kind, observe=observe)
 
     def close(self):
@@ -296,7 +296,7 @@ class Sessions(unittest.TestCase):
         b.decide(False)
         b.ended()
         self.assertFalse((self.p.ws / "rejected").exists())
-        turn = b.start("touch started; sleep 20; touch escaped", "run")
+        turn = b.start("--host touch started; sleep 20; touch escaped", "run")
         b.pending()
         b.decide()
         b.wait(lambda _: (self.p.ws / "started").exists())
@@ -313,7 +313,7 @@ class Sessions(unittest.TestCase):
         self.assertEqual(a.ended()["kind"], "error")
         self.assertIsNone(a.view["pending"])
         self.assertFalse((self.p.ws / "forbidden").exists())
-        a.start("touch started; sleep 0.3; echo once >> runs", "run")
+        a.start("--host touch started; sleep 0.3; echo once >> runs", "run")
         a.pending()
         a.decide()
         a.wait(lambda _: (self.p.ws / "started").exists())
@@ -378,7 +378,7 @@ class Sessions(unittest.TestCase):
         p.run()
         c = Client(p)
         c.control("mode", mode="code")
-        c.start("sample-check", "run")
+        c.start("--host sample-check", "run")
         preview = c.pending()["preview"]
         self.assertIn("PATH  " + str(directory) + ":/usr/local/bin:/usr/bin:/bin", preview)
         self.assertIn("HOME  " + str(p.root), preview)
@@ -391,7 +391,7 @@ class Sessions(unittest.TestCase):
         p.env["CORDIACT_TOOL_PATH"] = "relative:/bin"
         p.run()
         c = Client(p)
-        c.start("sample-check", "run")
+        c.start("--host sample-check", "run")
         self.assertIn("绝对路径", c.ended()["text"])
         self.assertIsNone(c.view["pending"])
 
@@ -426,7 +426,8 @@ class Sessions(unittest.TestCase):
     def test_crash_recovery_marks_unknown(self):
         a = self.c
         a.control("mode", mode="code")
-        a.start("echo once >> marker; sleep 0.5", "run")
+        # This case must observe a live effect before the daemon crashes.
+        a.start("--host echo once >> marker; sleep 0.5", "run")
         a.pending()
         a.decide()
         a.wait(lambda _: (self.p.ws / "marker").exists())

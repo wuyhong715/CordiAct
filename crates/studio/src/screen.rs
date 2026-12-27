@@ -280,13 +280,17 @@ impl Studio {
                 })
                 .push(icon(Glyph::Chevron, 12., DIM));
         }
-        bar = bar
-            .push(label(
+        // Keep the session's paint area stable when the first snapshot
+        // replaces the empty connecting state on compact displays.
+        bar = bar.push(
+            container(label(
                 shortened(&v.session, if narrow { 10 } else { 17 }),
                 15.,
                 INK,
             ))
-            .push(space::horizontal());
+            .width(Fill)
+            .style(block(PAPER)),
+        );
         let (tone, state) = if self.closed {
             (RED, "连接中断")
         } else if v.session.is_empty() {
@@ -359,6 +363,18 @@ impl Studio {
                 body = body.push(self.account_panel());
                 "账号与模型"
             }
+            Pane::Permissions => {
+                body = body.push(self.permissions_panel());
+                "权限与沙盒"
+            }
+            Pane::ConfirmFull => {
+                body = body.push(self.full_panel());
+                "确认完全访问"
+            }
+            Pane::Reviewer => {
+                body = body.push(self.reviewer_panel());
+                "独立审批模型"
+            }
             Pane::Details => {
                 body = body.push(
                     row![
@@ -385,7 +401,11 @@ impl Studio {
                     .spacing(8),
                     row![
                         label("模式", 14., DIM).width(80),
-                        label(v.settings.mode.label(), 14., BODY),
+                        btn(
+                            v.settings.permissions.label(),
+                            Tone::Active,
+                            Msg::Pane(Pane::Permissions)
+                        ),
                         space::horizontal(),
                         btn("会话详情", Tone::Light, Msg::Pane(Pane::Text(v.status())))
                     ]
@@ -480,7 +500,15 @@ impl Studio {
         let head = row![
             label(title, if narrow { 20. } else { 23. }, INK),
             space::horizontal(),
-            btn("返回对话    Esc", Tone::Quiet, Msg::Pane(Pane::Chat))
+            btn(
+                if matches!(self.pane, Pane::ConfirmFull | Pane::Reviewer) {
+                    "返回权限    Esc"
+                } else {
+                    "返回对话    Esc"
+                },
+                Tone::Quiet,
+                Msg::Escape
+            )
         ]
         .align_y(Center);
         let pane: Ui<'_> = if self.pane == Pane::Actions {

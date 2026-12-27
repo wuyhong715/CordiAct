@@ -34,6 +34,9 @@ cordiact-gui --version
 cordiactd --version
 cordiact doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["cordi"] and not d["x11"]; print(d)'
 python3 /suite/tests/guest_bridge.py
+python3 /suite/tests/permissions.py Permissions.test_kernel_isolation_and_restricted_publication \
+  Permissions.test_cli_permissions_noninteractive_rejection_and_one_shot \
+  IndependentReviewer.test_low_risk_command_and_deny_have_no_human_ticket
 python3 /suite/tests/terminal.py
 python3 /suite/tests/collaboration.py
 CORDIACT_MEASURE_GUEST=1 xvfb-run -a -s '-screen 0 1024x640x24' \
@@ -43,7 +46,7 @@ CORDIACT_MEASURE_GUEST=1 xvfb-run -a -s '-screen 0 1024x640x24' \
   Handoff.test_terminal_window_review_and_results Handoff.test_official_terminal_initiates \
   Handoff.test_theme_sidebar_and_command_search Handoff.test_welcome_title_repaints_when_takeover_notice_moves_it \
   Handoff.test_compact_review_requires_last_page_and_allows_denial \
-  Handoff.test_memory_and_team_panels
+  Handoff.test_memory_and_team_panels Handoff.test_permission_controls_draft_and_connection_scope
 xvfb-run -a -s '-screen 0 1024x640x24' python3 /suite/tests/desktop.py
 if test -r /sys/fs/cgroup/memory.peak; then
   echo "Debian test container peak bytes $(cat /sys/fs/cgroup/memory.peak)"

@@ -1,9 +1,15 @@
-//! Process groups let the daemon cancel the common case (a command and
-//! children). They are not a sandbox. A program can create another session.
-use crate::workspace::Workspace;
+//! Resolve scope once before approval. The approved boundary owns its own
+//! working copy or the exact reviewed host environment until execution.
+use crate::{
+    sandbox,
+    workspace::{Stage, Workspace},
+};
 use anyhow::{Context, Result, ensure};
+use cordiact_protocol::{Permission, Sandbox, visible};
 use rustix::process::{Pid, Signal, kill_process_group};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::{
     path::Path,
     process::{ExitStatus, Stdio},
@@ -108,18 +114,98 @@ impl Drop for Group {
     }
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scope {
+    #[default]
+    Default,
+    ReadOnly,
+    Workspace,
+    Host,
+}
+
+impl Scope {
+    pub fn implicit(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
+pub enum Boundary {
+    Host(ToolEnvironment, Option<String>),
+    Isolated(Stage, bool),
+}
+
+impl Boundary {
+    pub fn prepare(
+        sandbox: &sandbox::Sandbox,
+        workspace: &Workspace,
+        level: Permission,
+        requested: Scope,
+        reason: Option<String>,
+        cancel: &CancellationToken,
+    ) -> Result<Self> {
+        let default = level.policy().sandbox;
+        ensure!(default != Sandbox::ReadOnly, "只读计划禁止运行命令");
+        if requested == Scope::Host {
+            ensure!(
+                reason.as_deref().is_some_and(|s| !s.trim().is_empty()
+                    && s.len() <= 512
+                    && !s.contains('\n')
+                    && visible(s) == s),
+                "申请本机权限必须给出 512 字节内的单行理由"
+            );
+        } else {
+            ensure!(reason.is_none(), "仅申请本机权限时可以附加理由");
+        }
+        if requested == Scope::Host
+            || (requested == Scope::Default && default == Sandbox::DangerFullAccess)
+        {
+            Ok(Self::Host(ToolEnvironment::configured()?, reason))
+        } else {
+            Ok(Self::Isolated(
+                Stage::prepare(sandbox, workspace, cancel)?,
+                requested != Scope::ReadOnly,
+            ))
+        }
+    }
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Host(..) => "danger-full-access",
+            Self::Isolated(_, true) => "workspace-write",
+            Self::Isolated(_, false) => "read-only",
+        }
+    }
+}
+
 pub fn preview(
     workspace: &Workspace,
     program: &str,
     args: &[String],
-    env: &ToolEnvironment,
+    scope: &Boundary,
 ) -> Result<String> {
     validate(program, args)?;
+    let boundary = match scope {
+        Boundary::Host(env, reason) => format!(
+            "本机权限 · 无沙盒\n进程将以当前 Linux 用户身份运行，可访问项目以外的数据和网络。\n申请理由  {}\nPATH  {}\nHOME  {}",
+            reason.as_deref().unwrap_or("当前连接已开启完全访问"),
+            env.path,
+            env.home.as_deref().unwrap_or("未传入"),
+        ),
+        Boundary::Isolated(tree, writable) => format!(
+            "{} · 禁止联网 · {}\n过滤后的项目副本，跳过 {} 项。临时 HOME，PATH  {}",
+            tree.backend.name(),
+            if *writable {
+                "仅成功后回写项目文本，不删除"
+            } else {
+                "项目只读，不回写"
+            },
+            tree.omitted,
+            sandbox::PATH,
+        ),
+    };
     Ok(format!(
-        "进程将以当前 Linux 用户身份运行，可访问项目以外的数据和网络。\n目录  {}\n超时  {SECONDS} 秒\nPATH  {}\nHOME  {}\n程序  {}\n参数  {}",
+        "{boundary}\n目录  {}\n超时  {SECONDS} 秒\n程序  {}\n参数  {}",
         workspace.root.display(),
-        env.path,
-        env.home.as_deref().unwrap_or("未传入"),
         serde_json::to_string(program)?,
         serde_json::to_string_pretty(args)?
     ))
@@ -144,20 +230,61 @@ async fn drain(mut reader: impl AsyncRead + Unpin) -> Result<(String, usize)> {
     Ok((text, skipped))
 }
 pub async fn run(
-    workspace: &Workspace,
+    workspace: Arc<Workspace>,
     program: &str,
     args: &[String],
-    env: &ToolEnvironment,
+    scope: Boundary,
     cancel: &CancellationToken,
 ) -> Result<Value> {
     validate(program, args)?;
     workspace.check_root()?;
     ensure!(!cancel.is_cancelled(), "已取消，未启动程序");
-    let mut cmd = command(&workspace.root, program, args);
-    cmd.env("PATH", &env.path);
-    if let Some(home) = &env.home {
-        cmd.env("HOME", home);
+    let mut cmd = match &scope {
+        Boundary::Host(env, _) => {
+            let mut cmd = command(&workspace.root, program, args);
+            cmd.env("PATH", &env.path);
+            if let Some(home) = &env.home {
+                cmd.env("HOME", home);
+            }
+            cmd
+        }
+        Boundary::Isolated(tree, writable) => {
+            let mut child = tree.backend.helper(tree.dir.path(), *writable)?;
+            child.arg(program).args(args);
+            let mut cmd = Command::from(child);
+            cmd.process_group(0).kill_on_drop(true);
+            cmd
+        }
+    };
+    let mut value = capture(&mut cmd, program, cancel).await?;
+    value["sandbox"] = json!(scope.name());
+    if let Boundary::Isolated(tree, writable) = scope {
+        value["omitted_inputs"] = json!(tree.omitted);
+        value["backend"] = json!(tree.backend.name());
+        if value["exit_code"] == 125
+            && value["stderr"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("沙盒拒绝启动"))
+        {
+            value["exit_code"] = Value::Null;
+            value["reason"] = json!("程序未启动");
+        }
+        if writable && value["exit_code"] == 0 && value["reason"] == "" && !cancel.is_cancelled() {
+            let token = cancel.clone();
+            match tokio::task::spawn_blocking(move || tree.publish(&workspace, &token)).await? {
+                Ok((files, omitted)) => {
+                    value["written"] = json!(files);
+                    value["omitted_outputs"] = json!(omitted);
+                }
+                Err(e) if format!("{e:#}").contains("已写入") => return Err(e),
+                Err(e) => value["reason"] = json!(format!("未回写沙盒变更。{e:#}")),
+            }
+        }
     }
+    Ok(value)
+}
+
+async fn capture(cmd: &mut Command, program: &str, cancel: &CancellationToken) -> Result<Value> {
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -219,10 +346,10 @@ mod tests {
         let ws = Workspace::open(tmp.path())?;
         let args=vec!["-c".into(),"head -c 10485760 /dev/zero | tr '\\000' 'x'; head -c 10485760 /dev/zero | tr '\\000' 'y' >&2; exit 7".into()];
         let result = run(
-            &ws,
+            Arc::new(ws),
             "/bin/sh",
             &args,
-            &ToolEnvironment::configured()?,
+            Boundary::Host(ToolEnvironment::configured()?, None),
             &CancellationToken::new(),
         )
         .await?;
@@ -245,7 +372,13 @@ mod tests {
             },
             timeout(
                 Duration::from_secs(3),
-                run(&ws, "/bin/sh", &args, &env, &token)
+                run(
+                    Arc::new(ws),
+                    "/bin/sh",
+                    &args,
+                    Boundary::Host(env, None),
+                    &token
+                )
             )
         );
         assert_eq!(result??["reason"], "已取消");

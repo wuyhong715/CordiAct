@@ -36,7 +36,7 @@ export const changes: Plugin = {
           ...rows,
           "",
           "/changes 编号  查看差异",
-          "/restore 编号  审批后恢复编辑前的内容",
+          "/restore 编号  按当前权限恢复编辑前的内容",
           "只记录文件工具已提交的操作。命令、外部工具和手动改动不在此列。",
         ].join("\n");
       },

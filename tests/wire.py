@@ -57,8 +57,10 @@ class Wire(unittest.TestCase):
         for method in ("agent.initialize", "model.request", "operation.propose", "turn.progress"):
             with self.assertRaises(RpcError):
                 c.call(method)
-        with self.assertRaisesRegex(RpcError, "不兼容"):
-            c.call("session.attach", version=2, root=str(p.ws), session="s", client="cli", observe=False)
+        # A legacy client assumes all code sessions require manual approval.
+        for version in (1, 3):
+            with self.assertRaisesRegex(RpcError, "不兼容"):
+                c.call("session.attach", version=version, root=str(p.ws), session="s", client="cli", observe=False)
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(5)
             sock.connect(str(p.socket))

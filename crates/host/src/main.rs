@@ -8,6 +8,8 @@ mod oauth;
 mod operation;
 mod plugins;
 mod process;
+mod review;
+mod sandbox;
 mod session;
 mod store;
 mod team;
@@ -61,6 +63,7 @@ pub struct Core {
     packages: plugins::Packages,
     runtime: worker::Runtime,
     learning: learning::Learning,
+    sandbox: sandbox::Sandbox,
     active: AtomicUsize,
     revision: AtomicU64,
 }
@@ -187,8 +190,15 @@ impl Connection {
     }
 }
 
+fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(sandbox::ARG)) {
+        sandbox::enter();
+    }
+    serve()
+}
+
 #[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     let args = Args::parse();
     if args.probe {
         // A real handshake, with an empty temporary package store. Do this
@@ -208,6 +218,7 @@ async fn main() -> Result<()> {
         println!(
             "{}",
             json!({
+                "sandbox":sandbox::Sandbox::open(temp.path()).status,
                 "node_major":26, "plugins":runtime.default.plugins.len(),
                 "actions":runtime.default.actions.len(), "tools":runtime.default.tools.len()
             })
@@ -234,6 +245,7 @@ async fn main() -> Result<()> {
         packages: plugins::Packages::open(&paths.state)?,
         runtime: worker::Runtime::find()?,
         learning: learning::Learning::default(),
+        sandbox: sandbox::Sandbox::open(&paths.state),
         active: AtomicUsize::new(0),
         revision: AtomicU64::new(0),
     });

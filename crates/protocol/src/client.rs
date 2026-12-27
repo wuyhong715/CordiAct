@@ -393,6 +393,27 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
             }
         }
         "code" => Command::Mode { mode: Mode::Code },
+        "permissions" => {
+            let level = Permission::ALL.into_iter().find(|p| p.command() == args)
+                .context("用法 /permissions read-only|manual|workspace|review。完全访问允许本机读写和联网，须显式输入 /permissions full --confirm")?;
+            Command::Permissions {
+                level,
+                confirm: level == Permission::Full,
+            }
+        }
+        "reviewer" => {
+            let parts: Vec<_> = args.split_whitespace().collect();
+            let (provider, model) = match parts.as_slice() {
+                ["off"] => (Provider::Offline, ""),
+                ["api", m] => (Provider::Api, *m),
+                ["chatgpt", m] => (Provider::Chatgpt, *m),
+                _ => bail!("用法 /reviewer api|chatgpt 模型名 或 /reviewer off"),
+            };
+            Command::Reviewer {
+                provider,
+                model: model.into(),
+            }
+        }
         "cancel" => view.cancel()?,
         "login" => Command::Login {
             profile: if args.is_empty() {
@@ -497,6 +518,36 @@ pub fn input(view: &View, line: &str) -> Result<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_controls_require_an_unambiguous_choice() {
+        let view = View::default();
+        for line in [
+            "/permissions full",
+            "/permissions full --yes",
+            "/permissions workspace --confirm",
+            "/permissions full --confirm extra",
+            "/reviewer api",
+            "/reviewer off extra",
+            "/reviewer model",
+        ] {
+            assert!(input(&view, line).is_err(), "{line}");
+        }
+        for preset in Permission::ALL {
+            let req = input(&view, &format!("/permissions {}", preset.command())).unwrap();
+            let Request::Control {
+                command: Command::Permissions { level, confirm },
+                ..
+            } = req
+            else {
+                panic!("permission choice must use the control channel");
+            };
+            assert_eq!(level, preset);
+            assert_eq!(confirm, preset == Permission::Full);
+        }
+        assert!(matches!(input(&view, "/reviewer api audit-small").unwrap(),
+            Request::Control { command: Command::Reviewer { provider: Provider::Api, model }, .. } if model == "audit-small"));
+    }
 
     #[test]
     fn active_team_signals_bind_both_identifiers() {

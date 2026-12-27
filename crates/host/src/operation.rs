@@ -1,9 +1,10 @@
 //! An operation is proposed by an agent. The host computes the exact
-//! preview, consumes a single client decision, and records the actual outcome.
+//! preview, enforces a single scoped decision, and records the actual outcome.
 use crate::{
     io,
     model::Conversation,
     process,
+    review::{Application, Outcome},
     session::Run,
     store::Receipt,
     worker::Worker,
@@ -52,6 +53,10 @@ pub enum Operation {
     Command {
         program: String,
         args: Vec<String>,
+        #[serde(default, skip_serializing_if = "process::Scope::implicit")]
+        scope: process::Scope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        justification: Option<String>,
     },
     Mcp {
         server: String,
@@ -59,10 +64,10 @@ pub enum Operation {
         arguments: Value,
     },
 }
-enum Prepared {
+pub(crate) enum Prepared {
     Read(Value),
     Change(Change),
-    Command(String, Vec<String>, process::ToolEnvironment),
+    Command(String, Vec<String>, process::Boundary),
     Mcp(String, Value),
 }
 impl Operation {
@@ -98,6 +103,29 @@ impl Operation {
                 let point = store.checkpoint(&checkpoint).await?;
                 tokio::task::spawn_blocking(move || workspace.restore(point).map(Prepared::Change))
                     .await?
+            }
+            Self::Command {
+                program,
+                args,
+                scope,
+                justification,
+            } => {
+                process::validate(&program, &args)?;
+                let level = run.config.settings.permissions;
+                let core = run.session.core.clone();
+                let cancel = run.cancel.clone();
+                tokio::task::spawn_blocking(move || {
+                    process::Boundary::prepare(
+                        &core.sandbox,
+                        &workspace,
+                        level,
+                        scope,
+                        justification,
+                        &cancel,
+                    )
+                    .map(|boundary| Prepared::Command(program, args, boundary))
+                })
+                .await?
             }
             other => tokio::task::spawn_blocking(move || other.local(&workspace)).await?,
         }
@@ -137,10 +165,7 @@ impl Operation {
                 old_text,
                 new_text,
             } => Change(w.edit(path, &revision, &old_text, &new_text)?),
-            Self::Command { program, args } => {
-                process::validate(&program, &args)?;
-                Command(program, args, process::ToolEnvironment::configured()?)
-            }
+            Self::Command { .. } => bail!("需要会话权限和命令沙盒"),
             Self::Mcp {
                 server,
                 tool,
@@ -213,7 +238,7 @@ impl Prepared {
                 })
             }
             Self::Command(program, args, env) => {
-                let value = process::run(&workspace, &program, &args, &env, &run.cancel).await?;
+                let value = process::run(workspace, &program, &args, env, &run.cancel).await?;
                 let ok = value["exit_code"] == 0 && value["reason"] == "";
                 Ok(Receipt::new(
                     op,
@@ -315,13 +340,16 @@ impl Run {
             Some(lock)
         };
         ensure!(label.len() <= 2304, "操作名称过长");
+        let mut grant = None;
         let prepared = if !worker.ext.permits(cap)
-            || (cap != "read" && self.config.settings.mode == Mode::Plan)
+            || (cap != "read"
+                && (self.config.settings.mode == Mode::Plan
+                    || self.refused.load(Ordering::Acquire)))
         {
             Err(Receipt::error(
                 &op,
                 "denied",
-                "计划模式或插件权限不允许此操作",
+                "计划模式、插件权限或本轮先前的拒绝不允许此操作",
             ))
         } else {
             match operation.prepare(self).await {
@@ -330,13 +358,21 @@ impl Run {
                     Err(e) => Err(Receipt::error(&op, "failed", e.to_string())),
                     Ok(None) => Ok(p),
                     Ok(Some(preview)) => {
-                        if self
-                            .approve(&mut worker.child, &op, &visible(&label), preview)
-                            .await?
-                        {
-                            Ok(p)
-                        } else {
-                            Err(Receipt::error(&op, "denied", "用户拒绝、审批过期或已撤销"))
+                        let request = Application {
+                            id: &op,
+                            title: &visible(&label),
+                            preview,
+                            action: &p,
+                        };
+                        match self.authorize(worker, request).await? {
+                            Outcome::Allowed(token) => {
+                                grant = Some(token);
+                                Ok(p)
+                            }
+                            Outcome::Denied(reason) => {
+                                self.refused.store(true, Ordering::Release);
+                                Err(Receipt::error(&op, "denied", reason))
+                            }
                         }
                     }
                 },
@@ -360,6 +396,13 @@ impl Run {
         };
         let receipt = match prepared {
             Err(r) => r,
+            Ok(_)
+                if cap != "read"
+                    && (grant.is_none_or(|t| t.is_cancelled())
+                        || worker.child.try_wait()?.is_some()) =>
+            {
+                Receipt::error(&op, "denied", "授权已失效或 Agent 已退出，未执行")
+            }
             Ok(action) => match action.execute(self, &op).await {
                 Ok(v) => v,
                 Err(e) => Receipt::error(&op, "unknown", format!("结果待核对：{e:#}")),
