@@ -245,7 +245,14 @@ export interface Settings {
   verbosity: string | null;
   personality: string | null;
   reasoning_summary: string | null;
-  web_search: "disabled" | "cached" | "live" | null;
+  web_search: "disabled" | "cached" | "indexed" | "live" | null;
+  service_tier?: string | null;
+  search_options?: {
+    filters?: { allowed_domains?: string[] };
+    user_location?: Record<string, string>;
+    search_context_size?: string;
+  } | null;
+  untrusted?: boolean;
   shell: string;
   sandbox: Sandbox;
   permissions?: {
@@ -317,6 +324,11 @@ export interface Goal {
   updatedAt: number;
 }
 export interface SessionOptions {
+  launch?: {
+    source: "exec" | "cli" | "appServer";
+    threadSource?: string;
+    explicit?: string[];
+  };
   structured?: boolean;
   side?: boolean;
   dynamicTools?: import("@codex-v2/DynamicToolSpec").DynamicToolSpec[];
@@ -330,7 +342,7 @@ export interface SessionOptions {
   baseInstructions?: string;
   model: string;
   effort?: string;
-  search?: "disabled" | "cached" | "live";
+  search?: "disabled" | "cached" | "indexed" | "live";
   interactive: boolean;
   ephemeral: boolean;
   subagents: boolean;

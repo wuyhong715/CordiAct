@@ -74,7 +74,7 @@ class Client(unittest.TestCase):
             last=api.tmp/"last"
             api.run(BIN,*DEFAULT_ARGS,"--ephemeral","--effort","high","--output-schema",str(schema),"-o",str(last),"-",input="hello\n")
             req=api.requests[0]
-            self.assertEqual(req["input"][-1]["content"][0]["text"], "hello")
+            self.assertEqual(req["input"][-1]["content"][0]["text"], "hello\n")
             body=json.dumps(req["input"])
             self.assertIn("workspace hint",body)
             self.assertNotIn("stale instructions",body)

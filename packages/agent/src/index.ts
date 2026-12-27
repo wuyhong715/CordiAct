@@ -168,7 +168,58 @@ export class Agent {
       }
       if (!options.model)
         options.model = history.meta.model || settings.model || defaultModel;
-      history.meta.model = options.model;
+      if (options.launch && !options.isolated) {
+        const { source, threadSource, explicit = [] } = options.launch;
+        if (!input.resume || input.resume.fork) {
+          history.meta.source = source;
+          history.meta.thread_source =
+            threadSource ?? history.meta.thread_source;
+        }
+        const saved = history.meta.conversation;
+        if (saved) {
+          if (!explicit.includes("model_reasoning_effort"))
+            options.effort ??= saved.effort;
+          if (!explicit.includes("model_reasoning_summary") && saved.summary)
+            settings.reasoning_summary = saved.summary;
+          if (!explicit.includes("service_tier") && saved.tier)
+            options.serviceTier = saved.tier;
+          if (
+            !explicit.includes("agents.enabled") &&
+            typeof saved.subagents === "boolean" &&
+            !settings.agents?.v2_enabled
+          )
+            options.subagents = saved.subagents;
+          if (
+            !explicit.includes("memories.use_memories") &&
+            settings.memories &&
+            typeof saved.readMemories === "boolean"
+          )
+            settings.memories = {
+              ...settings.memories,
+              use_memories: saved.readMemories,
+            };
+          if (
+            !explicit.includes("approvals_reviewer") &&
+            saved.reviewer === "user" &&
+            settings.reviewer !== "user"
+          )
+            Object.assign(
+              settings,
+              await system.call<Access>("permissions/select", {
+                reviewer: "user",
+              }),
+            );
+        }
+        options.serviceTier ??= settings.service_tier ?? undefined;
+        await history.saveDefaults(options.model, {
+          effort: options.effort ?? settings.effort ?? undefined,
+          summary: settings.reasoning_summary ?? undefined,
+          tier: options.serviceTier,
+          subagents: options.subagents && settings.agents?.enabled !== false,
+          reviewer: settings.reviewer,
+          readMemories: settings.memories?.use_memories,
+        });
+      } else history.meta.model = options.model;
       await input.seed?.(history);
       const identity = await installation(settings.home, options.ephemeral);
       let count = 0;

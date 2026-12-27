@@ -212,7 +212,25 @@ export class Router {
       const search = directSpec("web_search");
       if (this.turn.model.web_search_tool_type === "text")
         delete search.search_content_types;
-      tools.push({ ...search, external_web_access: mode === "live" });
+      const c = this.turn.settings.search_options;
+      const access =
+        mode === "cached" && this.turn.settings.sandbox === "danger-full-access"
+          ? "live"
+          : mode;
+      tools.push({
+        ...search,
+        external_web_access: access !== "cached",
+        ...(access === "indexed" ? { indexed_web_access: true } : {}),
+        ...(c?.filters?.allowed_domains
+          ? { filters: { allowed_domains: c.filters.allowed_domains } }
+          : {}),
+        ...(c?.user_location
+          ? { user_location: { ...c.user_location, type: "approximate" } }
+          : {}),
+        ...(c?.search_context_size
+          ? { search_context_size: c.search_context_size }
+          : {}),
+      });
     }
     return tools;
   }

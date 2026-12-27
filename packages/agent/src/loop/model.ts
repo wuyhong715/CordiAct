@@ -27,6 +27,15 @@ export function modelRequest(
 ): Dict & { input: Dict[] } {
   const { model, settings: c, options, history } = turn;
   const tools = compact ? [] : turn.router.specs();
+  // ModelInfo::service_tier_for_request from protocol/src/openai_models.rs.
+  const requested = options.serviceTier;
+  const tier = requested === "fast" ? "priority" : requested;
+  const service =
+    tier &&
+    tier !== "default" &&
+    (tier === "flex" || model.service_tiers?.some((t) => t.id === tier))
+      ? tier
+      : undefined;
   const reasoning: Dict = {
     effort: options.effort ?? c.effort ?? model.default_reasoning_level,
   };
@@ -77,7 +86,7 @@ export function modelRequest(
     prompt_cache_key: options.reviewerFor
       ? "guardian:" + options.reviewerFor.threadId
       : turn.state.group.root,
-    ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
+    ...(service ? { service_tier: service } : {}),
     ...(Object.keys(text).length ? { text } : {}),
     client_metadata: {
       ...(options.parent &&

@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/context_manager/
 // history.rs and normalize.rs, and codex-rs/rollout/src/recorder.rs (Apache-2.0).
+import { isDeepStrictEqual } from "node:util";
 import { randomUUIDv7 } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -31,7 +32,17 @@ import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
 import { forkPrefix, startOfTurn, type ForkBoundary } from "./fork.ts";
 
+export interface ConversationDefaults {
+  effort?: string;
+  summary?: string;
+  tier?: string;
+  subagents?: boolean;
+  readMemories?: boolean;
+  reviewer?: "auto_review" | "user";
+}
 interface Meta {
+  conversation?: ConversationDefaults;
+  thread_source?: string;
   no_environment?: boolean;
   dynamic_tools?: import("@codex-v2/DynamicToolSpec").DynamicToolSpec[];
   id: string;
@@ -394,6 +405,7 @@ export interface Resume {
   fork: boolean;
   boundary?: ForkBoundary;
   crossRoot?: boolean;
+  interactiveOnly?: boolean;
 }
 export class History {
   readonly id: string;
@@ -543,11 +555,15 @@ export class History {
         c,
         byId ? 1 : 5000,
         byId ? resume.id : "",
-        byId && resume.fork && resume.crossRoot === true,
+        resume.crossRoot === true,
       )
     )
       .filter((s) => byId || resume.id === "last" || s.name === resume.id)
-      .sort((a, b) => b.updatedAt! - a.updatedAt!)[0];
+      .filter((s) => !resume.interactiveOnly || byId || s.source !== "exec")
+      .sort(
+        (a, b) =>
+          b.updatedAt! - a.updatedAt! || b.timestamp.localeCompare(a.timestamp),
+      )[0];
     if (!previous) throw Error("no saved session in this directory");
     const { path: oldPath, ...oldMeta } = previous;
     const history = resume.fork
@@ -556,6 +572,8 @@ export class History {
           {
             ...meta,
             model: model || previous.model,
+            conversation: previous.conversation,
+            thread_source: previous.thread_source,
             title: previous.title,
             memory_mode: previous.memory_mode,
             memory_scope: previous.memory_scope,
@@ -845,6 +863,24 @@ export class History {
         await directory.close();
       }
     }
+  }
+
+  // Keep startup defaults in the same atomically replaced, locked header
+  // as the name. A resume must not restore old sandbox or approval grants.
+  async saveDefaults(model: string, conversation: ConversationDefaults) {
+    const saved = Object.fromEntries(
+      Object.entries(conversation).filter(([, v]) => v !== undefined),
+    );
+    if (
+      this.meta.model === model &&
+      isDeepStrictEqual(this.meta.conversation, saved)
+    )
+      return;
+    const next = { ...this.meta, model, conversation: saved };
+    if (this.#path && this.#file) {
+      const [, ...rows] = await readRows(this.#path);
+      await this.#replace(rows, next);
+    } else Object.assign(this.meta, next);
   }
 
   async selectEnvironment(disabled: boolean) {

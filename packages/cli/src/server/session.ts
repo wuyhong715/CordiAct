@@ -262,6 +262,15 @@ export class Session {
         resume,
         options: {
           interactive: true,
+          launch: {
+            source: "appServer",
+            threadSource: optional(p.threadSource),
+            explicit: [
+              ...overrides.map((s) => s.split("=", 1)[0]!.trim()),
+              ...(p.approvalsReviewer != null ? ["approvals_reviewer"] : []),
+              ...(p.serviceTier != null ? ["service_tier"] : []),
+            ],
+          },
           model: optional(p.model) ?? host.args.v.model ?? "",
           effort: host.args.v.effort,
           maxSteps: host.args.maxSteps,

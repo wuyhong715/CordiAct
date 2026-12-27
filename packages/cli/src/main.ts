@@ -23,7 +23,10 @@ import { sandbox } from "./command.ts";
 import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
 import { features } from "./features.ts";
-import { parse, help, type Args } from "./args.ts";
+import { parse, type Args } from "./args.ts";
+import { executor } from "./executor.ts";
+import { cliHelp, UsageError } from "./grammar.ts";
+import { readPrompt, stdin } from "./prompt-input.ts";
 import { Terminal, safe, sideCommand } from "./terminal.ts";
 import { Screen, canUseScreen } from "./tui/screen.ts";
 
@@ -31,17 +34,6 @@ const print = (value: unknown) =>
   process.stdout.write(
     (typeof value === "string" ? value : JSON.stringify(value)) + "\n",
   );
-async function stdin(max = 16 * 1024 * 1024) {
-  const parts: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of process.stdin) {
-    const value = Buffer.from(chunk);
-    total += value.length;
-    if (total > max) throw Error("stdin is too large");
-    parts.push(value);
-  }
-  return Buffer.concat(parts).toString("utf8").trimEnd();
-}
 async function login(
   system: System,
   args: Args,
@@ -73,14 +65,16 @@ async function login(
     if (!mode) process.exitCode = 1;
     return;
   }
-  const mode = args.v["with-api-key"]
-    ? "api_key"
-    : args.v["device-auth"]
-      ? "device"
-      : "browser";
-  if (mode === "api_key" && process.stdin.isTTY)
-    throw Error("请通过标准输入传入 API 密钥");
-  const key = mode === "api_key" ? await stdin(8192) : undefined;
+  const mode = args.v["with-access-token"]
+    ? "access_token"
+    : args.v["with-api-key"]
+      ? "api_key"
+      : args.v["device-auth"]
+        ? "device"
+        : "browser";
+  const secret = mode === "api_key" || mode === "access_token";
+  if (secret && process.stdin.isTTY) throw Error("请通过标准输入传入登录凭据");
+  const key = secret ? (await stdin(8192)).toString("utf8").trim() : undefined;
   await system.call<null, { url: string; code?: string }>(
     "login",
     { mode, key },
@@ -234,15 +228,24 @@ async function start(
       "当前目录未受信任且不在 Git 仓库内。使用 --skip-git-repo-check 可在此目录执行。",
     );
   }
+  const initialPrompt = metaCommand ? "" : await readPrompt(args);
   const options: SessionOptions = {
+    launch: {
+      source: args.interactive ? "cli" : "exec",
+      threadSource: v["thread-source"],
+      explicit: [
+        ...args.init.overrides.map((s) => s.split("=", 1)[0]!.trim()),
+        ...(args.init.reviewer ? ["approvals_reviewer"] : []),
+      ],
+    },
     model: v.model ?? "",
     effort: v.effort,
     interactive: args.interactive,
     ephemeral: metaCommand || !!v.ephemeral,
     search: v.search ? "live" : undefined,
-    subagents: !v["no-subagents"],
+    subagents: !v["no-subagents"] || !!c.agents?.v2_enabled,
     maxSteps: args.maxSteps,
-    serviceTier: v["service-tier"],
+    serviceTier: v["service-tier"] ?? c.service_tier ?? undefined,
     schema: v["output-schema"]
       ? object(JSON.parse(await readFile(v["output-schema"], "utf8")))
       : undefined,
@@ -253,7 +256,7 @@ async function start(
   ) =>
     Agent.open({
       system,
-      settings: c,
+      settings: { ...c },
       options: { ...(initial?.options ?? options) },
       seed: initial?.name
         ? (history) => history.name(initial.name!)
@@ -269,7 +272,13 @@ async function start(
           }
         : terminal,
       plugins: v.plugin,
-      resume,
+      resume: resume
+        ? {
+            ...resume,
+            crossRoot: v.all || resume.crossRoot,
+            interactiveOnly: args.interactive && !v["include-non-interactive"],
+          }
+        : undefined,
     });
   let resume = args.resume;
   if (!resume && (command === "resume" || command === "fork")) {
@@ -305,11 +314,11 @@ async function start(
           );
       return;
     }
-    let prompt = args.positional;
-    if (prompt === "-" || (!args.interactive && !process.stdin.isTTY)) {
-      const extra = await stdin();
-      prompt =
-        prompt === "-" ? extra : [prompt, extra].filter(Boolean).join("\n\n");
+    let prompt = initialPrompt;
+    if (!args.interactive && command === "fork" && !prompt) {
+      await current.state.history.flush();
+      if (!v.json) print(current.id);
+      return;
     }
     if (!args.interactive) {
       const answer =
@@ -512,7 +521,7 @@ async function start(
 async function main() {
   const args = parse(process.argv.slice(2));
   if (args.v.help || args.command === "help") {
-    print(help);
+    print(cliHelp(args.route, args.short));
     return;
   }
   if (args.v.version) {
@@ -539,6 +548,47 @@ async function main() {
   if (!binary) throw Error("请通过 cordiact 启动程序运行");
   args.root = await realpath(args.root);
   const controller = new AbortController();
+  if (args.command === "exec-server") {
+    const stop = () => controller.abort();
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    try {
+      await executor(args, binary, controller.signal);
+    } finally {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+    }
+    return;
+  }
+  if (
+    ![
+      "chat",
+      "review",
+      "resume",
+      "fork",
+      "app-server",
+      "features",
+      "login",
+      "logout",
+      "mcp",
+      "archive",
+      "unarchive",
+      "sandbox",
+      "sessions",
+      "doctor",
+      "plugins",
+      "skills",
+    ].includes(args.command) ||
+    args.route === "sandbox uninstall"
+  )
+    throw Error("此构建尚未支持该命令 " + args.route);
+  if (
+    args.v.remote ||
+    args.v.cloud ||
+    args.v.worktree ||
+    args.v["cyber-access-program"]
+  )
+    throw Error("此构建尚未支持选中的运行环境或服务，已停止执行");
   const terminal = canUseScreen(args)
     ? new Screen(args, controller.signal)
     : new Terminal(args);
@@ -570,5 +620,6 @@ async function main() {
 }
 main().catch((e) => {
   process.stderr.write("cordiact: " + safe(errorText(e)) + "\n");
-  process.exitCode = e?.name === "AbortError" ? 130 : 1;
+  process.exitCode =
+    e instanceof UsageError ? 2 : e?.name === "AbortError" ? 130 : 1;
 });

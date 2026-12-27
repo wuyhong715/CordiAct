@@ -136,6 +136,7 @@ jobs:
           pnpm test
       - name: Compare local Responses, tools and JSONL to the official release
         run: |
+          python3 scripts/cli_contract.py
           python3 tests/parity.py
           python3 tests/agents.py
           /usr/bin/python3 tests/delegation.py
