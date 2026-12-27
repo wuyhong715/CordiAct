@@ -129,6 +129,11 @@ impl Host {
         let config = &snapshot;
         match req.method.as_str() {
             "config/read" => config::document::read(&self.home, &params),
+            "storage/history-db" => Ok(config.databases.history_path()),
+            "storage/nfs" => config.databases.nfs(params, reply).await,
+            "storage/migrate-rollouts" => {
+                storage::migrate::rollouts(self, config, params, reply).await
+            }
             method @ ("config/mcp" | "config/trust" | "config/skill" | "config/batch") => {
                 let main = if method == "config/batch" || method == "config/trust" {
                     worktree::main_checkout(&self.root).await

@@ -1,21 +1,32 @@
 //! Atomic configuration edits and process-scoped advisory locks for rollout writers.
 //! Config editing adapted from OpenAI Codex rust-v0.180.0, core/src/config/edit.rs
 //! (Apache-2.0). The JSONL representation and replay logic live in TypeScript.
+pub(crate) mod migrate;
 use crate::config::endpoint;
 use crate::mcp::Servers;
 use anyhow::{Context, Result, bail, ensure};
+use codex_protocol::ThreadId;
+use codex_rollout::{WriterLockCoordinator, WriterLockGuard};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use tempfile::NamedTempFile;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 #[derive(Default)]
-pub struct Writers(Mutex<HashMap<PathBuf, File>>);
+struct Leases {
+    files: HashMap<PathBuf, File>,
+    threads: HashMap<PathBuf, WriterLockGuard>,
+}
+#[derive(Default)]
+pub struct Writers {
+    leases: Mutex<Leases>,
+    coordinator: OnceLock<Arc<WriterLockCoordinator>>,
+}
 
 fn open_private(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
@@ -26,10 +37,14 @@ fn open_private(path: &Path) -> std::io::Result<File> {
 impl Writers {
     pub fn request(&self, home: &Path, method: &str, args: Value) -> Result<Value> {
         let path = Path::new(args["path"].as_str().context("missing session path")?);
-        let mut writers = self
-            .0
+        let mut leases = self
+            .leases
             .lock()
             .map_err(|_| anyhow::anyhow!("session lock unavailable"))?;
+        let Leases {
+            files: writers,
+            threads,
+        } = &mut *leases;
         if method.starts_with("daemon/") {
             ensure!(
                 path == home.join("app-server-daemon"),
@@ -94,6 +109,19 @@ impl Writers {
             }
         }
         if method == "session/release" {
+            if let Some(new_path) = args["transfer_to"].as_str().map(Path::new) {
+                ensure!(
+                    writers.contains_key(new_path) && !threads.contains_key(new_path),
+                    "invalid writer lock transfer"
+                );
+                // The replacement inode is already locked and published.
+                // Transfer the stable thread lock without a release window.
+                if let Some(guard) = threads.remove(path) {
+                    threads.insert(new_path.to_owned(), guard);
+                }
+            } else {
+                threads.remove(path);
+            }
             writers.remove(path);
             return Ok(Value::Null);
         }
@@ -104,8 +132,20 @@ impl Writers {
         );
         let file = open_private(path)?;
         ensure!(file.metadata()?.is_file(), "invalid session file");
-        file.try_lock()
-            .context("session already in use, fork it to continue separately")?;
+        const BUSY: &str = "session already in use, fork it to continue separately";
+        file.try_lock().context(BUSY)?;
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && stem.starts_with("rollout-")
+        {
+            let suffix = stem
+                .get(stem.len().saturating_sub(36)..)
+                .context("invalid rollout file name")?;
+            let id = ThreadId::from_string(suffix)?;
+            let locks = self
+                .coordinator
+                .get_or_init(|| Arc::new(WriterLockCoordinator::new(home)));
+            threads.insert(path.to_owned(), locks.acquire(id).context(BUSY)?);
+        }
         writers.insert(path.to_owned(), file);
         Ok(Value::Null)
     }

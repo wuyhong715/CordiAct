@@ -14,6 +14,9 @@ codex-arg0 = { path = "../../.upstream/codex-rs/arg0" }
 codex-apply-patch = { path = "../../.upstream/codex-rs/apply-patch" }
 codex-sandboxing = { path = "../../.upstream/codex-rs/sandboxing" }
 codex-protocol = { path = "../../.upstream/codex-rs/protocol" }
+codex-rollout = { path = "../../.upstream/codex-rs/rollout" }
+codex-state = { path = "../../.upstream/codex-rs/state" }
+codex-thread-store = { path = "../../.upstream/codex-rs/thread-store" }
 codex-login = { path = "../../.upstream/codex-rs/login" }
 codex-utils-absolute-path = { path = "../../.upstream/codex-rs/utils/absolute-path" }
 codex-utils-path-uri = { path = "../../.upstream/codex-rs/utils/path-uri" }

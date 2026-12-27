@@ -1135,7 +1135,10 @@ export class History {
     this.#lease = tmp;
     Object.assign(this.meta, meta);
     await old.close().catch(() => {});
-    await this.#system.call("session/release", { path: lease }).catch(() => {});
+    await this.#system.call("session/release", {
+      path: lease,
+      transfer_to: tmp,
+    });
     const directory = await open(dir, "r").catch(() => undefined);
     if (directory) {
       try {

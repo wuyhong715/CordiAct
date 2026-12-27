@@ -134,6 +134,27 @@ class Rollouts(unittest.TestCase):
                 e.call("thread/revert", threadId=tid, beforeTurnId=start["turn_id"])
                 self.assertEqual(len(read(path)), 1)
 
+    def test_writer_lease_crosses_clients_and_survives_replacement(self):
+        for first, other in [(REFERENCE, BIN), (BIN, REFERENCE)]:
+            with self.subTest(first=first), Api(response) as api:
+                path, tid = seed(api, first)
+                with Editor(api, first) as owner:
+                    owner.initialize(experimental=True)
+                    owner.call("thread/resume", threadId=tid)
+                    owner.call("thread/name/set", threadId=tid, name="leased")
+                    turn = owner.turn(tid, "discard")
+                    owner.complete()
+                    owner.call("thread/revert", threadId=tid, beforeTurnId=turn)
+                    before = path.read_bytes()
+                    with Editor(api, other) as contender:
+                        contender.initialize(experimental=True)
+                        result = contender.wait(reply=contender.begin("thread/resume", threadId=tid))
+                        self.assertIn("error", result)
+                    self.assertEqual(before, path.read_bytes())
+                with Editor(api, other) as e:
+                    e.initialize()
+                    self.assertEqual(e.call("thread/resume", threadId=tid)["thread"]["id"], tid)
+
     def test_private_and_attached_threads_are_not_adopted(self):
         with Api(response) as api:
             path, tid = seed(api, REFERENCE)

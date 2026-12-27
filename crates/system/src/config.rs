@@ -57,6 +57,7 @@ pub struct Settings {
     interactive: bool,
     permission_config: Arc<Value>,
     pub public: Value,
+    pub databases: crate::storage::migrate::Databases,
     pub endpoint: Option<String>,
     pub key_env: Option<String>,
     pub usage: Option<(String, String)>,
@@ -408,6 +409,7 @@ impl Settings {
             "project is marked as untrusted"
         );
         let configured_catalog = c["model_catalog_json"].clone();
+        let configured_sqlite = c["sqlite_home"].clone();
         for item in init.overrides {
             apply_override(&mut c, &item)?;
         }
@@ -584,6 +586,12 @@ impl Settings {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
+            databases: crate::storage::migrate::Databases::load(
+                home,
+                root,
+                &c,
+                &configured_sqlite,
+            )?,
             public,
             private_checkout: crate::worktree::private_checkout(home, root, main),
             interactive: init.interactive,
