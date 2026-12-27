@@ -3,6 +3,7 @@ import hashlib
 from http.server import ThreadingHTTPServer
 import json
 import os
+import select
 import shutil
 from pathlib import Path
 import subprocess
@@ -336,6 +337,45 @@ class Handoff(unittest.TestCase):
         capture(shots / "result.png")
         x("key", "ctrl+d")
         self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_first_client_keeps_display_until_window_opens(self):
+        """A fresh server must not lose its last client between probe and winit."""
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        observer = Client(p, observe=True)
+
+        def stop(process):
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=8)
+
+        # Terminate on reset to turn the short disconnect into a reliable failure.
+        server = subprocess.Popen(
+            ["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-terminate",
+             "-screen", "0", "1024x640x24"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(stop, server)
+        self.assertTrue(select.select([server.stdout], [], [], 8)[0])
+        display = server.stdout.readline().strip()
+        self.assertTrue(display.isdigit(), display)
+        env = dict(p.env, DISPLAY=f":{display}")
+        gui = subprocess.Popen([BIN / "cordiact-gui", "-C", p.ws], env=env)
+        self.addCleanup(stop, gui)
+
+        def attached(view):
+            self.assertIsNone(gui.poll(), "GUI exited before attaching to the session")
+            self.assertIsNone(server.poll(), "Display closed between X11 connections")
+            return view["controller"] == "gui"
+
+        # xdotool is also an X client. Only connect it once Iced has booted.
+        observer.wait(attached)
+        window = subprocess.check_output(
+            ["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(gui.pid),
+             "--name", "^CordiAct$"], env=env, timeout=8)
+        self.assertTrue(window.strip())
+        stop(gui)
+        self.assertEqual(server.wait(timeout=8), 0)
 
     def test_doctor_finds_display_and_skips_user_state(self):
         p = Project()

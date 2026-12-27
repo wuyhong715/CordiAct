@@ -622,7 +622,7 @@ fn check_libraries() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn display_size() -> Option<Size> {
+fn probe_display() -> Option<(Size, x11rb::rust_connection::RustConnection)> {
     // DISPLAY may already be set in the guest while its desktop is off.
     use x11rb::{connection::Connection, reexports::x11rb_protocol::parse_display::parse_display};
     let display = parse_display(None).ok()?;
@@ -635,10 +635,11 @@ fn display_size() -> Option<Size> {
         if let Ok((connection, index)) = x11rb::connect(None)
             && let Some(screen) = connection.setup().roots.get(index)
         {
-            let _ = tx.send(Size::new(
+            let size = Size::new(
                 f32::from(screen.width_in_pixels),
                 f32::from(screen.height_in_pixels),
-            ));
+            );
+            let _ = tx.send((size, connection));
         }
     });
     rx.recv_timeout(std::time::Duration::from_secs(3)).ok()
@@ -667,7 +668,7 @@ fn main() -> iced::Result {
         project,
         check_display,
     } = Args::parse();
-    let Some(screen) = display_size() else {
+    let Some((screen, connection)) = probe_display() else {
         eprintln!(
             "无法连接 X11。请先在 CordiHost 打开桌面，或检查 DISPLAY 和 X11 授权。终端可直接运行 cordiact -C 项目目录。"
         );
@@ -683,8 +684,15 @@ fn main() -> iced::Result {
     if check_display {
         return Ok(());
     }
+    // The probe may be the only X client. Closing it before winit connects
+    // can reset (or terminate) the display. Iced boots after its event loop
+    // owns a display connection, so release the probe at that point.
+    let probe = std::cell::Cell::new(Some(connection));
     iced::application(
-        move || Studio::new(project.clone()),
+        move || {
+            let _ = probe.take();
+            Studio::new(project.clone())
+        },
         Studio::update,
         Studio::view,
     )
