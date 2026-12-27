@@ -18,6 +18,7 @@ import {
 } from "@cordiact/agent";
 import { Terminal, safe, line, hints } from "../terminal.ts";
 import type { Args } from "../args.ts";
+import { Mentions } from "./mentions.ts";
 import { Composer } from "./composer.ts";
 import { Keys, type Key } from "./keys.ts";
 import { render, inputColumns, type Block, type Picker } from "./frame.ts";
@@ -58,6 +59,7 @@ export class Screen extends Terminal {
   readonly #signal: AbortSignal;
   readonly #keys = new Keys((key) => this.#key(key));
   readonly #draft = new Composer();
+  readonly #mentions = new Mentions(() => this.#schedule());
   readonly #feed: Block[] = [];
   readonly #queue: string[] = [];
   readonly #steer: string[] = [];
@@ -135,6 +137,7 @@ export class Screen extends Terminal {
     this.#started = false;
     this.#stop();
     this.#keys.close();
+    this.#mentions.close();
     clearInterval(this.#tick);
     clearTimeout(this.#redraw);
     process.stdin.off("data", this.#read);
@@ -177,7 +180,13 @@ export class Screen extends Terminal {
         selected: Math.min(Math.max(0, items.length - 1), d.selected),
       };
     }
-    if (this.#dismissed || !/^\/[a-z-]*$/i.test(this.#draft.value)) return;
+    if (this.#dismissed) return;
+    const mentions = this.#mentions.pick(
+      this.#draft.mention(),
+      this.#popupIndex,
+    );
+    if (mentions) return mentions;
+    if (!/^\/[a-z-]*$/i.test(this.#draft.value)) return;
     const items = commands.filter((c) => c.value.startsWith(this.#draft.value));
     if (!items.length) return;
     return {
@@ -203,6 +212,10 @@ export class Screen extends Terminal {
     const columns = out.columns || 80,
       rows = out.rows || 24;
     const dialog = this.#dialog;
+    this.#mentions.update(
+      this.#agent,
+      this.#dismissed || dialog ? undefined : this.#draft.mention(),
+    );
     const picker = this.#choices();
     const busy = !!this.#running;
     if (Date.now() > this.#hold) {
@@ -271,7 +284,9 @@ export class Screen extends Terminal {
       footer: dialog
         ? "Enter 确认   Esc 取消"
         : picker
-          ? "↑↓ 选择   Tab 补全   Enter 使用   Esc 关闭"
+          ? picker.source === "mention"
+            ? "↑↓ 选择   Enter / Tab 插入   Esc 关闭"
+            : "↑↓ 选择   Tab 补全   Enter 使用   Esc 关闭"
           : busy
             ? "Esc 中断   Enter 补充   Tab 排队   PgUp 回看"
             : "/ 命令   Ctrl+R 历史   Shift+Tab 模式   Ctrl+T 详情   Esc Esc 回退   Ctrl+D 退出",
@@ -361,6 +376,10 @@ export class Screen extends Terminal {
       return;
     }
     if (name === "escape" || name === "ctrl-c") {
+      if (choices?.source === "mention" && name === "escape") {
+        this.#dismissed = true;
+        return;
+      }
       if (busy) {
         this.#running!();
         this.#flash("正在中断");
@@ -427,6 +446,13 @@ export class Screen extends Terminal {
       return;
     }
     if (name === "enter" || name === "tab") {
+      if (choices?.source === "mention") {
+        if (selected) editor.acceptMention(selected.value);
+        this.#dismissed = true;
+        this.#popupIndex = 0;
+        this.#mentions.close();
+        if (selected || name === "tab") return;
+      }
       if (
         choices &&
         selected &&
@@ -689,7 +715,7 @@ export class Screen extends Terminal {
     }
     if (key === "/help")
       this.notice(
-        "快捷键  Ctrl+J 换行 · Ctrl+R 历史 · Ctrl+T 详情 · Ctrl+D 退出\n运行中  Enter 补充 · Tab 排队 · Esc 中断",
+        "快捷键  Ctrl+J 换行 · Ctrl+R 历史 · Ctrl+T 详情 · Ctrl+D 退出\n补全  @ 文件 · $ 技能 · Tab 插入 · Esc 取消\n运行中  Enter 补充 · Tab 排队 · Esc 中断",
       );
     return super.command(agent, value, signal);
   }

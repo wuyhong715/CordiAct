@@ -242,6 +242,31 @@ class Terminal(unittest.TestCase):
             self.assertIn("replacement",users(api.requests[-1]))
             self.assertNotIn("wrong approach",users(api.requests[-1]))
 
+    def test_file_mention_does_not_send_or_attach_contents(self):
+        with Api(reply) as api:
+            (api.ws/"src").mkdir()
+            (api.ws/"src/中文文件.ts").write_text("must-not-upload-the-file")
+            with Tty(api) as ui:
+                ui.expect("开始编程对话")
+                ui.send("看看 @中文")
+                ui.expect("选择文件")
+                ui.expect("src/中文文件.ts")
+                ui.send("\t")
+                ui.expect("看看 src/中文文件.ts")
+                self.assertEqual(len(api.requests),0)
+                ui.send("的改动\r")
+                ui.expect("中文回答1")
+                self.assertEqual(users(api.requests[0])[-1],"看看 src/中文文件.ts 的改动")
+                self.assertNotIn("must-not-upload-the-file",str(api.requests[0]))
+                ui.send("second @中文")
+                ui.expect("选择文件")
+                ui.send("\x1b")
+                ui.expect("Ctrl+D 退出")
+                ui.send("\r")
+                ui.expect("中文回答2")
+                self.assertEqual(users(api.requests[1])[-1],"second @中文")
+                ui.exit()
+
     def test_review_isolated_from_chat(self):
         with Api(reply) as api,Tty(api) as ui:
             ui.expect("开始编程对话")

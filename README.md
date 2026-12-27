@@ -44,6 +44,54 @@ cordiact review --uncommitted
 
 | 操作 | 快捷键 |
 |---|---|
+| 搜索并插入当前目录里的文件路径 | 输入 `@` 和关键词，按 Tab 或 Enter 选择 |
+| 搜索技能 | 输入 `# CordiAct
+
+为 CordiHost 和 Linux 开发者提供的开源编程助手。当前版本 `0.3.0-alpha.1` 正从 [OpenAI Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) 移植。Apache-2.0。
+
+Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒、补丁和 MCP 连接能力。TypeScript 插件负责编程对话、模型循环、工具调度、会话和终端交互。运行时不依赖已安装的 Codex 客户端，内置的 `app-server` 接口也由 TypeScript 实现。
+
+**这是分阶段移植的首个版本。** 先建立官方行为基线，再迁移 CordiHost 专用扩展。旧版独立工作台和自研插件保留在 [history/cordiact-alpha3](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。已实现范围、与原版的差异和验证方法见 [移植记录](docs/PORTING.md)。
+
+## 安装
+
+从 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的成功运行下载 `CordiAct-linux-x86_64` 或 `CordiAct-linux-aarch64`，解压后进入包含 `install.py` 的目录。需要 glibc 2.36 或更新版本、libssl3、libatomic、Git 和 Python 3.11 以上。安装包内置 Node 与 bubblewrap。Linux 内核和宿主须允许相应的沙盒能力。
+
+```bash
+sha256sum -c SHA256SUMS
+python3 install.py --check
+python3 install.py
+~/.local/bin/cordiact doctor
+```
+
+可用 `--prefix 目录` 指定安装位置，`--remove` 保留账号与会话。与旧工作台并存时建议为此版本单独指定安装目录。
+
+## 开始对话
+
+```bash
+cordiact login
+cordiact login status
+cordiact -C ~/project -s workspace-write -a on-request
+```
+
+没有图形浏览器的设备可用 `cordiact login --device-auth`。API Key 可通过 `OPENAI_API_KEY` 环境变量或标准输入提供。
+
+```bash
+printf '%s' "$OPENAI_API_KEY" | cordiact login --with-api-key
+cordiact exec -m gpt-5.5 "说明这个项目的测试入口"
+cordiact exec -s workspace-write --json "修复失败的测试并验证"
+cordiact exec resume --last "总结刚才的改动"
+cordiact fork --last
+cordiact review --uncommitted
+```
+
+### 终端交互
+
+在支持备用屏幕的终端直接运行 `cordiact`。输入 `/` 搜索命令，`/model` 选择模型，`/effort` 设置思考强度。直接运行 `cordiact resume` 或 `cordiact fork` 可按标题搜索当前目录的会话。使用 `--no-alt-screen` 保留原终端的滚动记录。
+
+| 操作 | 快捷键 |
+|---|---|
+ 和名称，按 Tab 或 Enter 选择 |
 | 发送或补充正在执行的回合 | Enter |
 | 将输入留到下一轮 | 运行中按 Tab |
 | 换行 | Ctrl+J 或 Alt+Enter |
@@ -52,6 +100,8 @@ cordiact review --uncommitted
 | 中断当前回合、关闭弹窗 | Esc |
 | 选择较早的一轮对话并重新编辑 | 空输入时连按两次 Esc |
 | 退出 | 空输入时 Ctrl+D 或 `/exit` |
+
+文件补全遵守 Git 忽略规则，插入相对路径，不附带文件内容。按 Esc 关闭候选框，Ctrl+Z 撤销替换。
 
 回退从选中的用户消息开始移除后续对话，保留工作区文件。回合中的插话不能单独回退。希望保留完整历史时，先使用 `/fork`。已传给模型的内容及先前生成的独立记忆不随之删除。图片需重新附加。
 

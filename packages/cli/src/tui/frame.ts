@@ -24,6 +24,8 @@ export type Block = {
   cache?: { key: string; rows: Row[] };
 };
 export interface Picker {
+  source?: "mention";
+  loading?: boolean;
   title: string;
   items: { label: string; hint?: string; value: string }[];
   selected: number;
@@ -136,6 +138,8 @@ function history(state: Frame, limit: number, max: number): Row[] {
     lines.push(plain("  /resume  继续已有会话    /model  切换模型", "quiet"));
     if (limit > 6)
       lines.push(plain("  /plan    先制定计划      /review 审查改动", "quiet"));
+    if (limit > 7)
+      lines.push(plain("  @        引用文件        $       选择技能", "quiet"));
   } else {
     // Walk backwards so a long transcript does not block each keystroke.
     const groups: Row[][] = [];
@@ -196,7 +200,10 @@ export function render(s: Frame) {
       ),
     );
     panel.push(plain("  " + line(pick.title), "accent"));
-    if (!pick.items.length) panel.push(plain("    无匹配结果", "quiet"));
+    if (!pick.items.length)
+      panel.push(
+        plain(pick.loading ? "    查找中…" : "    无匹配结果", "quiet"),
+      );
     for (const [i, row] of pick.items.slice(first, first + limit).entries()) {
       const focus = first + i === pick.selected;
       const left = (focus ? "  › " : "    ") + line(row.label);

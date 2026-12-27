@@ -25,6 +25,28 @@ export class Composer {
     this.value = this.value.slice(0, from) + value + this.value.slice(to);
     this.cursor = from + value.length;
   }
+  mention() {
+    const left = this.value.slice(0, this.cursor);
+    const match = left.match(/(?:^|\s)([@$])([^\s@$]*)$/u);
+    if (!match || (match[1] === "@" && !match[2])) return;
+    const start = this.cursor - match[2]!.length - 1;
+    const tail = this.value.slice(this.cursor).match(/^[^\s@$]*/u)![0];
+    const query = match[2]! + tail;
+    if (query.length > 256 || (match[1] === "$" && !/^[\w.-]*$/.test(query)))
+      return;
+    return { prefix: match[1]!, query, start, end: this.cursor + tail.length };
+  }
+  acceptMention(replacement: string) {
+    const token = this.mention();
+    if (
+      !token ||
+      safe(replacement) !== replacement ||
+      /[\r\n\t]/.test(replacement)
+    )
+      return;
+    const space = this.value[token.end] === " ";
+    this.#replace(token.start, token.end + (space ? 1 : 0), replacement + " ");
+  }
   set(value: string) {
     this.value = safe(value).replaceAll("\t", "    ");
     this.cursor = this.value.length;

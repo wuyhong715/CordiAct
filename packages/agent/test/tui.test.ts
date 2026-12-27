@@ -31,6 +31,25 @@ describe("Codex terminal composer", () => {
     expect(cells("中文🔬e\u0301")).toBe(7);
     expect(fit("中文🔬e\u0301", 6)).toBe("中文…");
   });
+  it("inserts an @ path at the cursor without touching adjacent text", () => {
+    const editor = new Composer();
+    editor.set("读一下 @文档 继续");
+    editor.cursor = "读一下 @文".length;
+    expect(editor.mention()?.query).toBe("文档");
+    editor.acceptMention("src/接口 文档.md");
+    expect(editor.value).toBe("读一下 src/接口 文档.md 继续");
+    expect(editor.cursor).toBe("读一下 src/接口 文档.md ".length);
+    editor.handle({ name: "ctrl-z" }, 80);
+    expect(editor.value).toBe("读一下 @文档 继续");
+    editor.acceptMention("bad\npath");
+    expect(editor.value).toBe("读一下 @文档 继续");
+    editor.set("user@domain");
+    expect(editor.mention()).toBeUndefined();
+    editor.set("use $tes");
+    expect(editor.mention()?.prefix).toBe("$");
+    editor.acceptMention("$testing");
+    expect(editor.submit()).toBe("use $testing ");
+  });
   it("renders a bounded screen without terminal escapes from chat content", () => {
     for (const [columns, rows] of [
       [32, 8],
