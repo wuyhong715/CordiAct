@@ -61,6 +61,16 @@ cordiact review --uncommitted
 
 `cordiact models` 查看发布版内置模型目录。实际可用模型取决于服务和账户。`/help` 列出终端命令，`Ctrl+C` 中断当前回合。`--ephemeral` 关闭会话持久化。`--json` 逐行输出线程、回合、工具与回复事件，`-o 路径` 保存最终回复。运行模型会按所选服务的计费方式产生用量。
 
+### 代码审查
+
+```sh
+cordiact review --uncommitted
+cordiact exec review --base main --json
+cordiact review --commit HEAD --title "检查配置变更"
+```
+
+也可在对话中使用 `/review`、`/review --base main`、`/review --commit HEAD` 或 `/review 重点检查边界条件`。审查有独立的模型上下文，默认使用当前模型，可在配置顶层指定 `review_model`。审查遵守当前沙盒，禁止申请额外权限。完成后，原会话可以直接根据带路径和行号的审查意见继续工作。审查期间不会向终端输出未解析的模型增量。
+
 ## 编辑器接入
 
 `cordiact app-server --listen stdio://` 在标准输入输出上提供 Codex v2 本地接口。编辑器可新建、恢复和分叉对话，接收增量回复、计划和用量，处理命令与补丁审批。命令行和编辑器共用本项目的会话目录。同一会话只允许一个写入方。

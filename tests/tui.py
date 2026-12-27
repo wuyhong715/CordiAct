@@ -242,6 +242,19 @@ class Terminal(unittest.TestCase):
             self.assertIn("replacement",users(api.requests[-1]))
             self.assertNotIn("wrong approach",users(api.requests[-1]))
 
+    def test_review_isolated_from_chat(self):
+        with Api(reply) as api,Tty(api) as ui:
+            ui.expect("开始编程对话")
+            ui.send("/review check the config\r")
+            ui.expect("中文回答1")
+            self.assertEqual(api.requests[0]["client_metadata"]["x-openai-subagent"],"review")
+            self.assertEqual(users(api.requests[0])[-1],"check the config")
+            ui.send("follow up\r")
+            ui.expect("中文回答2")
+            self.assertNotIn("x-openai-subagent",api.requests[1]["client_metadata"])
+            self.assertIn("<action>review</action>", "".join(users(api.requests[1])))
+            ui.exit()
+
     def test_no_alt_screen(self):
         with Api(reply) as api,Tty(api,"--no-alt-screen") as ui:
             ui.expect("›")

@@ -139,6 +139,10 @@ export function parse(argv: string[]) {
     if (!id && !interactive) throw Error(command + " 需要会话 ID 或 --last");
     if (id) resume = { id, fork: command === "fork" };
   }
+  if (command === "review" && v["output-schema"])
+    throw Error("review 不支持 --output-schema");
+  if (command === "review" && v.title != null && !v.commit)
+    throw Error("--title 需要配合 --commit 使用");
   const loginStatus = command === "login" && words[0] === "status";
   if (loginStatus) words.shift();
   const bypass = v["dangerously-bypass-approvals-and-sandbox"];

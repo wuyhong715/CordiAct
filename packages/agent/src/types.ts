@@ -102,6 +102,7 @@ export interface DisplayDetails {
   cwd?: string;
 }
 export interface Interaction {
+  reviewMode?(stage: "enter" | "exit", value: string, request?: string): void;
   review?(event: ReviewEvent): void;
   event(
     event: ThreadEvent,
@@ -182,6 +183,7 @@ export interface Settings {
   home: string;
   trusted: boolean;
   model: string | null;
+  review_model?: string | null;
   provider: string;
   effort: string | null;
   verbosity: string | null;
@@ -239,6 +241,7 @@ export interface SessionOptions {
   planMode?: boolean;
   memoryFor?: "extraction" | "consolidation";
   reviewerFor?: { threadId: string; turnId: string };
+  codeReviewFor?: { threadId: string; turnId: string };
   baseInstructions?: string;
   model: string;
   effort?: string;

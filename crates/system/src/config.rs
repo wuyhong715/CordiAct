@@ -292,7 +292,7 @@ impl Settings {
         let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
         let public = json!({
             "root":root, "home":home, "trusted":trusted,
-            "model":c["model"], "provider":name, "effort":c["model_reasoning_effort"],
+            "model":c["model"], "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],
             "verbosity":c["model_verbosity"], "web_search":c["web_search"],
             "personality":c["personality"], "reasoning_summary":c["model_reasoning_summary"],
             "reviewer":reviewer, "auto_review":{"policy":review_policy,"timeout_ms":review_timeout.unwrap_or(90000)},

@@ -80,6 +80,13 @@ export function modelRequest(
             parent_turn_id: options.reviewerFor.turnId,
           }
         : {}),
+      ...(options.codeReviewFor
+        ? {
+            "x-openai-subagent": "review",
+            "x-codex-parent-thread-id": options.codeReviewFor.threadId,
+            parent_turn_id: options.codeReviewFor.turnId,
+          }
+        : {}),
       ...(options.memoryFor
         ? { "x-openai-subagent": "memory_" + options.memoryFor }
         : {}),

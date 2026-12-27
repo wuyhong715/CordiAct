@@ -348,6 +348,7 @@ class Server {
     if (
       ![
         "turn/start",
+        "review/start",
         "turn/interrupt",
         "turn/steer",
         "thread/compact/start",
@@ -361,6 +362,7 @@ class Server {
     const s = this.sessions.get(string(p.threadId, "threadId"));
     if (!s) throw Error("thread is not loaded");
     if (method === "turn/start") return s.start(p);
+    if (method === "review/start") return s.review(p);
     if (method === "turn/interrupt") return s.interrupt(p);
     if (method === "turn/steer") return s.steer(p);
     if (method === "thread/compact/start") return s.compact();

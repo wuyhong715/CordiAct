@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { randomUUIDv7 } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assets, defaultModel, prompt } from "./assets.ts";
+import { assets, defaultModel } from "./assets.ts";
 import { initialContext, skills, projectPath, text } from "./loop/context.ts";
 import { History, type Resume } from "./loop/history.ts";
+import { reviewTask, type ReviewTarget } from "./loop/review.ts";
 import { autoReview } from "./loop/guardian.ts";
 import { startMemories } from "./memories/index.ts";
 import { memoryTools } from "./memories/tools.ts";
@@ -29,6 +30,7 @@ import {
   type SessionOptions,
 } from "./types.ts";
 export * from "./types.ts";
+export { reviewTarget, reviewHint, type ReviewTarget } from "./loop/review.ts";
 export { System, appHome } from "./system.ts";
 export { assets, defaultModel, modelInfo } from "./assets.ts";
 export {
@@ -49,6 +51,7 @@ export function defaults() {
   plugins.provide("sample", sample);
   plugins.provide("loop", runTurn);
   plugins.provide("guardian", autoReview);
+  plugins.provide("review", reviewTask);
   plugins.provide("memories", startMemories);
   plugins.tools("codex-shell", shellTools);
   plugins.tools("codex-permissions", permissionTools);
@@ -195,6 +198,13 @@ export class Agent {
       turnId,
     );
   }
+  async review(target: ReviewTarget, signal: AbortSignal, turnId?: string) {
+    return this.#run(
+      signal,
+      (turn) => turn.state.plugins.get("review")(turn, target),
+      turnId,
+    );
+  }
   async setObjective(value: string, budget: number | null) {
     if (this.#busy) throw Error("a turn is already active");
     if (this.state.settings.features?.goals === false)
@@ -286,27 +296,4 @@ export class Agent {
       await this.state.history.close();
     }
   }
-}
-export function reviewContext(c: Settings) {
-  return {
-    ...c,
-    instructions: [c.instructions, prompt("review/rubric")]
-      .filter(Boolean)
-      .join("\n\n"),
-  };
-}
-export function reviewRequest(target?: {
-  base?: string;
-  commit?: string;
-  title?: string;
-  prompt?: string;
-}) {
-  if (target?.base)
-    return `Review the code changes against the base branch '${target.base}'. Find the merge base with HEAD and run git diff against it. Provide prioritized, actionable findings.`;
-  if (target?.commit)
-    return `Review the changes introduced in commit ${target.commit}${target.title ? " (" + target.title + ")" : ""}. Provide prioritized, actionable findings.`;
-  return (
-    target?.prompt ||
-    "Review the current code changes (staged, unstaged, and untracked files) and provide prioritized findings."
-  );
 }

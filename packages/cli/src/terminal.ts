@@ -20,7 +20,6 @@ import {
   modelInfo,
   listSessions,
   errorText,
-  reviewRequest,
 } from "@cordiact/agent";
 import type { Args } from "./args.ts";
 
@@ -64,7 +63,7 @@ export const hints = [
   ["/status", "会话、模型与权限"],
   ["/permissions [档案]", "查看或切换沙盒权限"],
   ["/approve [方式]", "人工审批、独立模型审核或审批策略"],
-  ["/review", "审查当前改动"],
+  ["/review [要求]", "审查当前改动，也可用 --base 或 --commit"],
   ["/diff", "查看 Git 差异"],
   ["/compact", "压缩会话上下文"],
   ["/new", "新对话"],
@@ -306,6 +305,10 @@ export class Terminal implements Interaction {
       () => {},
     );
     return task;
+  }
+  reviewMode(stage: "enter" | "exit", value: string) {
+    if (stage === "enter" && this.args.interactive)
+      this.notice("审查中  " + line(value));
   }
   review({ request, review }: ReviewEvent) {
     if (review.status === "inProgress")
@@ -650,8 +653,6 @@ export class Terminal implements Interaction {
         await agent.compact(signal);
         this.notice("上下文已压缩");
         break;
-      case "/review":
-        return reviewRequest({ prompt: rest });
       default:
         this.notice("未知命令。输入 /help 查看可用命令。");
     }

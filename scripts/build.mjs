@@ -37,6 +37,24 @@ for (const name of [
 ]) {
   prompts[name] = await upstream("prompts/templates/" + name + ".md");
 }
+const review = await upstream("prompts/src/review_request.rs");
+for (const name of [
+  "UNCOMMITTED_PROMPT",
+  "BASE_BRANCH_PROMPT",
+  "BASE_BRANCH_PROMPT_BACKUP",
+  "COMMIT_PROMPT",
+  "COMMIT_PROMPT_WITH_TITLE",
+]) {
+  const start = "const " + name + ": &str = ";
+  const source = review.split("\n").find((line) => line.startsWith(start));
+  if (!source?.endsWith(";")) throw Error("missing review template " + name);
+  prompts["review/" + name] = JSON.parse(source.slice(start.length, -1));
+}
+for (const name of ["exit_success", "exit_interrupted"]) {
+  prompts["review/" + name] = await upstream(
+    "prompts/templates/review/" + name + ".xml",
+  );
+}
 for (const suffix of ["", "_v2"]) {
   for (const name of [
     "stage_one_system",

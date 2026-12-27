@@ -6,6 +6,8 @@ import { realpath } from "node:fs/promises";
 import type { UserInput } from "@codex-v2/UserInput";
 import {
   Agent,
+  reviewHint,
+  reviewTarget,
   System,
   object,
   record,
@@ -89,6 +91,7 @@ export class Session {
   #job?: Promise<void>;
   #cancel?: AbortController;
   #ephemeral: boolean;
+  #reviewing = false;
   private constructor(
     system: System,
     ui: ThreadUI,
@@ -291,7 +294,64 @@ export class Session {
         });
     });
   }
+  async review(p: Dict) {
+    await this.ready();
+    if (p.delivery != null && p.delivery !== "inline")
+      throw Error("only inline review delivery is supported");
+    const target = reviewTarget(p.target);
+    const current = turn(randomUUIDv7());
+    const response: import("@codex-v2/ReviewStartResponse").ReviewStartResponse =
+      {
+        turn: {
+          ...current,
+          rootTurnId: null,
+          items: [
+            {
+              type: "userMessage",
+              id: current.id,
+              clientId: null,
+              content: [
+                { type: "text", text: reviewHint(target), text_elements: [] },
+              ],
+              startedAtMs: null,
+              completedAtMs: null,
+            },
+          ],
+        },
+        reviewThreadId: this.id,
+      };
+    this.ui.active = current;
+    this.#reviewing = true;
+    const controller = new AbortController();
+    this.#cancel = controller;
+    const from = this.ui.turns.length;
+    return answer(response, () => {
+      this.#job = this.agent
+        .review(target, controller.signal, current.id)
+        .then(
+          () => {},
+          (e) => {
+            if (this.ui.active)
+              this.ui.finish(errorText(e), controller.signal.aborted);
+          },
+        )
+        .then(async () => {
+          for (const entry of this.ui.turns.slice(from))
+            await this.agent.state.history.flush({
+              type: "app_turn",
+              turn: entry,
+            });
+        })
+        .catch((e) => this.ui.notice(errorText(e)))
+        .finally(() => {
+          this.#cancel = undefined;
+          this.#job = undefined;
+          this.#reviewing = false;
+        });
+    });
+  }
   steer(p: Dict) {
+    if (this.#reviewing) throw Error("cannot steer an active review");
     if (!this.ui.active || this.ui.active.id !== p.expectedTurnId)
       throw Error("turn id does not match an active turn");
     const values = inputItems(p.input);

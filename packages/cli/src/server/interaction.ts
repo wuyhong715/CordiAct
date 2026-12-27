@@ -147,6 +147,15 @@ export class ThreadUI implements Interaction {
       content,
     });
   }
+  reviewMode(stage: "enter" | "exit", review: string, request?: string) {
+    if (request)
+      this.input = [{ type: "text", text: request, text_elements: [] }];
+    this.#end({
+      type: stage === "enter" ? "enteredReviewMode" : "exitedReviewMode",
+      id: randomUUIDv7(),
+      review,
+    });
+  }
   steer(value: string) {
     this.#messages.push(value);
   }

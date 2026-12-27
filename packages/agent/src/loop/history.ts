@@ -309,6 +309,8 @@ function transcript(rows: Dict[]) {
         )
           input = current.messages.pop();
       }
+      if (typeof p.review_hint === "string")
+        input = message("user", text("/review " + p.review_hint));
       current = { id: p.turn_id, messages: input ? [input] : [], start: at };
       turns.set(current.id, current);
       input = undefined;
@@ -647,20 +649,26 @@ export class History {
   async saveGoal() {
     await this.flush({ type: "thread_goal_updated", goal: this.goal ?? null });
   }
-  async start(input: InputItem, turn: string) {
+  async start(input: InputItem, turn: string, reviewHint?: string) {
     const refreshTitle = !!this.#file && !this.meta.title;
     if (!this.meta.title)
-      this.meta.title = input.content
-        ?.flatMap((v) => (v.type === "input_text" ? [v.text] : []))
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .slice(0, 100);
+      this.meta.title =
+        reviewHint ??
+        input.content
+          ?.flatMap((v) => (v.type === "input_text" ? [v.text] : []))
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .slice(0, 100);
     if (refreshTitle && this.#path && this.meta.title) {
       const [, ...rows] = await readRows(this.#path);
       await this.#replace(rows, this.meta);
     }
     this.items.push(input);
-    await this.flush({ type: "task_started", turn_id: turn });
+    await this.flush({
+      type: "task_started",
+      turn_id: turn,
+      review_hint: reviewHint,
+    });
   }
   async complete(turn: string, last: string, usage: Usage) {
     await this.flush({

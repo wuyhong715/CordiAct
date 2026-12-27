@@ -10,8 +10,8 @@ import {
   errorText,
   listSessions,
   object,
-  reviewContext,
-  reviewRequest,
+  reviewTarget,
+  type ReviewTarget,
   System,
   moveSession,
   type Resume,
@@ -109,6 +109,29 @@ async function lastMessage(path: string, value: string) {
   } finally {
     await file.close();
   }
+}
+
+function reviewArgs(
+  input: string,
+  base?: string,
+  commit?: string,
+  title?: string,
+): ReviewTarget {
+  if (base != null) return reviewTarget({ type: "baseBranch", branch: base });
+  if (commit != null)
+    return reviewTarget({ type: "commit", sha: commit, title });
+  return input.trim()
+    ? reviewTarget({ type: "custom", instructions: input })
+    : { type: "uncommittedChanges" };
+}
+
+function slashReview(input: string) {
+  const rest = input.trim().slice("/review".length).trim();
+  if (rest === "--uncommitted") return reviewArgs("");
+  if (/^--base(\s|$)/.test(rest)) return reviewArgs("", rest.slice(6));
+  if (/^--commit(\s|$)/.test(rest))
+    return reviewArgs("", undefined, rest.slice(8));
+  return reviewArgs(rest);
 }
 
 async function start(
@@ -219,7 +242,7 @@ async function start(
       ? object(JSON.parse(await readFile(v["output-schema"], "utf8")))
       : undefined,
   };
-  const settings = command === "review" ? reviewContext(c) : c;
+  const settings = c;
   const create = (resume?: Resume) =>
     Agent.open({
       system,
@@ -264,15 +287,14 @@ async function start(
       prompt =
         prompt === "-" ? extra : [prompt, extra].filter(Boolean).join("\n\n");
     }
-    if (command === "review")
-      prompt = reviewRequest({
-        base: v.base,
-        commit: v.commit,
-        title: v.title,
-        prompt,
-      });
     if (!args.interactive) {
-      const answer = await current.run(prompt, v.image ?? [], signal);
+      const answer =
+        command === "review"
+          ? await current.review(
+              reviewArgs(prompt, v.base, v.commit, v.title),
+              signal,
+            )
+          : await current.run(prompt, v.image ?? [], signal);
       if (!v.json) print(process.stdout.isTTY ? safe(answer) : answer);
       if (v["output-last-message"])
         await lastMessage(v["output-last-message"], answer);
@@ -332,12 +354,18 @@ async function start(
           terminal.header(current);
           continue;
         }
-        const request = input.startsWith("/")
-          ? await terminal.command(current, input, active)
-          : input;
+        const review = /^\/review(\s|$)/.test(input.trim())
+          ? slashReview(input)
+          : undefined;
+        const request =
+          !review && input.startsWith("/")
+            ? await terminal.command(current, input, active)
+            : input;
         if (!request) continue;
         terminal.begin(input, stop);
-        const answer = await current.run(request, images, active);
+        const answer = review
+          ? await current.review(review, active)
+          : await current.run(request, images, active);
         if (v["output-last-message"])
           await lastMessage(v["output-last-message"], answer);
       } catch (e) {
