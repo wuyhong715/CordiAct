@@ -97,7 +97,8 @@ cordiact (Rust 启动器)
 33. `tests/recap.py`、`recap.test.ts` 对照原版回顾提示词、近期对话边界、中文和表情的截断、项目上下文隔离、非法输出和取消。
 34. `tests/features.py` 对照官方开关状态、线程覆盖、紧凑分页、配置写入与清除，检查保留嵌套设置和隐藏自定义指令。
 35. `tests/install.py` 安装离线包后直接运行其中的 TypeScript 插件，给随附的 Python 示例补测试、验证失败、修改实现并确认两项测试通过。重启后读取同一会话，再检查篡改分卷和卸载保护。
-36. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+36. `tests/guest_bridge.py` 在 ARM64 Debian 13 容器中用原版 CordiHost 客户端连接模拟 Android 端，验证标准 MCP 工具发现、调用审批和范围限制。参阅[来宾指南](CORDIHOST.md)。
+37. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

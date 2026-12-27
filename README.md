@@ -8,13 +8,16 @@ Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒、补丁�
 
 ## 安装
 
+在 CordiHost 上请打开 Debian 来宾，按[安装与手机工具指南](docs/CORDIHOST.md)选择 ARM64 包、诊断沙盒和配置可选的 MCP 连接。
+
 从 [Actions](https://github.com/wuyhong715/CordiAct/actions/workflows/verify.yml) 的成功运行下载 `CordiAct-linux-x86_64` 或 `CordiAct-linux-aarch64`，解压后进入包含 `install.py` 的目录。需要 glibc 2.36 或更新版本、libssl3、libatomic、Git 和 Python 3.11 以上。安装包内置 Node 与 bubblewrap。Linux 内核和宿主须允许相应的沙盒能力。
 
 ```bash
 sha256sum -c SHA256SUMS
 python3 install.py --check
 python3 install.py
-~/.local/bin/cordiact doctor
+export PATH="$HOME/.local/bin:$PATH"
+cordiact doctor
 ```
 
 可用 `--prefix 目录` 指定安装位置，`--remove` 保留账号与会话。与旧工作台并存时建议为此版本单独指定安装目录。
