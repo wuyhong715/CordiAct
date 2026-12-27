@@ -40,7 +40,6 @@ class Server {
   readonly commands = new Commands();
   readonly accounts: Accounts;
   readonly searches: Searches;
-  #experimental = false;
   readonly sessions = new Map<string, Session>();
   readonly system: System;
   readonly settings: Settings;
@@ -143,7 +142,7 @@ class Server {
       )
         throw Error("different working directory");
       await active.access(p, true);
-      return answer(active.response(!p.excludeTurns, true));
+      return answer(await active.response(!p.excludeTurns, true));
     }
     if (id && active?.ephemeral)
       throw Error("ephemeral threads do not have saved rollouts");
@@ -163,7 +162,7 @@ class Server {
       id ? { id, fork: kind === "fork" } : undefined,
     );
     this.sessions.set(session.id, session);
-    const payload = session.response(!p.excludeTurns, kind === "resume");
+    const payload = await session.response(!p.excludeTurns, kind === "resume");
     return answer(payload, () => {
       if (kind !== "resume")
         rpc.notify("thread/started", { thread: payload.thread });
@@ -218,7 +217,7 @@ class Server {
         throw Error("invalid clientInfo");
       this.host.originator = name;
       const caps = record(p.capabilities) ? p.capabilities : {};
-      this.#experimental = caps.experimentalApi === true;
+      rpc.experimental = caps.experimentalApi === true;
       if (Array.isArray(caps.optOutNotificationMethods))
         for (const m of caps.optOutNotificationMethods)
           rpc.blockedNotifications.add(string(m));
@@ -240,10 +239,27 @@ class Server {
       });
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
+    if (method === "thread/settings/update" && !rpc.experimental)
+      throw new RpcError(
+        -32600,
+        "thread/settings/update requires experimentalApi capability",
+      );
+    if (
+      p.environments != null &&
+      (!rpc.experimental ||
+        !["thread/start", "turn/start", "thread/settings/update"].includes(
+          method,
+        ))
+    )
+      throw new RpcError(
+        -32600,
+        method +
+          ".environments requires experimentalApi and a supported method",
+      );
     if (p.dynamicTools != null || p.isolatedDynamicTools === true) {
       if (method !== "thread/start")
         throw new RpcError(-32600, "dynamic tools require thread/start");
-      if (!this.#experimental)
+      if (!rpc.experimental)
         throw new RpcError(
           -32600,
           "thread/start.dynamicTools requires experimentalApi capability",
@@ -255,7 +271,7 @@ class Server {
         method,
       )
     ) {
-      if (!this.#experimental)
+      if (!rpc.experimental)
         throw new RpcError(
           -32600,
           method + ".runtimeWorkspaceRoots requires experimentalApi capability",
@@ -289,7 +305,7 @@ class Server {
       case "fuzzyFileSearch/sessionStart":
       case "fuzzyFileSearch/sessionUpdate":
       case "fuzzyFileSearch/sessionStop":
-        return this.searches.session(method, p, this.#experimental);
+        return this.searches.session(method, p, rpc.experimental);
       case "command/exec":
       case "command/exec/resize":
       case "command/exec/write":
@@ -425,6 +441,7 @@ class Server {
         "review/start",
         "turn/interrupt",
         "turn/steer",
+        "thread/settings/update",
         "thread/compact/start",
         "thread/revert",
         "thread/goal/get",
@@ -436,6 +453,7 @@ class Server {
     const s = this.sessions.get(string(p.threadId, "threadId"));
     if (!s) throw Error("thread is not loaded");
     if (method === "turn/start") return s.start(p);
+    if (method === "thread/settings/update") return s.update(p);
     if (method === "review/start") return s.review(p);
     if (method === "turn/interrupt") return s.interrupt(p);
     if (method === "turn/steer") return s.steer(p);

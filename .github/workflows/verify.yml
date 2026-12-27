@@ -151,6 +151,7 @@ jobs:
           /usr/bin/python3 tests/diffs.py
           /usr/bin/python3 tests/permissions.py
           /usr/bin/python3 tests/workspaces.py
+          /usr/bin/python3 tests/environments.py
           /usr/bin/python3 tests/commands.py
           /usr/bin/python3 tests/guardian.py
           /usr/bin/python3 tests/memories.py

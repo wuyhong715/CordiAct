@@ -258,6 +258,7 @@ export interface Goal {
 export interface SessionOptions {
   dynamicTools?: import("@codex-v2/DynamicToolSpec").DynamicToolSpec[];
   isolated?: boolean;
+  noEnvironment?: boolean;
   planMode?: boolean;
   memoryFor?: "extraction" | "consolidation";
   reviewerFor?: { threadId: string; turnId: string };

@@ -51,7 +51,7 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
-    if response and method in ("fuzzyFileSearch/sessionStart", "fuzzyFileSearch/sessionUpdate",
+    if response and method in ("thread/settings/update","fuzzyFileSearch/sessionStart", "fuzzyFileSearch/sessionUpdate",
                                 "fuzzyFileSearch/sessionStop"):
         # Experimental response structs in protocol/common.rs have no schema export.
         if payload != {}: raise AssertionError((method,payload))

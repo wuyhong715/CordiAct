@@ -58,7 +58,24 @@ export class Plugins {
             id === "codex-dynamic" ||
             id === "codex-code-mode",
         )
-        .map(([, factory]) => factory(turn)),
+        .map(async ([id, factory]) => {
+          const tools = await factory(turn);
+          if (
+            !turn.options.noEnvironment ||
+            !["codex-shell", "codex-edit", "codex-permissions"].includes(id)
+          )
+            return tools;
+          // Keep the stable tool catalog, matching Codex. All entry points,
+          // including nested Code Mode calls, go through the same guard.
+          return tools.map((def) => ({
+            ...def,
+            run: async () => {
+              throw Error(
+                "No execution environment is selected for this turn.",
+              );
+            },
+          }));
+        }),
     );
     return groups.flat();
   }

@@ -225,7 +225,7 @@ export function describe(
   return {
     ...data,
     attachedToThreadId: null,
-    environments: [environment],
+    environments: meta.no_environment ? [] : [environment],
     extra: null,
     canAcceptDirectInput: true,
     daybreakEnabled: null,

@@ -63,7 +63,8 @@ cordiact (Rust 启动器)
 14. `tests/workspaces.py` 对照 CLI 附加目录和编辑器工作区替换，验证跨目录命令与补丁、元数据保护和权限收回。
 15. `tests/dynamic_tools.py` 核对动态工具事件、回执和显式隔离指令，覆盖恢复、取消、延迟发现、Code Mode 和无效输入。
 16. `tests/diffs.py` 对照应用结果、回合累计差异与撤销，另测大补丁、敏感上下文隔离和部分写入。`tests/tui.py` 使用 PTY 测试 `/diff` 翻页与过滤器处理。
-17. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+17. `tests/environments.py` 对照空环境、跨回合选择、指令来源与线程设置。覆盖重启、Code Mode 和嵌套仓库的信任边界。
+18. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

@@ -3,7 +3,13 @@ import { randomUUIDv7 } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assets, defaultModel } from "./assets.ts";
-import { initialContext, skills, projectPath, text } from "./loop/context.ts";
+import {
+  initialContext,
+  instructions,
+  skills,
+  projectPath,
+  text,
+} from "./loop/context.ts";
 import { History, type Resume } from "./loop/history.ts";
 import { reviewTask, type ReviewTarget } from "./loop/review.ts";
 import { skillBodies } from "./loop/skills.ts";
@@ -115,6 +121,16 @@ export class Agent {
         options.ephemeral,
         input.resume,
       );
+      if (history.meta.no_environment && options.noEnvironment == null) {
+        options.noEnvironment = true;
+        Object.assign(
+          settings,
+          await system.call<Access>("permissions/select", {
+            runtime_workspace_roots: [],
+          }),
+        );
+      }
+      await history.selectEnvironment(!!options.noEnvironment);
       if (interaction.dynamic) {
         if (options.dynamicTools?.length)
           history.meta.dynamic_tools = options.dynamicTools;
@@ -144,7 +160,7 @@ export class Agent {
       const event = { type: "thread.started" as const, thread_id: history.id };
       plugins.emit(event);
       interaction.event(event);
-      if (!options.isolated)
+      if (!options.isolated && !options.noEnvironment)
         agent.state.memory = await plugins.get("memories")(agent.state);
       return agent;
     } catch (e) {
@@ -178,6 +194,8 @@ export class Agent {
     signal: AbortSignal,
     turnId?: string,
   ) {
+    if (this.state.options.noEnvironment && images.length)
+      throw Error("No execution environment is selected for this turn.");
     const content: Content[] = [];
     for (const path of images) {
       const image = await this.state.system.call<{ url: string }>(
@@ -259,6 +277,7 @@ export class Agent {
   async changePermissions(
     change: PermissionChange,
     confirm?: (preview: Access) => Promise<boolean>,
+    noEnvironment = !!this.state.options.noEnvironment,
   ) {
     if (this.#busy) throw Error("a turn is already active");
     if (!this.state.options.interactive)
@@ -269,6 +288,7 @@ export class Agent {
       const preview = await system.call<Access>("permissions/preview", change);
       const { sandbox, permissions, reviewer, approval } = settings;
       if (
+        noEnvironment === !!this.state.options.noEnvironment &&
         isDeepStrictEqual(preview, { sandbox, permissions, reviewer, approval })
       )
         return true;
@@ -278,6 +298,16 @@ export class Agent {
       // context. An invalid selection fails before modifying either side.
       const result = await system.call<Access>("permissions/select", change);
       Object.assign(settings, result);
+      if (noEnvironment !== !!this.state.options.noEnvironment) {
+        if (noEnvironment) {
+          this.state.options.noEnvironment = true;
+          await this.state.memory?.close();
+          this.state.memory = undefined;
+          this.state.history.excludeMemory("disabled");
+        }
+        await this.state.history.selectEnvironment(noEnvironment);
+        this.state.options.noEnvironment = noEnvironment;
+      }
       return true;
     } finally {
       this.#busy = false;
@@ -304,10 +334,24 @@ export class Agent {
       }
     });
   }
+  async instructionSources() {
+    const { settings, options } = this.state;
+    const sources: string[] = [];
+    if (!options.isolated)
+      await instructions(
+        settings,
+        settings.trusted && !options.noEnvironment
+          ? await projectPath(settings.root)
+          : [],
+        options.noEnvironment,
+        sources,
+      );
+    return sources;
+  }
   async skills() {
     return skills(
       this.state.settings,
-      this.state.settings.trusted
+      this.state.settings.trusted && !this.state.options.noEnvironment
         ? await projectPath(this.state.settings.root)
         : [],
     );

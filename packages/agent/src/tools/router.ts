@@ -83,7 +83,7 @@ export class Router {
   constructor(turn: Turn, definitions: Definition[]) {
     this.turn = turn;
     for (const def of definitions) this.register(def);
-    if (turn.options.isolated) return;
+    if (turn.options.isolated || turn.options.noEnvironment) return;
     for (const external of turn.state.plugins.external()) {
       this.register({
         spec: {

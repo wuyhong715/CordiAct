@@ -54,35 +54,47 @@ async function prefix(path: string, count: number): Promise<string> {
 export async function instructions(
   settings: Settings,
   dirs: string[],
+  disabled = false,
+  sources?: string[],
 ): Promise<string> {
   const standard = ["AGENTS.override.md", "AGENTS.md"];
   const fallback = (settings.project_doc_fallback_filenames ?? []).filter(
     (v) => typeof v === "string" && v !== "" && basename(v) === v && v !== "..",
   );
-  const sections: string[] = [];
+  let user = "";
+  const project: string[] = [];
   let remaining = Math.min(
     1024 * 1024,
     settings.project_doc_max_bytes ?? 32768,
   );
-  for (const dir of [settings.home, ...dirs]) {
-    if (remaining <= 0) break;
-    for (const name of dir === settings.home
-      ? standard
-      : [...standard, ...fallback]) {
-      const body = await prefix(join(dir, name), remaining);
+  for (const dir of new Set([settings.home, ...dirs])) {
+    const home = dir === settings.home;
+    if (!home && remaining <= 0) break;
+    for (const name of home ? standard : [...standard, ...fallback]) {
+      const path = join(dir, name);
+      const body = await prefix(path, home ? 1024 * 1024 : remaining);
       if (!body) continue;
-      remaining -= Buffer.byteLength(body);
-      sections.push(
-        "# AGENTS.md instructions for " +
-          xml(dir) +
-          "\n\n<INSTRUCTIONS>\n" +
-          body +
-          "\n</INSTRUCTIONS>",
-      );
+      sources?.push(path);
+      if (home) user = body;
+      else {
+        remaining -= Buffer.byteLength(body);
+        project.push(body);
+      }
       break;
     }
   }
-  return sections.join("\n\n");
+  const body = [user, project.join("\n\n")]
+    .filter(Boolean)
+    .join("\n\n--- project-doc ---\n\n");
+  if (!body) return "";
+  const suffix = disabled ? "" : " for " + xml(settings.root);
+  return (
+    "# AGENTS.md instructions" +
+    suffix +
+    "\n\n<INSTRUCTIONS>\n" +
+    body +
+    "\n</INSTRUCTIONS>"
+  );
 }
 
 function catalog(lines: string[]): string {
@@ -131,7 +143,7 @@ export function permissionText(c: Settings, options: SessionOptions) {
   ].join("\n");
 }
 
-export function environment(c: Settings): string {
+export function environment(c: Settings, disabled = false): string {
   const root = xml(c.root);
   const paths = c.permissions?.workspace_roots ?? [c.root];
   const roots = paths.length
@@ -173,6 +185,11 @@ export function environment(c: Settings): string {
   const localDate = new Date(date.valueOf() - date.getTimezoneOffset() * 60000)
     .toISOString()
     .slice(0, 10);
+  if (disabled)
+    return `<environment_context>
+  <current_date>${localDate}</current_date>
+  <timezone>${Intl.DateTimeFormat().resolvedOptions().timeZone}</timezone>
+</environment_context>`;
   return `<environment_context>
   <cwd>${root}</cwd>
   <shell>${xml(basename(c.shell))}</shell>
@@ -195,8 +212,9 @@ export async function initialContext(
       message("developer", text(c.instructions)),
     ];
   }
-  const dirs = c.trusted ? await projectPath(c.root) : [];
-  const docs = await instructions(c, dirs);
+  const dirs =
+    c.trusted && !options.noEnvironment ? await projectPath(c.root) : [];
+  const docs = await instructions(c, dirs, options.noEnvironment);
   const list =
     c.skills?.include_instructions === false ? [] : await skills(c, dirs);
   let base =
@@ -223,7 +241,10 @@ export async function initialContext(
   return [
     message("developer", text(base)),
     message("developer", ...parts),
-    ...(docs ? [message("user", text(docs))] : []),
-    message("user", text(environment(c))),
+    message(
+      "user",
+      ...(docs ? [text(docs)] : []),
+      text(environment(c, options.noEnvironment)),
+    ),
   ];
 }

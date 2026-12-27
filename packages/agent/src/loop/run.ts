@@ -183,7 +183,9 @@ export async function runTurn(turn: Turn, input: Content[]) {
               input,
               turn.explicitSkills,
               async () =>
-                turn.settings.trusted ? projectPath(turn.settings.root) : [],
+                turn.settings.trusted && !turn.options.noEnvironment
+                  ? projectPath(turn.settings.root)
+                  : [],
             )
           ).map((v) => message("user", text(v)))
         : [];

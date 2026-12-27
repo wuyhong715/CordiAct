@@ -2,6 +2,7 @@
 // and app-server/src/turn_state.rs from OpenAI Codex rust-v0.180.0 (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { selection, type Selection } from "./environment.ts";
 import { realpath } from "node:fs/promises";
 import type { UserInput } from "@codex-v2/UserInput";
 import {
@@ -11,7 +12,6 @@ import {
   reviewTarget,
   System,
   object,
-  record,
   errorText,
   string,
   integer,
@@ -68,6 +68,42 @@ function inputItems(raw: unknown): UserInput[] {
     }
   });
 }
+function sessionOptions(p: Dict) {
+  const mode =
+    p.collaborationMode == null ? undefined : object(p.collaborationMode);
+  if (mode && mode.mode !== "plan" && mode.mode !== "default")
+    throw new RpcError(-32600, "unsupported collaboration mode");
+  const inner = mode?.settings == null ? undefined : object(mode.settings);
+  if (inner?.developer_instructions != null)
+    throw new RpcError(
+      -32600,
+      "custom collaboration instructions are not supported",
+    );
+  const model = optional(inner?.model) ?? optional(p.model);
+  const effort = optional(inner?.reasoning_effort) ?? optional(p.effort);
+  const tier = optional(p.serviceTier);
+  const summary = optional(p.summary);
+  if (
+    summary !== undefined &&
+    !["auto", "none", "concise", "detailed"].includes(summary)
+  )
+    throw new RpcError(-32600, "invalid reasoning summary");
+  if (
+    [model, effort, tier].some(
+      (v) =>
+        v != null && (!v.trim() || v.length > 512 || /[\x00-\x1f]/.test(v)),
+    )
+  )
+    throw new RpcError(-32600, "invalid model, effort or service tier");
+  return {
+    model,
+    effort,
+    summary,
+    tier,
+    plan: mode ? mode.mode === "plan" : undefined,
+  };
+}
+
 function configEdits(params: Dict) {
   if (params.config == null) return [];
   const changes: string[] = [];
@@ -165,13 +201,14 @@ export class Session {
       throw new RpcError(-32600, errorText(e));
     }
     const root = await realpath(optional(p.cwd) ?? host.args.root);
+    const selected = await selection(p, root);
     const system = new System(host.binary, root, host.home);
     let agent: Agent | undefined;
     try {
       const defaults = host.args.init;
       const config = await system.call<Settings>("initialize", {
         ...defaults,
-        runtime_workspace_roots: isolated ? [] : p.runtimeWorkspaceRoots,
+        runtime_workspace_roots: selected?.roots,
         interactive: true,
         overrides: isolated ? [] : [...defaults.overrides, ...configEdits(p)],
         provider: optional(p.modelProvider) ?? defaults.provider,
@@ -213,6 +250,7 @@ export class Session {
           subagents: !isolated && !host.args.v["no-subagents"],
           dynamicTools,
           isolated,
+          noEnvironment: selected?.disabled,
           search: isolated ? "disabled" : undefined,
           ephemeral,
           baseInstructions: optional(p.baseInstructions),
@@ -248,9 +286,10 @@ export class Session {
   get ephemeral() {
     return this.#ephemeral;
   }
-  response(includeTurns: boolean, resume: boolean) {
+  async response(includeTurns: boolean, resume: boolean) {
     const payload = {
       ...started(this.agent, this.ui.describe(includeTurns)),
+      instructionSources: await this.agent.instructionSources(),
       ...(this.agent.state.options.isolated
         ? { isolatedDynamicTools: true }
         : {}),
@@ -287,7 +326,9 @@ export class Session {
       throw new RpcError(-32600, "thread already has an active turn");
     await this.#job;
   }
-  async access(p: Dict, resume = false) {
+  async access(p: Dict, resume = false, proposed?: Selection) {
+    const selected =
+      proposed ?? (await selection(p, this.agent.state.settings.root));
     if (
       this.agent.state.options.isolated &&
       (p.sandbox != null ||
@@ -303,7 +344,7 @@ export class Session {
       );
     if (
       p.permissions == null &&
-      p.runtimeWorkspaceRoots == null &&
+      selected == null &&
       p.sandboxPolicy == null &&
       p.sandbox == null &&
       p.approvalPolicy == null &&
@@ -316,7 +357,7 @@ export class Session {
       throw Error("select either permissions or a sandbox policy");
     const c = this.agent.state.settings;
     const change: PermissionChange = {
-      runtime_workspace_roots: p.runtimeWorkspaceRoots as string[] | undefined,
+      runtime_workspace_roots: selected?.roots,
       permission_profile: optional(p.permissions),
       approval: optional(p.approvalPolicy) as PermissionChange["approval"],
       reviewer: optional(p.approvalsReviewer) as PermissionChange["reviewer"],
@@ -331,7 +372,74 @@ export class Session {
       if (!isDeepStrictEqual(policy, active))
         change.sandbox_policy = policy as PermissionChange["sandbox_policy"];
     }
-    await this.agent.changePermissions(change);
+    await this.agent.changePermissions(change, undefined, selected?.disabled);
+  }
+  async #selection(p: Dict) {
+    const { settings, options } = this.agent.state;
+    const selected = await selection(p, settings.root);
+    if (!selected && p.cwd != null && !options.isolated)
+      return { disabled: false, roots: [settings.root] };
+    return selected;
+  }
+  #settings() {
+    const thread = this.ui.describe(false);
+    const current = started(this.agent, thread);
+    const { options, settings } = this.agent.state;
+    return {
+      disabledPluginIds: [],
+      cwd: current.cwd,
+      environments: thread.environments,
+      approvalPolicy: current.approvalPolicy,
+      approvalsReviewer: current.approvalsReviewer,
+      sandboxPolicy: current.sandbox,
+      activePermissionProfile: current.activePermissionProfile,
+      model: current.model,
+      modelProvider: current.modelProvider,
+      serviceTier: current.serviceTier,
+      effort: current.reasoningEffort,
+      summary: settings.reasoning_summary as
+        import("@codex-protocol/ReasoningSummary").ReasoningSummary | null,
+      collaborationMode: {
+        mode: options.planMode ? ("plan" as const) : ("default" as const),
+        settings: {
+          model: current.model,
+          reasoning_effort: current.reasoningEffort,
+          developer_instructions: null,
+        },
+      },
+      multiAgentMode: current.multiAgentMode,
+      personality: null,
+    };
+  }
+  #notifySettings(before: unknown) {
+    if (!this.ui.rpc.experimental) return;
+    const threadSettings = this.#settings();
+    if (!isDeepStrictEqual(before, threadSettings))
+      this.ui.rpc.notify("thread/settings/updated", {
+        threadId: this.id,
+        threadSettings,
+      } satisfies import("@codex-v2/ThreadSettingsUpdatedNotification").ThreadSettingsUpdatedNotification);
+  }
+  async update(p: Dict) {
+    await this.ready();
+    const { settings, options, history } = this.agent.state;
+    if (p.cwd != null && (await realpath(string(p.cwd))) !== settings.root)
+      throw new RpcError(
+        -32600,
+        "start a new thread to change the working directory",
+      );
+    if (p.disabledPluginIds != null || p.runtimeWorkspaceRoots != null)
+      throw new RpcError(-32600, "unsupported thread setting");
+    const selected = await this.#selection(p);
+    const changes = sessionOptions(p);
+    const before = this.#settings();
+    await this.access(p, false, selected);
+    if (changes.model) options.model = history.meta.model = changes.model;
+    if (changes.effort) options.effort = changes.effort;
+    if (changes.summary) settings.reasoning_summary = changes.summary;
+    if ("serviceTier" in p) options.serviceTier = changes.tier;
+    if (changes.plan !== undefined) options.planMode = changes.plan;
+    return answer({}, () => this.#notifySettings(before));
   }
   async start(p: Dict) {
     await this.ready();
@@ -339,30 +447,31 @@ export class Session {
     if (p.cwd != null && (await realpath(string(p.cwd))) !== c.root)
       throw Error("start a new thread to change the working directory");
     const input = inputItems(p.input);
+    const selected = await this.#selection(p);
     if (
-      options.isolated &&
+      (options.isolated || (selected?.disabled ?? options.noEnvironment)) &&
       input.some((i) => i.type !== "text" && i.type !== "image")
     )
       throw new RpcError(
         -32600,
-        "isolated threads accept only explicit text and inline media",
+        "turns without environments accept only explicit text and inline media",
       );
-    const model = optional(p.model) ?? options.model;
-    const effort = optional(p.effort) ?? options.effort;
+    const changes = sessionOptions(p);
+    const before = this.ui.rpc.experimental ? this.#settings() : undefined;
+    const model = changes.model ?? options.model;
+    const effort = changes.effort ?? options.effort;
     const schema = p.outputSchema == null ? undefined : object(p.outputSchema);
-    const tier =
-      optional(p.serviceTierForTurn) ??
-      optional(p.serviceTier) ??
-      options.serviceTier;
+    const previousTier =
+      "serviceTier" in p ? changes.tier : options.serviceTier;
+    const tier = optional(p.serviceTierForTurn) ?? previousTier;
     const current = turn(randomUUIDv7(), optional(p.clientTurnId) ?? null);
-    await this.access(p);
-    const previousTier = options.serviceTier;
+    await this.access(p, false, selected);
     options.model = history.meta.model = model;
     options.effort = effort;
     options.schema = schema;
     options.serviceTier = tier;
-    if (record(p.collaborationMode))
-      options.planMode = p.collaborationMode.mode === "plan";
+    if (changes.summary) c.reasoning_summary = changes.summary;
+    if (changes.plan !== undefined) options.planMode = changes.plan;
     this.ui.input = input;
     this.ui.active = current;
     const controller = new AbortController();
@@ -389,6 +498,7 @@ export class Session {
       }
     };
     return answer({ turn: current }, () => {
+      if (before) this.#notifySettings(before);
       this.#job = execute()
         .catch((e) => this.ui.notice(errorText(e)))
         .finally(() => {
@@ -398,8 +508,11 @@ export class Session {
     });
   }
   async review(p: Dict) {
-    if (this.agent.state.options.isolated)
-      throw new RpcError(-32600, "review unavailable on isolated threads");
+    if (
+      this.agent.state.options.isolated ||
+      this.agent.state.options.noEnvironment
+    )
+      throw new RpcError(-32600, "review requires an execution environment");
     await this.ready();
     if (p.delivery != null && p.delivery !== "inline")
       throw Error("only inline review delivery is supported");

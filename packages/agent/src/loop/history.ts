@@ -28,6 +28,7 @@ import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
 
 interface Meta {
+  no_environment?: boolean;
   dynamic_tools?: import("@codex-v2/DynamicToolSpec").DynamicToolSpec[];
   id: string;
   cwd: string;
@@ -430,6 +431,7 @@ export class History {
             memory_mode: previous.memory_mode,
             memory_scope: previous.memory_scope,
             dynamic_tools: previous.dynamic_tools,
+            no_environment: previous.no_environment,
             forked_from_id: previous.id,
           },
           save ? path : undefined,
@@ -609,6 +611,15 @@ export class History {
         await directory.close();
       }
     }
+  }
+
+  async selectEnvironment(disabled: boolean) {
+    if (disabled === !!this.meta.no_environment) return;
+    const next = { ...this.meta, no_environment: disabled || undefined };
+    if (this.#path && this.#file) {
+      const [, ...rows] = await readRows(this.#path);
+      await this.#replace(rows, next);
+    } else Object.assign(this.meta, next);
   }
 
   async name(value: string) {

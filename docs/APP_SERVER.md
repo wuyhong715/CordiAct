@@ -34,6 +34,21 @@
 
 规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
 
+## 选择执行环境
+
+启用 `capabilities.experimentalApi` 后，可在 `thread/start`、`turn/start` 和空闲线程的 `thread/settings/update` 请求中使用 `environments`。支持空数组或单个 `local` 环境。`cwd` 要与线程目录一致，目录变更需新建线程。环境内指定的 `runtimeWorkspaceRoots` 优先，省略时使用该目录。模型和客户端仍须遵守沙盒和审批策略。
+
+```jsonl
+{"id":4,"method":"thread/settings/update","params":{"threadId":"THREAD_ID","environments":[]}}
+{"id":5,"method":"thread/settings/update","params":{"threadId":"THREAD_ID","environments":[{"environmentId":"local","cwd":"/home/me/project"}],"model":"gpt-5.5","effort":"high"}}
+```
+
+空数组关闭执行环境。命令、进程输入、补丁和本机图片工具仍可出现在目录中，调用时直接返回未选择环境。上下文省略工作目录、文件系统、项目指令和项目技能，用户级指令仍然生效。`instructionSources` 列出实际选中的指令文件。已保存会话重新打开时保留关闭状态。在 `turn/start` 中重新指定 `cwd` 或工作区目录会选择本机环境。仅清空 `runtimeWorkspaceRoots` 保留本机工具。
+
+已加载的会话历史、用户配置的 MCP 服务和客户端动态工具仍可包含外部信息。需要全新临时会话且只允许客户端工具时请使用 `isolatedDynamicTools`。
+
+`thread/settings/update` 还可更新 `model`、`effort`、`summary`、`serviceTier`、协作模式和权限。当前实现要求没有活动回合，拒绝并发更改。生效后使用 `thread/settings/updated` 读取设置快照。
+
 ## 文件差异
 
 `item/started` 的 `fileChange` 展示提议的改动。应用补丁后，`item/completed` 按文件报告状态与改动。编辑器可用 `turn/diff/updated` 接收当前回合的完整统一差异，按 `threadId` 和 `turnId` **替换**上一次显示的文本。收到空字符串时清除预览。成功回合结束前可能再次收到最后一份非空差异。
@@ -95,6 +110,7 @@
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
 | 历史与归档 | `thread/items/list`、`thread/name/set`、`thread/revert`、`thread/archive`、`thread/unarchive` |
 | 生成与补充指令 | `turn/start`、`turn/steer`、`turn/interrupt`、`thread/compact/start` |
+| 环境与设置 | `thread/settings/update`、`thread/settings/updated`、本地和空环境选择 |
 | 文件改动 | `turn/diff/updated`、`item/fileChange/requestApproval` |
 | 代码审查 | `review/start`，支持 `inline` |
 | 目标 | `thread/goal/get`、`thread/goal/set`、`thread/goal/clear` |

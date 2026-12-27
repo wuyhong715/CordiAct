@@ -306,8 +306,19 @@ impl Settings {
                 "never"
             });
         validate_approval(approval)?;
-        let trusted = c["projects"][root.to_string_lossy().as_ref()]["trust_level"].as_str()
-            == Some("trusted");
+        // Match the exact cwd first, then the nearest repository, as in
+        // codex-config. A nested repository must not inherit outer trust.
+        let projects = codex_config::config_toml::ConfigToml {
+            projects: serde_json::from_value(c["projects"].clone())
+                .context("invalid project trust settings")?,
+            ..Default::default()
+        };
+        let repo = root
+            .ancestors()
+            .find(|path| path.join(".git").symlink_metadata().is_ok());
+        let trusted = projects
+            .get_active_project(root, repo)
+            .is_some_and(|p| p.is_trusted());
         let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
         let skills: Option<codex_config::types::SkillsConfig> =
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;

@@ -52,6 +52,7 @@ type Receiver = (
 ) => Promise<Response>;
 type Reply = { resolve: (result: Dict) => void; reject: (e: Error) => void };
 export class Connection {
+  experimental = false;
   #outstanding = new Map<Id, Reply>();
   #next = 0;
   #closed = false;
