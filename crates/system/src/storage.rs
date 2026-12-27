@@ -170,7 +170,13 @@ pub(super) fn read_layer(path: &Path) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value> {
+pub fn edit(
+    home: &Path,
+    root: &Path,
+    main: Option<&Path>,
+    method: &str,
+    args: Value,
+) -> Result<Value> {
     // The directory remains stable while the config inode changes at commit.
     let dir = File::open(home)?;
     dir.try_lock().context("configuration is being edited")?;
@@ -182,7 +188,7 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
     let mut result = Value::Null;
     match method {
         "config/batch" => {
-            result = crate::config::document::batch(home, root, &mut doc, &args)?;
+            result = crate::config::document::batch(home, root, main, &mut doc, &args)?;
             if result.get("failure").is_some() {
                 return Ok(result);
             }
@@ -217,7 +223,7 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
                 let table: toml::Table = toml::from_str(&text)?;
                 let config = serde_json::to_value(table)?;
                 let cwd = args["cwd"].as_str().map(Path::new).unwrap_or(root);
-                match crate::config::trust(&config, cwd, args["main"].as_str().map(Path::new))? {
+                match crate::config::trust(&config, cwd, main)? {
                     Some(false) => bail!("project is marked as untrusted"),
                     Some(true) => return Ok(Value::Null),
                     None => {}

@@ -24,10 +24,71 @@ interface CellEvent {
   input: unknown;
   text: string;
   url: string;
+  detail: string;
   key: string;
   json: string;
   delay: number;
   error: string;
+}
+// utils/audio/src/wav.rs measures complete frames in the bytes available,
+// even when a streaming WAV overstates its data chunk size.
+function shortWav(bytes: Buffer) {
+  if (
+    bytes.toString("ascii", 0, 4) !== "RIFF" ||
+    bytes.toString("ascii", 8, 12) !== "WAVE"
+  )
+    return false;
+  let rate = 0,
+    align = 0;
+  for (let i = 12; i + 8 <= bytes.length;) {
+    const tag = bytes.toString("ascii", i, i + 4);
+    const size = bytes.readUInt32LE(i + 4);
+    const chunk = bytes.subarray(i + 8, i + 8 + size);
+    if (tag === "fmt ") {
+      if (chunk.length < 14) return false;
+      let encoding = chunk.readUInt16LE(0);
+      if (encoding === 0xfffe) {
+        if (
+          chunk.subarray(26, 40).toString("hex") !==
+          "000000001000800000aa00389b71"
+        )
+          return false;
+        encoding = chunk.readUInt16LE(24);
+      }
+      if (encoding !== 1 && encoding !== 3) return false;
+      rate = chunk.readUInt32LE(4);
+      align = chunk.readUInt16LE(12);
+      if (!rate || !align) return false;
+    } else if (tag === "data") {
+      return rate > 0 && Math.floor(chunk.length / align) / rate < 0.025;
+    }
+    i += 8 + size + (size % 2);
+  }
+  return false;
+}
+function mediaOutput({ method, url, detail }: CellEvent): Content {
+  // Validate the message at the host boundary too. A cell can replace its
+  // intrinsics and bypass validation performed by JS inside the guest.
+  const image = method === "image";
+  const match = image
+    ? /^data:(?:image\/(?:jpe?g|png|webp|gif)|application\/octet-stream);base64,([\da-z+/]+={0,2})$/i
+    : /^data:(?:audio\/[\w.+-]+|application\/octet-stream);base64,([\da-z+/]+={0,2})$/i;
+  const payload =
+    typeof url === "string" &&
+    url.length <= 24 * 1024 * 1024 &&
+    match.exec(url)?.[1];
+  if (!payload || payload.replace(/=+$/, "").length % 4 === 1)
+    throw Error("invalid inline media");
+  if (image) {
+    if (!["auto", "low", "high", "original"].includes(detail))
+      throw Error("invalid image detail");
+    return { type: "input_image", image_url: url, detail };
+  }
+  if (shortWav(Buffer.from(payload, "base64")))
+    return text(
+      "Audio output omitted because the clip is shorter than 25 ms; use a longer clip.",
+    );
+  return { type: "input_audio", audio_url: url };
 }
 const workerUrl = new URL(
   import.meta.url.endsWith("code.ts")
@@ -91,7 +152,8 @@ class Cell {
         this.#output.push(text(e.text));
         break;
       case "image":
-        this.#output.push({ type: "input_image", image_url: e.url });
+      case "audio":
+        this.#output.push(mediaOutput(e));
         break;
       case "notify":
         this.#output.push(text(e.text));

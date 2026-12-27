@@ -209,8 +209,11 @@ export default {
         with Api(model([function("view_image","image",path="pixel.png")])) as api:
             path=api.ws/"pixel.png"
             path.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-            api.run(BIN,*DEFAULT_ARGS,"-i",str(path),"image")
-            value=api.requests[0]["input"][-1]["content"][0]
+            api.run(BIN,*DEFAULT_ARGS,"image","-i",str(path))
+            parts=api.requests[0]["input"][-1]["content"]
+            self.assertEqual(parts[0]["text"], f'<image name=[Image #1] path="{path}">')
+            self.assertEqual([p["text"] for p in parts[2:]],["</image>","image"])
+            value=parts[1]
             self.assertTrue(value["image_url"].startswith("data:image/png;base64,"))
             self.assertEqual(outputs(api.requests[-1])[0][0]["type"],"input_image")
 

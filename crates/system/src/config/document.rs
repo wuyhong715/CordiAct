@@ -197,6 +197,7 @@ fn reconcile(table: &mut Table, old: &toml::Table, new: &toml::Table) -> Result<
 fn prepare(
     home: &Path,
     root: &Path,
+    main: Option<&Path>,
     doc: &mut DocumentMut,
     args: &Value,
     user: &Toml,
@@ -214,6 +215,7 @@ fn prepare(
     let preview = Settings::build(
         home,
         root,
+        main,
         serde_json::from_value(args["init"].clone())?,
         serde_json::to_value(&next)?,
     )?;
@@ -234,6 +236,7 @@ fn prepare(
 pub(crate) fn batch(
     home: &Path,
     root: &Path,
+    main: Option<&Path>,
     doc: &mut DocumentMut,
     args: &Value,
 ) -> Result<Value> {
@@ -249,6 +252,6 @@ pub(crate) fn batch(
         return Ok(json!({"failure":"configVersionConflict"}));
     }
     // Do not echo rejected values into JSON-RPC errors.
-    Ok(prepare(home, root, doc, args, &original)
+    Ok(prepare(home, root, main, doc, args, &original)
         .unwrap_or_else(|_| json!({"failure":"configValidationError"})))
 }

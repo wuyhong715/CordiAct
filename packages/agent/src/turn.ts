@@ -55,6 +55,7 @@ export class Turn {
   initial?: InputItem;
   auxiliary?: import("./loop/user-shell.ts").AuxiliaryCommands;
   explicitSkills: import("./types.ts").SkillSelection[] = [];
+  inspecting = false;
   currentInputs = 1;
   router!: Router;
   context: InputItem[] = [];

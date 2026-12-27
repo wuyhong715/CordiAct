@@ -17,8 +17,48 @@ import {
   type InputItem,
   type Dict,
 } from "../types.ts";
+import { text } from "./context.ts";
 import { normalize } from "./history.ts";
 import { websocketFrame, forgetResponse } from "./continuation.ts";
+
+// core/src/client_common.rs::normalize_image_details. Always transform
+// copies, since a later turn may select a different model for this history.
+function forProvider(item: InputItem, model: Turn["model"]): InputItem {
+  const key =
+    item.type === "message"
+      ? "content"
+      : item.type === "function_call_output" ||
+          item.type === "custom_tool_call_output"
+        ? "output"
+        : undefined;
+  const parts = key ? item[key] : undefined;
+  if (
+    !key ||
+    !Array.isArray(parts) ||
+    !parts.some((p) => p?.type === "input_image" || p?.type === "input_audio")
+  )
+    return item;
+  return {
+    ...item,
+    [key]: parts.map((part) => {
+      if (
+        part?.type === "input_audio" &&
+        !model.input_modalities.includes("audio")
+      )
+        return text(
+          "audio content omitted because you do not support audio input",
+        );
+      if (part?.type !== "input_image") return part;
+      if (model.use_responses_lite) {
+        const { detail: _, ...rest } = part;
+        return rest;
+      }
+      if (part.detail === "original" && !model.supports_image_detail_original)
+        return { ...part, detail: "high" };
+      return part;
+    }),
+  };
+}
 
 export function modelRequest(
   turn: Turn,
@@ -76,7 +116,9 @@ export function modelRequest(
   return {
     model: options.model,
     stream: true,
-    input: [...preamble, ...context, ...normalize(input)],
+    input: [...preamble, ...context, ...normalize(input)].map((item) =>
+      forProvider(item, model),
+    ),
     ...(turn.code ? {} : { tools }),
     tool_choice: "auto",
     parallel_tool_calls: !turn.code && model.supports_parallel_tool_calls,

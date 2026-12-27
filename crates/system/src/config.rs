@@ -382,8 +382,9 @@ impl Settings {
             crate::storage::edit(
                 home,
                 repository(root).unwrap_or(root),
+                main,
                 "config/trust",
-                json!({"trusted":true,"only_if_unset":true,"cwd":root,"main":main}),
+                json!({"trusted":true,"only_if_unset":true,"cwd":root}),
             )?;
         }
         Ok(settings)

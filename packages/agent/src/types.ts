@@ -7,6 +7,8 @@ export type Dict = Record<string, unknown>;
 export type Content =
   | { type: "input_text" | "output_text"; text: string }
   | { type: "input_image"; image_url: string; detail?: string }
+  | { type: "input_image"; file_id: string; detail?: string }
+  | { type: "input_audio"; file_id: string }
   | { type: "input_audio"; audio_url: string };
 export type InputItem = Dict & {
   type: string;

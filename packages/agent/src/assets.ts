@@ -7,6 +7,8 @@ export interface Model {
   slug: string;
   synthetic?: boolean;
   supports_search_tool?: boolean;
+  supports_image_detail_original?: boolean;
+  use_responses_lite?: boolean;
   include_skills_usage_instructions?: boolean;
   default_reasoning_summary?: string;
   web_search_tool_type?: "text" | "text_and_image";
@@ -98,6 +100,7 @@ export function modelInfo(slug: string): Model {
   return {
     slug,
     synthetic: true,
+    include_skills_usage_instructions: false,
     display_name: slug,
     description: "",
     visibility: "none",

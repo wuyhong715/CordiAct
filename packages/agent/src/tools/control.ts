@@ -216,7 +216,9 @@ export function controlTools(turn: Turn): Definition[] {
       continue;
     if (
       ns.name === "goals" &&
-      (turn.settings.features?.goals === false || turn.state.path !== "/root")
+      (turn.inspecting ||
+        turn.settings.features?.goals === false ||
+        turn.state.path !== "/root")
     )
       continue;
     for (const original of ns.tools!) {

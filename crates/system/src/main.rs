@@ -115,7 +115,12 @@ impl Host {
         match req.method.as_str() {
             "config/read" => config::document::read(&self.home, &params),
             method @ ("config/mcp" | "config/trust" | "config/skill" | "config/batch") => {
-                storage::edit(&self.home, &self.root, method, params)
+                let main = if method == "config/batch" || method == "config/trust" {
+                    worktree::main_checkout(&self.root).await
+                } else {
+                    None
+                };
+                storage::edit(&self.home, &self.root, main.as_deref(), method, params)
             }
             "account/limits" => api::usage::read(&self.home, config).await,
             "memory/scope" => api::memory_scope(&self.home, config).await,
@@ -149,7 +154,9 @@ impl Host {
             "text/diff" => patch::lines(params).await,
             "patch/parse" => process::changes(self, config, params),
             "patch/apply" => process::apply(self, config, params).await,
-            "image/read" => process::image(self, config, params).await,
+            "image/read" | "audio/read" => {
+                process::attachment(self, config, params, req.method == "audio/read").await
+            }
             method if method.starts_with("worktree/") => {
                 let home = self.home.clone();
                 let cwd = self.root.clone();

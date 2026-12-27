@@ -243,12 +243,17 @@ export class Router {
       .replace(
         "fresh V8 isolate",
         "fresh, isolated QuickJS WebAssembly runtime",
-      )
-      .replace(/^.*(?:audio\(|generatedImage\().*\n/gm, "");
+      );
     const blocks: string[] = [];
     for (const part of parts) {
       const name = part.match(/^### `([^`]+)`/)?.[1];
-      if (name && byName.delete(name)) blocks.push(part);
+      if (name && byName.delete(name)) {
+        const block =
+          name === "clock__curr_time" || !byName.has("clock__curr_time")
+            ? part.replace(/\n+## clock\n[\s\S]*$/, "")
+            : part;
+        blocks.push(block);
+      }
     }
     for (const [name, spec] of byName)
       blocks.push(
@@ -260,7 +265,7 @@ export class Router {
           JSON.stringify(spec.parameters) +
           "\n",
       );
-    return intro + blocks.join("\n");
+    return (intro + blocks.join("")).trimEnd();
   }
   async nested(
     name: string,

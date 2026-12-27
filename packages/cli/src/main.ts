@@ -363,7 +363,7 @@ async function start(
     await checkout?.bind(current);
     if (args.route === "debug prompt-input") {
       const input = await current.promptInput(
-        (args.words[1] ?? "").replace(/\r\n?/g, "\n"),
+        args.words[1]?.replace(/\r\n?/g, "\n"),
         v.image ?? [],
         signal,
       );

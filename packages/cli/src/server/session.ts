@@ -17,12 +17,11 @@ import {
   errorText,
   string,
   integer,
-  text,
+  resolveContent,
   addUsage,
   zeroUsage,
   type Dict,
   type PermissionChange,
-  type Content,
   type Settings,
   type Resume,
 } from "@cordiact/agent";
@@ -59,17 +58,47 @@ export function inputItems(raw: unknown): UserInput[] {
           name: string(value.name),
           path: string(value.path),
         };
+      case "localAudio":
+        return { type: "localAudio", path: string(value.path) };
       case "localImage":
-        return { type: "localImage", path: string(value.path) };
+      case "audio":
       case "image": {
+        const detail = optional(value.detail);
+        if (
+          detail !== undefined &&
+          detail !== "auto" &&
+          detail !== "low" &&
+          detail !== "high" &&
+          detail !== "original"
+        )
+          throw Error("invalid image detail");
+        if (value.type === "localImage")
+          return { type: "localImage", path: string(value.path), detail };
+        if (value.fileId != null) {
+          const fileId = string(value.fileId);
+          if (value.url != null || !fileId.trim())
+            throw Error("expected a single media reference");
+          return value.type === "image"
+            ? { type: "image", fileId, detail }
+            : { type: "audio", fileId };
+        }
         const url = string(value.url);
+        if (value.type === "audio") {
+          if (
+            !/^data:audio\/(wav|mpeg|mp4|webm|ogg);base64,[a-zA-Z0-9+\/=]+$/.test(
+              url,
+            )
+          )
+            throw Error("expected inline audio");
+          return { type: "audio", url };
+        }
         if (
           !/^data:image\/(jpeg|jpg|png|webp|gif);base64,[a-zA-Z0-9+\/=]+$/.test(
             url,
           )
         )
           throw Error("expected an inline image");
-        return { type: "image", url };
+        return { type: "image", url, detail };
       }
       default:
         throw Error("unsupported input type");
@@ -352,23 +381,6 @@ export class Session {
         }
       : payload;
   }
-  async #read(input: UserInput[], signal: AbortSignal) {
-    const items: Content[] = [];
-    for (const item of input) {
-      if (item.type === "text") items.push(text(item.text));
-      if (item.type === "image" && "url" in item)
-        items.push({ type: "input_image", image_url: item.url });
-      if (item.type === "localImage") {
-        const image = await this.system.call<{ url: string }>(
-          "image/read",
-          { path: item.path },
-          signal,
-        );
-        items.push({ type: "input_image", image_url: image.url });
-      }
-    }
-    return items;
-  }
   async ready() {
     if (this.ui.active || this.#assessing)
       throw new RpcError(-32600, "thread already has an active turn");
@@ -503,7 +515,9 @@ export class Session {
     const selected = await this.#selection(p);
     if (
       (options.isolated || (selected?.disabled ?? options.noEnvironment)) &&
-      input.some((i) => i.type !== "text" && i.type !== "image")
+      input.some(
+        (i) => i.type !== "text" && i.type !== "image" && i.type !== "audio",
+      )
     )
       throw new RpcError(
         -32600,
@@ -538,7 +552,12 @@ export class Session {
     const from = this.ui.turns.length;
     const execute = async () => {
       try {
-        const content = await this.#read(input, controller.signal);
+        const { content } = await resolveContent(
+          this.system,
+          options.model,
+          input,
+          controller.signal,
+        );
         await this.agent.runContent(
           content,
           controller.signal,

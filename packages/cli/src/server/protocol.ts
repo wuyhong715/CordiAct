@@ -342,7 +342,17 @@ export function replay(saved: SavedTurn): Turn {
         if (part.type === "input_text")
           content.push({ type: "text", text: part.text, text_elements: [] });
         if (part.type === "input_image")
-          content.push({ type: "image", url: part.image_url });
+          content.push(
+            "file_id" in part
+              ? { type: "image", fileId: part.file_id }
+              : { type: "image", url: part.image_url },
+          );
+        if (part.type === "input_audio")
+          content.push(
+            "file_id" in part
+              ? { type: "audio", fileId: part.file_id }
+              : { type: "audio", url: part.audio_url },
+          );
       }
       t.items.push({ type: "userMessage", id: key, clientId: null, content });
     } else if (item.role === "assistant") {

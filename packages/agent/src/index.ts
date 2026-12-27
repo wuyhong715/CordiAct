@@ -1,3 +1,6 @@
+import { resolveContent } from "./loop/user-input.ts";
+export { resolveContent };
+import { promptItems } from "./loop/prompt-debug.ts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUIDv7 } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -356,36 +359,41 @@ export class Agent {
       this.#busy = false;
     }
   }
-  async #userInput(prompt: string, images: string[], signal: AbortSignal) {
+  async #userInput(
+    prompt: string | undefined,
+    images: string[],
+    signal: AbortSignal,
+  ) {
     if (this.state.options.noEnvironment && images.length)
       throw Error("No execution environment is selected for this turn.");
-    const content: Content[] = [];
-    for (const path of images) {
-      const image = await this.state.system.call<{ url: string }>(
-        "image/read",
-        { path },
-        signal,
-      );
-      content.push({ type: "input_image", image_url: image.url });
-    }
-    if (prompt) content.push(text(prompt));
-    return content;
+    return resolveContent(
+      this.state.system,
+      this.state.options.model,
+      [
+        ...images.map((path) => ({ type: "localImage" as const, path })),
+        ...(prompt === undefined
+          ? []
+          : [{ type: "text" as const, text: prompt, text_elements: [] }]),
+      ],
+      signal,
+    );
   }
-  // Like core/src/prompt_debug.rs this captures the step context without
-  // sampling, starting a turn or injecting skill bodies for the prompt.
-  async promptInput(prompt: string, images: string[], signal: AbortSignal) {
+
+  // No turn, model sample or skill invocation during a prompt inspection.
+  async promptInput(
+    prompt: string | undefined,
+    images: string[],
+    signal: AbortSignal,
+  ) {
     return this.#run(signal, async (turn) => {
-      const content = await this.#userInput(prompt, images, signal);
-      await prepare(turn);
-      const items = turn.context.slice(1);
-      if (content.length)
-        items.push({
-          type: "message",
-          role: "user",
-          id: "msg_" + randomUUIDv7(),
-          content,
-        });
-      return items;
+      const input = await this.#userInput(prompt, images, signal);
+      turn.inspecting = true;
+      try {
+        await prepare(turn);
+        return promptItems(turn, input);
+      } finally {
+        await turn.router?.close();
+      }
     });
   }
   async run(
@@ -395,7 +403,7 @@ export class Agent {
     turnId?: string,
   ) {
     return this.runContent(
-      await this.#userInput(prompt, images, signal),
+      (await this.#userInput(prompt || undefined, images, signal)).content,
       signal,
       turnId,
     );

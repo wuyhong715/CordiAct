@@ -608,12 +608,42 @@ pub async fn match_text(host: &Host, config: &Settings, params: Value) -> Result
     ))
 }
 
-pub async fn image(host: &Host, config: &Settings, params: Value) -> Result<Value> {
-    let path = host
-        .root
-        .join(params["path"].as_str().context("missing image path")?)
-        .canonicalize()?;
+// Adapted from user-input/src/local_media.rs. Read the validated descriptor
+// once and cap the bytes again after opening, including files that grow.
+pub async fn attachment(
+    host: &Host,
+    config: &Settings,
+    params: Value,
+    audio: bool,
+) -> Result<Value> {
+    use codex_protocol::models::MAX_PROMPT_AUDIO_INPUT_BYTES;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let selected = Path::new(params["path"].as_str().context("missing attachment path")?);
+    let mime = if audio {
+        Some(
+            match selected
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "wav" => "audio/wav",
+                "mp3" => "audio/mpeg",
+                "m4a" => "audio/mp4",
+                "webm" => "audio/webm",
+                "ogg" => "audio/ogg",
+                _ => bail!("unsupported audio format"),
+            },
+        )
+    } else {
+        None
+    };
+    let path = host.root.join(selected).canonicalize()?;
     let original = params["detail"] == "original";
+    let user = params["user_input"] == true;
     let profile = if params["review_only"] == true {
         crate::permissions::reviewer(host, config)?
     } else {
@@ -621,20 +651,46 @@ pub async fn image(host: &Host, config: &Settings, params: Value) -> Result<Valu
     };
     let fs = profile.file_system_sandbox_policy();
     if !fs.can_read_local_path_with_cwd(&path, &host.root) {
-        bail!("image path is outside permitted read roots");
+        bail!("attachment path is outside permitted read roots");
     }
-    let metadata = tokio::fs::metadata(&path).await?;
-    ensure!(
-        metadata.is_file() && metadata.len() <= 20 * 1024 * 1024,
-        "not a regular image or over 20 MiB"
-    );
+    let limit = if audio {
+        MAX_PROMPT_AUDIO_INPUT_BYTES
+    } else if user {
+        codex_utils_image::MAX_PROMPT_IMAGE_INPUT_BYTES
+    } else {
+        20 * 1024 * 1024
+    };
     tokio::task::spawn_blocking(move || {
+        let input = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)?;
+        let target = std::fs::read_link(format!("/proc/self/fd/{}", input.as_raw_fd()))?;
+        let metadata = input.metadata()?;
+        ensure!(
+            target == path && metadata.is_file(),
+            "not a regular attachment"
+        );
+        ensure!(
+            metadata.len() <= limit as u64,
+            "input exceeds {limit} bytes"
+        );
+        let mut bytes = Vec::new();
+        input.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= limit, "input exceeds {limit} bytes");
+        if let Some(mime) = mime {
+            return Ok(json!({"url":codex_utils_image::data_url_from_bytes(mime,&bytes)}));
+        }
         let mode = if original {
             PromptImageMode::ORIGINAL_DETAIL
         } else {
             PromptImageMode::HIGH_DETAIL
         };
-        let img = load_for_prompt_bytes(&path, std::fs::read(&path)?, mode)?;
+        let img = match load_for_prompt_bytes(&path, bytes, mode) {
+            Ok(img) => img,
+            Err(_) if user => return Ok(json!({"omitted":true})),
+            Err(error) => return Err(error.into()),
+        };
         let size = [img.width, img.height];
         Ok(json!({"url":img.into_data_url(),"size":size}))
     })

@@ -830,7 +830,9 @@ export class History {
               content: item.content?.map((part) =>
                 part.type === "input_image"
                   ? { type: part.type, image_url: "" }
-                  : part,
+                  : part.type === "input_audio"
+                    ? { type: part.type, audio_url: "" }
+                    : part,
               ),
             },
           });

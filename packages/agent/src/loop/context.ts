@@ -190,6 +190,8 @@ export function environment(c: Settings, disabled = false): string {
         entry("deny", xml(c.home)),
         "</file_system></permission_profile>",
       ].join("");
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timezone = zone === "UTC" ? "Etc/UTC" : zone;
   const date = new Date();
   const localDate = new Date(date.valueOf() - date.getTimezoneOffset() * 60000)
     .toISOString()
@@ -197,13 +199,13 @@ export function environment(c: Settings, disabled = false): string {
   if (disabled)
     return `<environment_context>
   <current_date>${localDate}</current_date>
-  <timezone>${Intl.DateTimeFormat().resolvedOptions().timeZone}</timezone>
+  <timezone>${timezone}</timezone>
 </environment_context>`;
   return `<environment_context>
   <cwd>${root}</cwd>
   <shell>${xml(basename(c.shell))}</shell>
   <current_date>${localDate}</current_date>
-  <timezone>${Intl.DateTimeFormat().resolvedOptions().timeZone}</timezone>
+  <timezone>${timezone}</timezone>
   <filesystem>${roots}${fs}</filesystem>
 </environment_context>`;
 }
@@ -228,13 +230,13 @@ export async function initialContext(
     c.skills?.include_instructions === false ? [] : await skills(c, dirs);
   const base = baseInstructions(c, options, model);
   const parts = [];
+  if (c.instructions) parts.push(text(c.instructions));
   const rows = catalog(list, c, model);
   if (rows) parts.push(text(rows));
   const permissions = permissionText(c, options, model);
   if (permissions) parts.push(text(permissions));
   const mode = collaboration(c, options, model);
   if (mode) parts.push(text(mode));
-  if (c.instructions) parts.push(text(c.instructions));
   return [
     message("developer", text(base)),
     message("developer", ...parts),

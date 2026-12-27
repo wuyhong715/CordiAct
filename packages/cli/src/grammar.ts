@@ -224,15 +224,11 @@ export function tokens(argv: string[]) {
           target.push(...(name === "image" ? value.split(",") : [value]));
           if (
             name === "image" &&
-            (!route.startsWith("exec") || route === "exec") &&
-            route !== "debug prompt-input"
+            route !== "exec resume" &&
+            route !== "exec fork" &&
+            !(long && eq !== -1)
           ) {
-            while (
-              i + 1 < argv.length &&
-              !argv[i + 1]!.startsWith("-") &&
-              (route === "" ||
-                /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(argv[i + 1]!))
-            )
+            while (i + 1 < argv.length && !argv[i + 1]!.startsWith("-"))
               target.push(...argv[++i]!.split(","));
           }
         } else flags[name] = value;
