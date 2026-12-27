@@ -64,6 +64,10 @@ function stringConstant(source, name) {
     throw Error("invalid release text " + name);
   return value;
 }
+prompts["recap/prefix"] = stringConstant(
+  await upstream("context-fragments/src/recap_prompt.rs"),
+  "PROMPT_PREFIX",
+);
 prompts["collaboration/implement"] = stringConstant(
   await upstream("tui/src/chatwidget/plan_implementation.rs"),
   "PLAN_IMPLEMENTATION_CODING_MESSAGE",

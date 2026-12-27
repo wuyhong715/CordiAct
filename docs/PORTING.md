@@ -43,6 +43,7 @@ cordiact (Rust 启动器)
 | `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
 | `thread-store/src/local/paginated_fork.rs`、`core/src/thread_rollout_truncation.rs` | [fork.ts](../packages/agent/src/loop/fork.ts) | 按回合定位到原始记录，选择模型和编辑器共同使用的前缀 |
 | `protocol/src/turn_input.rs`、`core/src/session/inject.rs` | [injection.ts](../packages/agent/src/loop/injection.ts)、[history.ts](../packages/agent/src/loop/history.ts) | TS 按批校验并持久化客户端历史，压缩和代理继承按条目选择内容 |
+| `tui/src/app/{recap,recap_history}.rs`、`tui/src/temporary_structured_request.rs` | [recap.ts](../packages/agent/src/loop/recap.ts)、[structured.ts](../packages/agent/src/loop/structured.ts) | 使用官方回顾指令与字节预算，TS 选择可见记录，临时请求禁用工具与持久化 |
 | `tui/src/app/working_directory.rs`、`tui/src/chatwidget/working_directory.rs` | [directory.ts](../packages/cli/src/directory.ts) | 切换宿主工作目录，核对基础权限，保留原会话并在目标目录创建分支 |
 | `context-fragments/src/side_conversation.rs`、`tui/src/app_server_session.rs` | [side.ts](../packages/agent/src/loop/side.ts)、[screen.ts](../packages/cli/src/tui/screen.ts) | 复用原版指令和历史分界。TS 隔离临时旁聊的上下文、输入队列与工具状态 |
 | `core/src/tasks/user_shell.rs`、`core/src/context/user_shell_command.rs` | [user-shell.ts](../packages/agent/src/loop/user-shell.ts)、[session.ts](../packages/cli/src/server/session.ts) | TS 分配独立或随回合运行的用户命令，Rust 单独启动本地进程。输出按原版上下文格式进入下一次采样 |
@@ -92,10 +93,12 @@ cordiact (Rust 启动器)
 30. `tests/forks.py` 对照官方完整和指定回合的分叉、活动回合状态、实验权限和错误响应。检查压缩前的截断、重新加载和二次分叉。
 31. `tests/directory.py` 检查当前目录、命令与写入范围、项目指令重新加载、额外目录、切换取消和两侧恢复。
 32. `tests/user_shell.py` 对照直接命令的退出码、事件、上下文及回合归属，验证手动确认、迟到的答复、中断、超时、沙盒隔离和恢复。
-33. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+33. `tests/recap.py`、`recap.test.ts` 对照原版回顾提示词、近期对话边界、中文和表情的截断、项目上下文隔离、非法输出和取消。
+34. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
+- `/recap` 由用户手动触发，不会因为终端失焦而自动产生请求。一次临时请求最多等待 30 秒，回复上限 8 KiB，额外的工具调用直接拒绝。暂未接入原版失焦后的自动回顾和自动命名。
 - `!` 和 `thread/shellCommand` 按原版在模型沙盒外执行用户命令。终端增加单独的手动确认，编辑器须自行确认。保留本项目的进程环境过滤和执行规则，最多并发 8 条辅助命令，收集前 1 MiB 输出，超时与中断返回简短错误。与原版的 shell 快照和输出截断细节有差异。
 - 终端把已批准方案带到新会话时使用原版的正文分片路径，不另写本机附件。超出预算时保留原会话，不截断方案。编辑器支持传入已有附件路径。
 - `/cd` 只处理本地可保存会话。未受信任的新目录需要手动确认，确认后项目指令仍关闭。可用 `/trust` 单独调整。尚未接入托管工作树。

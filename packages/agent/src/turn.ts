@@ -92,6 +92,7 @@ export class Turn {
   }
   get code() {
     return (
+      !this.options.structured &&
       !this.options.reviewerFor &&
       this.options.memoryFor !== "extraction" &&
       this.model.tool_mode === "code_mode_only"

@@ -30,6 +30,7 @@ import {
 } from "./loop/user-shell.ts";
 import { approvedPlan } from "./loop/approved-plan.ts";
 export { InvalidPlan } from "./loop/approved-plan.ts";
+import { recap } from "./loop/recap.ts";
 import { temporarySide } from "./loop/side.ts";
 import { AgentGroup, agentTools, closeSessions } from "./tools/agents.ts";
 import { controlTools, continuation, userGoal } from "./tools/control.ts";
@@ -85,6 +86,7 @@ export function defaults() {
   plugins.provide("recorded-review", recordedReview);
   plugins.provide("review", reviewTask);
   plugins.provide("side", temporarySide);
+  plugins.provide("recap", recap);
   plugins.provide("approved-plan", approvedPlan);
   plugins.provide("user-shell", userShell);
   plugins.provide("memories", startMemories);
@@ -235,6 +237,9 @@ export class Agent {
       (turn) => turn.state.plugins.get("user-shell")(turn, request),
       turnId,
     );
+  }
+  async recap(signal: AbortSignal) {
+    return this.#run(signal, (turn) => this.state.plugins.get("recap")(turn));
   }
   async preparePlan(markdown: string, path?: string) {
     if (this.#busy) throw Error("a turn is already active");

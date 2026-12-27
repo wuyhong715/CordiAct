@@ -77,7 +77,7 @@ export class Screen extends Terminal {
   #nextInput?: (s?: string) => void;
   #dialog?: Dialog;
   #viewer?: { pager: DiffPager | AgentPane; done: () => void };
-  #readingDiff?: AbortController;
+  #reading?: AbortController;
   #questions = Promise.resolve();
   #popupIndex = 0;
   #dismissed = false;
@@ -114,7 +114,7 @@ export class Screen extends Terminal {
     this.#nextInput?.();
     this.#dialog?.done();
     this.#viewer?.done();
-    this.#readingDiff?.abort();
+    this.#reading?.abort();
   };
   #resize = () => {
     this.#lastFrames = [];
@@ -353,9 +353,8 @@ export class Screen extends Terminal {
       } else if (pager.handle(key)) done();
       return;
     }
-    if (this.#readingDiff) {
-      if (key.name === "ctrl-c" || key.name === "escape")
-        this.#readingDiff.abort();
+    if (this.#reading) {
+      if (key.name === "ctrl-c" || key.name === "escape") this.#reading.abort();
       return;
     }
     let name = key.name;
@@ -698,17 +697,26 @@ export class Screen extends Terminal {
   override async command(agent: Agent, value: string, signal: AbortSignal) {
     const options = agent.state.options;
     const key = value.trim();
-    if (key === "/diff") {
-      this.#readingDiff = new AbortController();
-      this.#flash("读取工作区差异  ·  Esc 取消", 30000);
+    if (key === "/diff" || key === "/recap") {
+      this.#reading = new AbortController();
+      this.#flash(
+        key === "/diff"
+          ? "读取工作区差异  ·  Esc 取消"
+          : "正在生成回顾  ·  Esc 取消",
+        30000,
+      );
       try {
         return await super.command(
           agent,
           value,
-          AbortSignal.any([signal, this.#readingDiff.signal]),
+          AbortSignal.any([signal, this.#reading.signal]),
         );
+      } catch (error) {
+        if (!this.#reading.signal.aborted) throw error;
+        this.notice(key === "/diff" ? "已取消查看差异" : "已取消会话回顾");
+        return;
       } finally {
-        this.#readingDiff = undefined;
+        this.#reading = undefined;
         this.#flash("", 0);
       }
     }

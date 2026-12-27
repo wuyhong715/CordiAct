@@ -22,6 +22,7 @@ export interface Services {
   "recorded-review": typeof import("./loop/recorded-review.ts").recordedReview;
   "user-shell": typeof import("./loop/user-shell.ts").userShell;
   "approved-plan": typeof import("./loop/approved-plan.ts").approvedPlan;
+  recap: typeof import("./loop/recap.ts").recap;
   side: typeof import("./loop/side.ts").temporarySide;
   review: typeof import("./loop/review.ts").reviewTask;
   memories: typeof import("./memories/index.ts").startMemories;

@@ -173,6 +173,7 @@ jobs:
           python3 tests/integration.py
           python3 tests/tui.py
           python3 tests/side.py
+          python3 tests/recap.py
           python3 tests/directory.py
       - name: Assemble, verify and test offline installation
         run: |

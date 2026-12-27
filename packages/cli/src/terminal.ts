@@ -54,6 +54,7 @@ const slash = [
   "/resume",
   "/fork",
   "/compact",
+  "/recap",
   "/review",
   "/diff",
   "/skills",
@@ -89,6 +90,7 @@ export const hints = [
   ["/ps", "查看当前会话的后台终端"],
   ["/stop", "停止当前会话的后台终端（也可用 /clean）"],
   ["/compact", "压缩会话上下文"],
+  ["/recap", "让模型回顾近期进展，不改变对话上下文"],
   ["/new [名称]", "开始新对话"],
   ["/clear [名称]", "清屏并开始新对话，保留已保存的记录"],
   ["/rollout", "查看当前会话的日志路径"],
@@ -860,6 +862,16 @@ export class Terminal implements Interaction {
           this.notice(
             diff === null ? "当前目录不在 Git 工作区" : "工作区没有改动",
           );
+        break;
+      }
+      case "/recap": {
+        if (rest) throw Error("/recap 不接受额外参数");
+        const recap = await agent.recap(signal);
+        this.notice(
+          "会话回顾  " +
+            safe(recap.summary) +
+            (recap.next ? "\n下一步  " + safe(recap.next) : ""),
+        );
         break;
       }
       case "/compact":
