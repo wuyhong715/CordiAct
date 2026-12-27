@@ -16,7 +16,7 @@ import {
   writeFile,
   type FileHandle,
 } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import {
   isCall,
   record,
@@ -28,6 +28,14 @@ import {
   summaryParts,
   type Goal,
 } from "../types.ts";
+import {
+  externalHeader,
+  importedActivity,
+  importedItem,
+  userRow,
+  firstPrompt,
+  Rollout,
+} from "./rollout.ts";
 import { Receipts } from "./receipts.ts";
 import type { Injection, Retention } from "./injection.ts";
 import type { TurnPreferences } from "./preferences.ts";
@@ -66,8 +74,6 @@ export interface Summary extends Meta {
   path: string;
 }
 const fileName = /^rollout-[\dT-]+-([0-9a-f-]{36})\.jsonl$/;
-const row = (type: string, payload: unknown) =>
-  JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + "\n";
 const results = new Set([
   "function_call_output",
   "custom_tool_call_output",
@@ -179,7 +185,7 @@ async function repairTail(path: string, file: FileHandle) {
 }
 export async function readRows(
   path: string,
-  firstOnly = false,
+  limit: boolean | number = false,
 ): Promise<Dict[]> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   const rows: Dict[] = [];
@@ -197,13 +203,85 @@ export async function readRows(
       } catch {
         corrupt = true;
       }
-      if (firstOnly) break;
+      if (limit === true || (typeof limit === "number" && rows.length >= limit))
+        break;
     }
   } finally {
     await file.close();
   }
   return rows;
 }
+function importedModel(rows: Dict[]) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (!record(row.payload)) continue;
+    const p =
+      row.type === "turn_context"
+        ? row.payload
+        : row.type === "event_msg" &&
+            row.payload.type === "thread_settings_applied" &&
+            record(row.payload.thread_settings)
+          ? row.payload.thread_settings
+          : undefined;
+    if (typeof p?.model === "string" && /^[^\s\0]{1,256}$/.test(p.model))
+      return p.model;
+  }
+}
+
+// Keep the original rollout intact for other clients. When making a native
+// fork, retain display and response history without importing capabilities.
+function portable(rows: Dict[]) {
+  const out: Dict[] = [];
+  for (const row of rows) {
+    const p = row.payload;
+    if (!record(p)) continue;
+    if (row.type === "response_item") {
+      const payload = importedItem(row);
+      if (payload) out.push({ ...row, payload });
+    } else if (
+      row.type === "compacted" &&
+      Array.isArray(p.replacement_history)
+    ) {
+      const replacement = p.replacement_history.flatMap(
+        (item) => importedItem({ type: "response_item", payload: item }) ?? [],
+      );
+      out.push({
+        ...row,
+        payload: { message: p.message, replacement_history: replacement },
+      });
+    } else if (row.type === "event_msg") {
+      if (p.type === "task_started") {
+        const {
+          type,
+          turn_id,
+          started_at,
+          collaboration_mode_kind,
+          user_shell_command,
+        } = p;
+        out.push({
+          ...row,
+          payload: {
+            type,
+            turn_id,
+            started_at,
+            collaboration_mode_kind,
+            user_shell_command,
+          },
+        });
+      } else if (
+        [
+          "task_complete",
+          "turn_aborted",
+          "item_completed",
+          "token_count",
+        ].includes(String(p.type))
+      )
+        out.push(row);
+    } else if (row.type === "token_usage_record") out.push(row);
+  }
+  return out;
+}
+
 export async function listSessions(
   settings: Pick<Settings, "home" | "root">,
   limit = 20,
@@ -220,17 +298,49 @@ export async function listSessions(
     if (meta?.type !== "session_meta" || !record(meta.payload)) continue;
     const data = meta.payload;
     if (
-      data.originator !== "cordiact" ||
+      (data.originator !== "cordiact" && !externalHeader(data)) ||
+      data.creator_user_id != null ||
+      data.creator_account_id != null ||
       typeof data.cwd !== "string" ||
+      !isAbsolute(data.cwd) ||
+      data.cwd.includes("\0") ||
       (!allRoots && data.cwd !== settings.root) ||
       typeof data.id !== "string" ||
+      !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(data.id) ||
       !path.endsWith("-" + data.id + ".jsonl")
     )
       continue;
     const info = await stat(path).catch(() => undefined);
     if (!info) continue;
+    let selected = data as unknown as Meta;
+    if (data.originator !== "cordiact") {
+      const rows = await readRows(path, 32).catch(() => []);
+      if (!rows.length) continue;
+      selected = {
+        id: data.id,
+        cwd: data.cwd,
+        timestamp: String(data.timestamp),
+        source:
+          data.source === "exec"
+            ? "exec"
+            : data.source === "cli"
+              ? "cli"
+              : "appServer",
+        thread_source:
+          typeof data.thread_source === "string" ? data.thread_source : "user",
+        client: String(data.originator),
+        memory_mode: "disabled",
+        model_provider:
+          typeof data.model_provider === "string"
+            ? data.model_provider
+            : undefined,
+        model: importedModel(rows) ?? "",
+        title: firstPrompt(rows),
+        name: typeof data.name === "string" ? data.name : undefined,
+      };
+    }
     found.push({
-      ...(data as unknown as Meta),
+      ...selected,
       path,
       updatedAt: Math.floor(info.mtimeMs / 1000),
     });
@@ -379,9 +489,26 @@ function transcript(rows: Dict[]) {
   const contextual = new Set<string>();
   let current: SavedTurn | undefined;
   let input: InputItem | undefined;
+  let reviewInput = false;
   for (const row of rows) {
     const p = row.payload;
     if (!record(p)) continue;
+    if (
+      current &&
+      row.type === "token_usage_record" &&
+      record(p.turn_token_usage)
+    )
+      current.usage = p.turn_token_usage;
+    if (
+      current &&
+      row.type === "event_msg" &&
+      p.type === "item_completed" &&
+      record(p.item)
+    ) {
+      const item = importedActivity(p.item);
+      if (item)
+        (current.activities ??= []).push({ at: current.messages.length, item });
+    }
     if (current && row.type === "response_item" && p.type === "reasoning") {
       const parts = summaryParts(p as InputItem);
       if (parts.length)
@@ -426,6 +553,11 @@ function transcript(rows: Dict[]) {
     }
     if (row.type === "response_item" && p.type === "message") {
       if (typeof p.id === "string" && contextual.has(p.id)) continue;
+      if (p.role !== "assistant" && !userRow(row)) continue;
+      if (reviewInput && p.role === "user") {
+        reviewInput = false;
+        continue;
+      }
       if (current) current.messages.push(p as InputItem);
       else if (p.role === "user") input = p as InputItem;
     }
@@ -452,19 +584,22 @@ function transcript(rows: Dict[]) {
         current.error = interrupted;
         // Recovery writes the next input directly after the interrupted turn.
         if (
+          row.ordinal == null &&
           current.messages.at(-1)?.role === "user" &&
           current.messages.length > 1
         )
           input = current.messages.pop();
       }
       if (typeof p.user_shell_command === "string") input = undefined;
+      reviewInput =
+        typeof p.review_hint === "string" && row.ordinal != null && !input;
       if (typeof p.review_hint === "string")
         input = message("user", text("/review " + p.review_hint));
       current = {
         id: p.turn_id,
         messages: input ? [input] : [],
         start: at,
-        planMode: p.plan_mode === true,
+        planMode: p.plan_mode === true || p.collaboration_mode_kind === "plan",
       };
       turns.set(current.id, current);
       input = undefined;
@@ -475,7 +610,7 @@ function transcript(rows: Dict[]) {
     ) {
       current.end = at;
       if (p.type === "turn_aborted")
-        current.error = String(p.reason ?? interrupted);
+        current.error = String(p.detail ?? p.reason ?? interrupted);
       if (record(p.usage)) current.usage = p.usage;
       current = undefined;
     }
@@ -484,7 +619,12 @@ function transcript(rows: Dict[]) {
   return [...turns.values()];
 }
 export async function readTranscript(entry: Summary) {
-  return transcript(await readRows(entry.path));
+  const rows = await readRows(entry.path);
+  return transcript(
+    record(rows[0]?.payload) && externalHeader(rows[0].payload)
+      ? portable(rows)
+      : rows,
+  );
 }
 
 export interface Resume {
@@ -519,6 +659,8 @@ export class History {
     this.#activity.push(item);
   }
   #file?: FileHandle;
+  #rollout: Rollout;
+  #foreign?: Dict;
   #lease?: string;
   #forkRows?: Dict[];
   readonly #system: Requests;
@@ -608,6 +750,7 @@ export class History {
     this.#system = system;
     this.meta = meta;
     this.id = meta.id;
+    this.#rollout = new Rollout(meta.id);
     this.#path = path;
   }
   get persisted() {
@@ -666,7 +809,25 @@ export class History {
       if (!resume.fork && save) await history.#open(false);
       if (history.#file) await repairTail(oldPath, history.#file);
       const source = await readRows(oldPath);
-      const rows =
+      const header = source[0]?.payload;
+      if (
+        !record(header) ||
+        header.id !== previous.id ||
+        header.cwd !== previous.cwd ||
+        header.creator_user_id != null ||
+        header.creator_account_id != null ||
+        (header.originator !== "cordiact" && !externalHeader(header))
+      )
+        throw Error("session metadata changed during resume");
+      const foreign = externalHeader(header);
+      if (!resume.fork) {
+        for (const r of source) history.#rollout.observe(r);
+        if (foreign) {
+          history.#foreign = header;
+          history.meta.model = importedModel(source) ?? history.meta.model;
+        }
+      }
+      let rows =
         resume.fork && resume.boundary
           ? forkPrefix(source, resume.boundary)
           : source;
@@ -692,6 +853,7 @@ export class History {
             },
           });
       }
+      if (foreign) rows = portable(rows);
       history.#restore(rows);
       if (resume.boundary && !history.savedTurns.length)
         history.meta.title = undefined;
@@ -774,8 +936,12 @@ export class History {
           record(p.goal) && p.goal.threadId === this.id
             ? (p.goal as unknown as Goal)
             : undefined;
-      if (r.type === "response_item" && typeof p.type === "string")
-        items.push(p as InputItem);
+      if (r.type === "response_item" && typeof p.type === "string") {
+        const item = record(p.internal_chat_message_metadata_passthrough)
+          ? importedItem(r)
+          : (p as InputItem);
+        if (item) items.push(item);
+      }
       if (r.type === "compacted" && Array.isArray(p.replacement_history)) {
         items.length = 0;
         items.push(...(p.replacement_history as InputItem[]));
@@ -864,34 +1030,56 @@ export class History {
       return;
     }
     await this.#open(true);
-    let data = this.#new
-      ? row("session_meta", {
-          ...this.meta,
-          session_id: this.id,
-          originator: "cordiact",
-          source: this.meta.source ?? "cli",
-        })
-      : "";
+    const writer = this.#rollout.clone();
+    let data = this.#new ? writer.header(this.meta) : "";
     if (this.#new && this.#forkRows)
-      data += this.#forkRows.map((r) => JSON.stringify(r) + "\n").join("");
+      for (const r of this.#forkRows) data += writer.copy(r);
     if (this.#memoryChanged && !this.#new)
-      data += row("event_msg", {
+      data += writer.event({
         type: "memory_mode",
         mode: this.meta.memory_mode,
       });
     if (this.#hidden.length)
-      data += row("event_msg", {
-        type: "context_inputs",
-        ids: this.#hidden.splice(0),
-      });
-    data += pending.map((i) => row("response_item", i)).join("");
-    if (visible) data += row("event_msg", visible);
-    if (event) data += row("event_msg", event);
-    if (data) await this.#file!.appendFile(data);
+      data += writer.event({ type: "context_inputs", ids: this.#hidden });
+    const starting = event?.type === "task_started";
+    const boundary =
+      starting && !event.user_shell_command && pending.at(-1)?.role === "user"
+        ? pending.length - 1
+        : pending.length;
+    for (let i = 0; i < boundary; i++) {
+      const item = pending[i]!;
+      data += writer.response(item, this.isContext(item));
+    }
+    if (starting) data += writer.event(event);
+    if (boundary < pending.length) {
+      const input = pending[boundary]!;
+      const display =
+        typeof event?.review_hint === "string"
+          ? message("user", text("/review " + event.review_hint))
+          : undefined;
+      data += writer.response(input, false, display);
+    }
+    if (visible) data += writer.activity(visible.items);
+    if (event && !starting) data += writer.event(event);
+    if (data) await this.#append(data, writer);
+    this.#hidden.length = 0;
     this.#new = false;
     this.#forkRows = undefined;
     this.#memoryChanged = false;
     this.#saved = this.items.length;
+  }
+  async #append(data: string, writer: Rollout) {
+    const file = this.#file!;
+    const before = await file.stat();
+    try {
+      await file.appendFile(data);
+    } catch (e) {
+      // Only the lease holder may roll back a torn batch. Keep the sequence
+      // numbers and saved index unchanged on failure.
+      await file.truncate(before.size).catch(() => this.close());
+      throw e;
+    }
+    this.#rollout = writer;
   }
   // Keep the old inode locked until a fully synced, already locked replacement
   // is visible. session/release uses the original acquisition key even after a
@@ -911,20 +1099,22 @@ export class History {
       0o600,
     );
     const old = this.#file;
+    const writer = new Rollout(this.id);
     const lease = this.#lease;
     let locked = false;
     try {
       await this.#system.call("session/acquire", { path: tmp });
       locked = true;
       await file.appendFile(
-        row("session_meta", {
-          ...meta,
-          session_id: this.id,
-          originator: "cordiact",
-          source: meta.source ?? "cli",
-        }),
+        this.#foreign
+          ? writer.copy({
+              type: "session_meta",
+              timestamp: this.#foreign.timestamp,
+              payload: { ...this.#foreign, name: meta.name },
+            })
+          : writer.header(meta),
       );
-      for (const r of rows) await file.appendFile(JSON.stringify(r) + "\n");
+      for (const r of rows) await file.appendFile(writer.copy(r));
       await file.sync();
       const current = await stat(this.#path, { bigint: true });
       const acquired = await old.stat({ bigint: true });
@@ -941,6 +1131,7 @@ export class History {
       throw e;
     }
     this.#file = file;
+    this.#rollout = writer;
     this.#lease = tmp;
     Object.assign(this.meta, meta);
     await old.close().catch(() => {});
@@ -958,6 +1149,12 @@ export class History {
   // Keep startup defaults in the same atomically replaced, locked header
   // as the name. Model turn preferences live on their own turn boundaries.
   async saveDefaults(model: string, conversation: ConversationDefaults) {
+    // Do not rewrite an upstream file just by opening it on another host.
+    if (this.#foreign) {
+      this.meta.model = model;
+      this.meta.conversation = conversation;
+      return;
+    }
     const saved = Object.fromEntries(
       Object.entries(conversation).filter(([, v]) => v !== undefined),
     );
@@ -1000,7 +1197,8 @@ export class History {
   async turns() {
     if (!this.#file || !this.#path)
       return [...this.savedTurns, ...transcript(this.#temporary)];
-    return transcript(await readRows(this.#path));
+    const rows = await readRows(this.#path);
+    return transcript(this.#foreign ? portable(rows) : rows);
   }
 
   async revert(beforeTurnId: string) {
@@ -1018,7 +1216,7 @@ export class History {
     );
     const meta = { ...this.meta, title: first ? undefined : this.meta.title };
     await this.#replace(prefix, meta);
-    this.#restore(prefix);
+    this.#restore(this.#foreign ? portable(prefix) : prefix);
     return input;
   }
   async saveGoal() {
@@ -1082,13 +1280,16 @@ export class History {
       ...tail,
     ];
     await this.flush();
-    if (this.#file)
-      await this.#file.appendFile(
-        row("compacted", {
+    if (this.#file) {
+      const writer = this.#rollout.clone();
+      await this.#append(
+        writer.entry("compacted", {
           message: summary,
           replacement_history: replacement,
         }),
+        writer,
       );
+    }
     this.items = replacement;
     this.#saved = replacement.length;
   }

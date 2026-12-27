@@ -8,6 +8,7 @@ export interface ShellTask {
   sourceId: string;
   command: string;
   raw: string;
+  argv: string[];
   cwd: string;
   output: string;
 }

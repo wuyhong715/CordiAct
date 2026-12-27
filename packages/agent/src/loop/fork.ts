@@ -1,6 +1,7 @@
 // Port of Codex rust-v0.180.0 thread-store/src/local/paginated_fork.rs
 // and core/src/thread_rollout_truncation.rs (Apache-2.0).
 import { message, text } from "./context.ts";
+import { userRow } from "./rollout.ts";
 import { record, type Dict, type InputItem } from "../types.ts";
 
 export type ForkBoundary = { mode: "before" | "through"; turnId: string };
@@ -21,17 +22,34 @@ export function startOfTurn(rows: Dict[], turnId: string) {
   const shell = event(rows[index])?.user_shell_command;
   if (typeof shell === "string")
     return { index, cut: index, input: message("user", text("!" + shell)) };
-  // Our recorder writes the original input just before task_started. Steers,
-  // reference messages, model-generated calls and skills aren't boundaries.
-  const input = rows[index - 1];
-  if (
-    input?.type !== "response_item" ||
-    !record(input.payload) ||
-    input.payload.type !== "message" ||
-    input.payload.role !== "user"
-  )
-    throw new InvalidFork("missing turn input boundary");
-  return { index, cut: index - 1, input: input.payload as InputItem };
+  // Early CordiAct rollouts saved the input first. Paginated records put
+  // it inside the turn, following any host-generated context envelopes.
+  const previous = rows[index - 1];
+  if (previous && !previous.metadata && userRow(previous))
+    return { index, cut: index - 1, input: previous.payload as InputItem };
+  for (const row of rows.slice(index + 1)) {
+    const e = event(row);
+    if (
+      e &&
+      ["task_started", "task_complete", "turn_aborted"].includes(String(e.type))
+    )
+      break;
+    if (userRow(row))
+      return { index, cut: index, input: row.payload as InputItem };
+    if (
+      e?.type === "item_completed" &&
+      record(e.item) &&
+      e.item.type === "CommandExecution" &&
+      e.item.source === "user_shell" &&
+      Array.isArray(e.item.command)
+    )
+      return {
+        index,
+        cut: index,
+        input: message("user", text("!" + e.item.command.at(-1))),
+      };
+  }
+  throw new InvalidFork("missing turn input boundary");
 }
 
 export function forkPrefix(rows: Dict[], { mode, turnId }: ForkBoundary) {

@@ -3,6 +3,13 @@
 import { record, type DisplayDetails, type Item } from "../types.ts";
 import type { SavedTurn } from "./history.ts";
 
+export function quote(value: string) {
+  if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(value)) return value;
+  if (!value.includes("'")) return "'" + value + "'";
+  if (!/["$`\\]/.test(value)) return '"' + value + '"';
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
 export function activity(
   item: Item,
   sourceId?: string,
@@ -17,6 +24,7 @@ export function activity(
         id,
         status,
         command: item.command,
+        argv: details?.argv,
         ...(item.userShell
           ? { userShell: item.userShell, durationMs: item.durationMs }
           : {}),

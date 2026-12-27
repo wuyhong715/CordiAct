@@ -103,6 +103,7 @@ export type SummaryEvent = { id: string } & (
   | { type: "complete"; parts: string[] }
 );
 export interface DisplayDetails {
+  argv?: string[];
   userShell?: boolean;
   agentActivity?: boolean;
   processId?: string;

@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/handlers/
 // unified_exec.rs and shell_spec.rs (Apache-2.0).
+import { quote } from "../loop/activities.ts";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import {
@@ -71,12 +72,6 @@ function trustedRead(check: Inspection) {
     })
   );
 }
-function quote(value: string) {
-  if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(value)) return value;
-  if (!value.includes("'")) return "'" + value + "'";
-  if (!/["$`\\]/.test(value)) return '"' + value + '"';
-  return "'" + value.replaceAll("'", "'\\''") + "'";
-}
 export function truncate(value: string, limit: number) {
   const buf = Buffer.from(value);
   if (buf.length <= limit * 4) return value;
@@ -135,7 +130,7 @@ function commandEvent(
       status,
     },
     task.sourceId,
-    { cwd: task.cwd, processId: String(task.processId) },
+    { cwd: task.cwd, argv: task.argv, processId: String(task.processId) },
   );
 }
 function collect(turn: Turn, task: ShellTask, result: Execution, max: number) {
@@ -256,6 +251,7 @@ async function execute(
     id: turn.next(),
     processId: processId(),
     command,
+    argv,
     raw: argv[2]!,
     cwd: workdir,
     output: "",

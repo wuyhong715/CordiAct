@@ -146,7 +146,7 @@ export async function userShell(
         status: code === 0 ? "completed" : "failed",
       },
       id,
-      { cwd: req.workdir },
+      { cwd: req.workdir, argv: req.argv },
     );
     const context = message(
       "user",
