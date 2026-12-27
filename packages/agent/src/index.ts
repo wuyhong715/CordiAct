@@ -14,6 +14,8 @@ import { History, type Resume } from "./loop/history.ts";
 import { reviewTask, type ReviewTarget } from "./loop/review.ts";
 import { skillBodies } from "./loop/skills.ts";
 import { autoReview } from "./loop/guardian.ts";
+import { recordedReview } from "./loop/recorded-review.ts";
+export { InvalidReview } from "./loop/recorded-review.ts";
 import { startMemories } from "./memories/index.ts";
 import { memoryTools } from "./memories/tools.ts";
 import { sample } from "./loop/model.ts";
@@ -69,6 +71,7 @@ export function defaults() {
   plugins.provide("sample", sample);
   plugins.provide("loop", runTurn);
   plugins.provide("guardian", autoReview);
+  plugins.provide("recorded-review", recordedReview);
   plugins.provide("review", reviewTask);
   plugins.provide("memories", startMemories);
   plugins.tools("codex-shell", shellTools);
@@ -245,6 +248,11 @@ export class Agent {
         return result;
       },
       turnId,
+    );
+  }
+  async guardianReview(params: import("./types.ts").Dict, signal: AbortSignal) {
+    return this.#run(signal, (turn) =>
+      this.state.plugins.get("recorded-review")(turn, params),
     );
   }
   async review(target: ReviewTarget, signal: AbortSignal, turnId?: string) {

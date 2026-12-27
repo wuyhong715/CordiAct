@@ -24,6 +24,7 @@ cordiact (Rust 启动器)
 | `ext/skills/src`、`config/src/skills_config.rs` | [skills.ts](../packages/agent/src/loop/skills.ts)、[storage.rs](../crates/system/src/storage.rs) | TS 按受信任范围发现本地技能，处理点名与上下文。Rust 原子写入技能开关 |
 | `memories/write/src`、`ext/memories/src`、`state/src/runtime/memories` | [memories](../packages/agent/src/memories) | TS 管理开关、提取、私有合并会话、SQLite、工具和上下文。Rust 复用配置默认值、脱敏和文件锁 |
 | `core/src/tasks/review.rs`、`prompts/src/review_request.rs`、`protocol/src/review_format.rs` | [review.ts](../packages/agent/src/loop/review.ts) | 从发布树提取审查模板。TS 选择目标、隔离上下文、解析结果并将用户可见意见写回父会话 |
+| `core/src/guardian/recorded_tool_call.rs`、`core/src/mcp_tool_call/recorded.rs` | [recorded-review.ts](../packages/agent/src/loop/recorded-review.ts) | TS 使用独立上下文评估已记录的命令、补丁、权限或 MCP 调用，不执行或缓存授权 |
 | `ext/guardian-reviewer/src`、`core/src/guardian`、`prompts/templates/guardian` | [guardian.ts](../packages/agent/src/loop/guardian.ts) | 同步独立审核，使用官方策略、结构化输出、只读工具和拒绝计数。Rust 对权限取只读交集 |
 | `core/src/config/{permissions,permission_path}.rs`、`sandboxing/src/policy_transforms.rs`、`core/src/tools/handlers/request_permissions.rs` | [permissions](../crates/system/src/permissions)、[permissions.ts](../packages/agent/src/tools/permissions.ts) | Linux 权限编译和授权交集复用上游逻辑。TS 独立处理审批、单命令、回合与会话期限 |
 | `cli/src/debug_sandbox.rs`、`app-server/src/command_exec.rs` | [command.rs](../crates/system/src/command.rs)、[command.ts](../packages/cli/src/command.ts) | 沙盒命令、二进制输入、独立输出流、PTY 和超时控制 |
@@ -74,7 +75,8 @@ cordiact (Rust 启动器)
 21. `tests/models.py` 对照模型排序、升级信息、命名空间、回退模型请求、清单开关和协作模式提示词。
 22. `tests/proposals.py` 对照规划消息与草案的增量顺序、替换、缺少闭合标记、终端回放和编辑器恢复。验证附件交接、无环境回退、正文分片和超长输入错误。
 23. `tests/injections.py` 对照历史注入内容与顺序，覆盖错误批次、重启、压缩、派生线程和工具隔离。
-24. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+24. `tests/recorded_reviews.py` 对照独立评估的实际动作、错误和证据范围，验证跨线程取消、只读权限和无授权缓存。
+25. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

@@ -151,7 +151,11 @@ export class Connection {
             (error) =>
               this.#write({
                 id,
-                error: { code: -32603, message: errorText(error) },
+                error: {
+                  code: error instanceof RpcError ? error.code : -32603,
+                  data: error instanceof RpcError ? error.data : undefined,
+                  message: errorText(error),
+                },
               }),
           );
         } else this.#write({ id, result: response.result });

@@ -172,19 +172,14 @@ function argvFor(settings: { shell: string }, input: Dict) {
 const denied =
   'exec_command failed: CreateProcess { message: "Rejected(\\"approval request failed\\")" }';
 
-async function execute(
-  turn: Turn,
-  input: Dict,
-  signal: AbortSignal,
-  sourceId: string,
-): Promise<Outcome> {
+// The recorded-review path uses the same preparation without dispatch.
+export function parseCommand(turn: Turn, input: Dict) {
   const argv = argvFor(turn.settings, input);
   const command = argv.map(quote).join(" ");
   const workdir = resolve(
     turn.settings.root,
     input.workdir == null ? "." : string(input.workdir, "workdir"),
   );
-  const task = { id: turn.next(), command, output: "", sourceId };
   const max = integer(
     input.max_output_tokens,
     Math.floor(
@@ -200,48 +195,73 @@ async function execute(
     tty: !!input.tty,
     yield_time_ms: integer(input.yield_time_ms, 10000, 0, 3600000),
   };
+
+  return { command, req, max };
+}
+export async function inspectCommand(
+  turn: Turn,
+  input: Dict,
+  argv: string[],
+  signal: AbortSignal,
+) {
+  const check = await turn.system.call<Inspection>(
+    "process/inspect",
+    { argv },
+    signal,
+  );
+  if (check.decision === "forbidden") throw Error("command forbidden by rules");
+  const requested = input.sandbox_permissions ?? "use_default";
+  const scoped = requested === "with_additional_permissions";
+  if (
+    requested !== "require_escalated" &&
+    requested !== "use_default" &&
+    !scoped
+  )
+    throw Error("invalid sandbox_permissions");
+  if (scoped && !turn.settings.features?.exec_permission_approvals)
+    throw Error("exec_permission_approvals is disabled");
+  if (!scoped && input.additional_permissions != null)
+    throw Error("additional_permissions requires with_additional_permissions");
+  if (
+    scoped &&
+    (turn.settings.approval === "never" ||
+      (!turn.options.interactive && !turn.automatic))
+  )
+    throw Error(denied);
+  const extra = scoped
+    ? await preparePermissions(turn, input.additional_permissions, signal)
+    : undefined;
+  const full = turn.settings.sandbox === "danger-full-access";
+  const escalated = !full && requested === "require_escalated";
+  const prompt =
+    scoped ||
+    check.decision !== "allow" ||
+    escalated ||
+    (!full && check.dangerous && !check.matched) ||
+    (turn.settings.approval === "untrusted" &&
+      !check.matched &&
+      !trustedRead(check));
+
+  return { check, prompt, requested, extra, escalated, full };
+}
+
+async function execute(
+  turn: Turn,
+  input: Dict,
+  signal: AbortSignal,
+  sourceId: string,
+): Promise<Outcome> {
+  const { command, req, max } = parseCommand(turn, input);
+  const { argv, workdir } = req;
+  const task = { id: turn.next(), command, output: "", sourceId };
   commandEvent(turn, task, "in_progress");
   try {
-    const check = await turn.system.call<Inspection>(
-      "process/inspect",
-      { argv },
+    const { check, prompt, extra, escalated, full } = await inspectCommand(
+      turn,
+      input,
+      argv,
       signal,
     );
-    if (check.decision === "forbidden")
-      throw Error("command forbidden by rules");
-    const requested = input.sandbox_permissions ?? "use_default";
-    const scoped = requested === "with_additional_permissions";
-    if (
-      requested !== "require_escalated" &&
-      requested !== "use_default" &&
-      !scoped
-    )
-      throw Error("invalid sandbox_permissions");
-    if (scoped && !turn.settings.features?.exec_permission_approvals)
-      throw Error("exec_permission_approvals is disabled");
-    if (!scoped && input.additional_permissions != null)
-      throw Error(
-        "additional_permissions requires with_additional_permissions",
-      );
-    if (
-      scoped &&
-      (turn.settings.approval === "never" ||
-        (!turn.options.interactive && !turn.automatic))
-    )
-      throw Error(denied);
-    const extra = scoped
-      ? await preparePermissions(turn, input.additional_permissions, signal)
-      : undefined;
-    const full = turn.settings.sandbox === "danger-full-access";
-    const escalated = !full && requested === "require_escalated";
-    const prompt =
-      scoped ||
-      check.decision !== "allow" ||
-      escalated ||
-      (!full && check.dangerous && !check.matched) ||
-      (turn.settings.approval === "untrusted" &&
-        !check.matched &&
-        !trustedRead(check));
     const ask = (unsandboxed: boolean) =>
       turn.approve(
         {

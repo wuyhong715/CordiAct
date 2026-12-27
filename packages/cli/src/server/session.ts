@@ -7,6 +7,7 @@ import { realpath } from "node:fs/promises";
 import type { UserInput } from "@codex-v2/UserInput";
 import {
   Agent,
+  InvalidReview,
   dynamicCatalog,
   reviewHint,
   reviewTarget,
@@ -159,6 +160,7 @@ export class Session {
   #cancel?: AbortController;
   #ephemeral: boolean;
   #reviewing = false;
+  #assessing = false;
   private constructor(
     system: System,
     ui: ThreadUI,
@@ -331,7 +333,7 @@ export class Session {
     return items;
   }
   async ready() {
-    if (this.ui.active)
+    if (this.ui.active || this.#assessing)
       throw new RpcError(-32600, "thread already has an active turn");
     await this.#job;
   }
@@ -638,6 +640,38 @@ export class Session {
         this.ui.notifyGoal();
       },
     );
+  }
+  async guardianReview(p: Dict) {
+    if (!this.ui.rpc.experimental)
+      throw new RpcError(
+        -32600,
+        "thread/guardianReview requires experimentalApi capability",
+      );
+    await this.ready();
+    const controller = new AbortController();
+    this.#cancel = controller;
+    this.#assessing = true;
+    // The stdio reader must stay available to answer other threads and close
+    // pending requests on disconnect while this assessment is sampling.
+    const result = this.agent
+      .guardianReview(p, controller.signal)
+      .catch((e) => {
+        if (e instanceof InvalidReview) throw new RpcError(-32600, e.message);
+        throw new RpcError(
+          -32603,
+          "Guardian review failed: no valid assessment received",
+        );
+      })
+      .finally(() => {
+        this.#assessing = false;
+        this.#cancel = undefined;
+        this.#job = undefined;
+      });
+    this.#job = result.then(
+      () => {},
+      () => {},
+    );
+    return answer(result);
   }
   async compact() {
     if (this.agent.state.options.isolated)

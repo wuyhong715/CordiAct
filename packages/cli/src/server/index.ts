@@ -469,6 +469,7 @@ class Server {
         "thread/compact/start",
         "thread/prepareApprovedPlan",
         "thread/inject_items",
+        "thread/guardianReview",
         "thread/revert",
         "thread/goal/get",
         "thread/goal/set",
@@ -478,6 +479,7 @@ class Server {
       throw new RpcError(-32601, "Unknown method " + method);
     const s = this.sessions.get(string(p.threadId, "threadId"));
     if (!s) throw Error("thread is not loaded");
+    if (method === "thread/guardianReview") return s.guardianReview(p);
     if (method === "thread/inject_items") {
       await s.ready();
       const { history, settings } = s.agent.state;

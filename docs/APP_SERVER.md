@@ -36,6 +36,18 @@
 
 规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
 
+## 独立审核工具调用
+
+启用 `experimentalApi` 后，向已加载的空闲线程发送 `thread/guardianReview`。传入明文、已完成的 `toolCall`。支持 `exec_command`、自定义 `apply_patch`、已启用的 `request_permissions` 及目录中的 MCP 工具。受限环境、命令策略、工具是否可用和参数都在采样前检查。
+
+```jsonl
+{"id":8,"method":"thread/guardianReview","params":{"threadId":"THREAD_ID","toolCall":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"pwd\"}","call_id":"inspect-1","status":"completed"}}}
+```
+
+响应的 `callId` 对应原调用。读取 `assessment.outcome`（`allow` 或 `deny`）、`riskLevel`、`userAuthorization` 和 `rationale`。评估可以调用只读检查工具，并会产生独立模型用量。待评估动作不会被执行、写入主线程或获得授权。即使返回 `allow`，后续调用仍走原审批流程。客户端遇到错误应停止该操作。审核进行时允许操作其他线程，关闭本线程会取消审核。
+
+临时根线程可使用 `thread/inject_items` 提供子任务记录，在审核请求中附带 `rootEvidence`。其中 `messages` 按记录顺序给出 `role` 为 `user` 或 `assistant` 的 `text`，同时传入布尔值 `missingUserInstructions` 和 `missingAssistantContext`。必须包含非空用户消息。证据最多 1,024 条、128 KiB。确认响应的 `usedRootEvidence` 为真。证据仅用于当前评估。
+
 ## 选择执行环境
 
 启用 `capabilities.experimentalApi` 后，可在 `thread/start`、`turn/start` 和空闲线程的 `thread/settings/update` 请求中使用 `environments`。支持空数组或单个 `local` 环境。`cwd` 要与线程目录一致，目录变更需新建线程。环境内指定的 `runtimeWorkspaceRoots` 优先，省略时使用该目录。模型和客户端仍须遵守沙盒和审批策略。
@@ -147,6 +159,7 @@
 | 动态工具 | `thread/start.dynamicTools`、`thread/start.isolatedDynamicTools`、`item/tool/call` |
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
+| 独立审核 | 实验接口 `thread/guardianReview`，支持临时线程的 `rootEvidence` |
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
 | 上下文 | `thread/inject_items`，支持明文条目与保留策略 |
 | 方案交接 | 实验接口 `thread/prepareApprovedPlan`，`item/plan/delta` 与 `plan` 条目 |

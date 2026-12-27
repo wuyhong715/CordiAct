@@ -19,6 +19,7 @@ export interface Services {
   sample: typeof sample;
   loop: typeof runTurn;
   guardian: typeof autoReview;
+  "recorded-review": typeof import("./loop/recorded-review.ts").recordedReview;
   review: typeof import("./loop/review.ts").reviewTask;
   memories: typeof import("./memories/index.ts").startMemories;
 }

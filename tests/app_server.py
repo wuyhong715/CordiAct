@@ -58,6 +58,18 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
+    if response and method=="thread/guardianReview":
+        a=payload.get("assessment",{})
+        if (not isinstance(payload.get("callId"),str)
+            or set(payload)-{"callId","assessment","usedRootEvidence"}
+            or ("usedRootEvidence" in payload and payload["usedRootEvidence"] is not True)
+            or set(a)!={"outcome","riskLevel","userAuthorization","rationale"}
+            or a["outcome"] not in ("allow","deny")
+            or a["riskLevel"] not in ("low","medium","high","critical")
+            or a["userAuthorization"] not in ("unknown","low","medium","high")
+            or not isinstance(a["rationale"],str)):
+            raise AssertionError((method,payload))
+        return
     if response and method=="thread/prepareApprovedPlan":
         if set(payload)!={"prompt"} or not isinstance(payload["prompt"],str):
             raise AssertionError((method,payload))
