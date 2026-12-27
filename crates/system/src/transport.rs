@@ -49,7 +49,7 @@ fn settings(params: Value) -> Result<WebsocketAuthSettings> {
 }
 
 pub fn policy(params: Value) -> Result<WebsocketAuthPolicy> {
-    Ok(auth::policy_from_settings(settings(params)?)?)
+    Ok(auth::policy_from_settings(&settings(params)?)?)
 }
 
 pub fn authorized(policy: &WebsocketAuthPolicy, params: Value) -> Value {

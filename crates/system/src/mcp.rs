@@ -72,6 +72,9 @@ impl Servers {
         let name = params["server"].as_str().context("missing MCP server")?;
         let entry = self.0.get(name).context("unknown MCP server")?;
         ensure!(entry.config.enabled, "MCP server disabled");
+        if matches!(method, "mcp/login" | "mcp/logout" | "mcp/authStatus") {
+            return entry.oauth(name, method, params, reply).await;
+        }
         if method == "mcp/answer" {
             return entry.inputs.answer(params);
         }
@@ -163,6 +166,86 @@ impl Servers {
 }
 
 impl Server {
+    async fn oauth(&self, name: &str, method: &str, params: Value, reply: &Reply) -> Result<Value> {
+        use codex_rmcp_client::{
+            McpOAuthClientRegistration as Registration, StreamableHttpRedirectMode,
+            delete_oauth_tokens, perform_oauth_login_return_url, stored_oauth_credentials,
+        };
+        let c = &self.config;
+        let McpServerTransportConfig::StreamableHttp {
+            url,
+            bearer_token_env_var,
+            http_headers,
+            env_http_headers,
+            http_headers_helper,
+            ..
+        } = &c.transport
+        else {
+            anyhow::bail!("OAuth is only supported for HTTP MCP servers")
+        };
+        endpoint(url)?;
+        let name = c.oauth_credential_name(name);
+        let store = OAuthCredentialsStoreMode::File;
+        if method == "mcp/logout" {
+            let removed = delete_oauth_tokens(&name, url, store, Default::default()).await?;
+            return Ok(json!({"removed":removed}));
+        }
+        if method == "mcp/authStatus" {
+            let status = if bearer_token_env_var.is_some() {
+                "bearerToken"
+            } else if stored_oauth_credentials(&name, url, store, Default::default())?.is_some() {
+                "oAuth"
+            } else {
+                "notLoggedIn"
+            };
+            return Ok(json!({"authStatus":status}));
+        }
+        ensure!(
+            bearer_token_env_var.is_none() && http_headers_helper.is_none(),
+            "OAuth is not available with an explicit bearer or header helper"
+        );
+        let registration = match params["registration"].as_str() {
+            None | Some("auto") => Registration::Auto,
+            Some("cimd") => Registration::Cimd,
+            Some("dcr") => Registration::Dcr,
+            _ => bail!("invalid MCP client registration"),
+        };
+        let scopes = serde_json::from_value::<Option<Vec<String>>>(params["scopes"].clone())?
+            .or_else(|| c.scopes.clone())
+            .unwrap_or_default();
+        let timeout = params["timeoutSecs"].as_i64().unwrap_or(300);
+        ensure!((1..=3600).contains(&timeout), "invalid OAuth timeout");
+        let callback = c.oauth.as_ref().and_then(|o| o.callback_url.as_deref());
+        let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+        let login = perform_oauth_login_return_url(
+            &name,
+            url,
+            store,
+            Default::default(),
+            http_headers.clone(),
+            env_http_headers.clone(),
+            &scopes,
+            c.oauth.as_ref(),
+            registration,
+            c.oauth_resource.as_deref(),
+            Some(timeout),
+            c.oauth_callback_port(None),
+            callback,
+            None,
+            Arc::new(RouteAwareHttpClient::new(factory)),
+            StreamableHttpRedirectMode::Disabled,
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("could not initialize OAuth for MCP server"))?;
+        reply
+            .event(json!({"authorizationUrl":login.authorization_url()}))
+            .await?;
+        login
+            .wait()
+            .await
+            .map_err(|_| anyhow::anyhow!("MCP authorization did not complete"))?;
+        Ok(json!({}))
+    }
     async fn connect(&self, name: &str, root: &Path, timeout: Duration) -> Result<Connection> {
         let client = match &self.config.transport {
             McpServerTransportConfig::Stdio {
