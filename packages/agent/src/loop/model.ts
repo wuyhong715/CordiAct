@@ -13,12 +13,13 @@ import {
   type Dict,
 } from "../types.ts";
 import { normalize } from "./history.ts";
+import { websocketFrame, forgetResponse } from "./continuation.ts";
 
 export function modelRequest(
   turn: Turn,
   input: InputItem[],
   compact = false,
-): Dict {
+): Dict & { input: Dict[] } {
   const { model, settings: c, options, history } = turn;
   const tools = compact ? [] : turn.router.specs();
   const reasoning: Dict = {
@@ -124,12 +125,21 @@ export async function sample(
     const ws =
       turn.settings.websockets &&
       (websocketCooldown.get(turn.settings) ?? 0) <= Date.now();
+    const frame = ws
+      ? websocketFrame(
+          turn.history,
+          body,
+          turn.context.length +
+            Number(body.input[0]?.type === "additional_tools"),
+        )
+      : undefined;
+    if (!ws) forgetResponse(turn.history);
     let streamed = false;
     let messageId: string | undefined;
     try {
       const complete = await turn.system.call<Complete, StreamEvent>(
         ws ? "responses/websocket" : "responses/stream",
-        body,
+        frame?.params ?? body,
         turn.signal,
         (event) => {
           switch (event.type) {
@@ -170,6 +180,7 @@ export async function sample(
           seen.add(item.call_id);
         }
       }
+      frame?.completed(complete.id, items);
       addUsage(turn.usage, complete.usage);
       turn.lastUsage = complete.usage;
       turn.lastTokens =

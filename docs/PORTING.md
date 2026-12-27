@@ -29,7 +29,7 @@ cordiact (Rust 启动器)
 | `cli/src/debug_sandbox.rs`、`app-server/src/command_exec.rs` | [command.rs](../crates/system/src/command.rs)、[command.ts](../packages/cli/src/command.ts) | 沙盒命令、二进制输入、独立输出流、PTY 和超时控制 |
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
-| `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | 按线程复用连接。TS 在握手失败后回退到 HTTP |
+| `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | TS 比对请求参数、上下文与已完成输出。Rust 核对账号绑定和连接后只发送新增输入。握手失败回退到 HTTP |
 | `rmcp-client`、`core/src/mcp_tool_call.rs` | [mcp.rs](../crates/system/src/mcp.rs)、[mcp.ts](../packages/agent/src/tools/mcp.ts) | 官方 stdio 和 Streamable HTTP 传输，TS 处理发现、过滤、资源、审批与回执 |
 | `core/src/tools/handlers`、`ext/goal` | [agents.ts](../packages/agent/src/tools/agents.ts)、[control.ts](../packages/agent/src/tools/control.ts) | 子线程、消息、等待、状态、目标、预算、自动续跑与规划提问 |
 | `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
@@ -48,7 +48,7 @@ cordiact (Rust 启动器)
 1. `python3 scripts/upstream.py` 拉取固定提交。已有归档可用 `--archive 文件`。每次构建都会用 `--check` 检查完整目录、版本和许可。构建目录中的 `.upstream` 保持原文。
 2. `Cargo.lock` 和 CI 实际依赖树同时检查 Rust 边界。禁止引入上游 `codex-core`、`codex-cli`、`codex-exec`、`codex-tui`、`codex-app-server`。`codex-exec-server` 在这里提供本地文件与执行接口。
 3. `tests/parity.py` 将两个客户端接到同样的回环 Responses 流，分别启动全新的 HOME 和 Git 仓库。对比 JSONL、请求字段、回执类型、调用 ID、权限拒绝与文件内容。忽略随机线程 ID、临时根路径、计时和分块 ID。`tools.json` 来自此版本在相同环境下发出的静态工具规格。它只包含工具声明。
-4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/review.py` 对照审查规则、CLI 结果、编辑器事件和目标模板。`tests/websocket.py` 在回环地址测试连接复用和拒绝升级。
+4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/review.py` 对照审查规则、CLI 结果、编辑器事件和目标模板。`tests/websocket.py` 对照跨回合增量与切换模型，验证工具回执、拒绝升级、断流重连、权限和项目指令变化。
 5. `tests/accounts.py`、`tests/integration.py` 和 `tests/tui.py` 额外覆盖模拟登录、回调取消和账号隔离、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
 6. `tests/app_server.py` 使用 Python `jsonschema` 对照官方 stdio 服务，检查请求与通知结构、命令、拒绝、提问、中断、插话、分页、跨工作区恢复和并发线程。
 7. `tests/permissions.py` 对照权限工具声明与拒绝回执，对照会话内沙盒切换与跨回合行为，验证受限路径、命名档案、网络策略、授权交集、切换回收和过期。
@@ -66,7 +66,7 @@ cordiact (Rust 启动器)
 
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、Vim 编辑模式、图像粘贴、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
 - 本地技能限定为普通文件，拒绝符号链接。每个技能根目录最多遍历 1,024 个目录、6 层，最多发现 256 个有效技能，点名读入前 8,000 字节。暂不加载云端目录、插件市场和随原版安装的系统技能。
-- 支持 HTTP Responses 和 WebSocket。WebSocket 发送完整上下文，尚未实现增量帧、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
+- 支持 HTTP Responses 和 WebSocket。WebSocket 仅在同一连接、相同采样选项及完整前缀一致时使用 `previous_response_id`。未启用原版的预热请求、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
 - MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
 - 自动审核默认关闭，需要明确启用。实现本地同步审核，尚未接入托管策略、影子评估、历史检索、异步 Guardian v2/v3 与在线可用性目录。ChatGPT 使用发布版的审核模型目录，其他提供方使用当前模型开启独立会话。审核证据限制在近期的文本记录，读取工具最多连续采样八次，严格解析单个 JSON 判断。审批和用户请求的输入可能分别产生用量。
 - 记忆采用每个工作目录和提供方各自的 SQLite 基线及受限虚拟文件工具。暂未接入后台额度查询、全局跨项目检索和记忆引用的完整界面。详见[记忆说明](MEMORIES.md)。

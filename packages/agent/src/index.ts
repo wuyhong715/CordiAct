@@ -24,6 +24,7 @@ import { mcpTools } from "./tools/mcp.ts";
 import { permissionTools } from "./tools/permissions.ts";
 import { shellTools } from "./tools/shell.ts";
 import { Turn, type SessionState } from "./turn.ts";
+import { forgetResponse } from "./loop/continuation.ts";
 import {
   type PermissionChange,
   type Access,
@@ -243,6 +244,7 @@ export class Agent {
     return this.state.history.goal;
   }
   async #resetTools() {
+    forgetResponse(this.state.history);
     const { system, group, processes, storage, grants } = this.state;
     await group.close();
     this.state.group = new AgentGroup(this.id);

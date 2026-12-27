@@ -4,7 +4,8 @@ from hashlib import sha1
 import json
 import struct
 import unittest
-from parity import BIN, code
+from app_server import Editor
+from parity import BIN, REFERENCE, code
 from responses import Api, Handler, function, message, sse
 
 
@@ -69,6 +70,39 @@ class Upgrade(Handler):
             self.server.exceptions.append(err)
 
 
+def enable(api):
+    api.server.RequestHandlerClass=Upgrade
+    api.server.seen=[]
+    api.server.refuse=False
+    cfg=api.codex/"config.toml"
+    cfg.write_text(cfg.read_text().replace("supports_websockets = false","supports_websockets = true"))
+
+
+def responses(obj,n):
+    if obj.get("generate") is False:
+        # The release may pre-warm the socket with only the initial prompt.
+        return sse([],n)
+    return sse([message("finished",item="reply_"+str(n))],n)
+
+
+def conversation(binary):
+    with Api(responses) as api:
+        enable(api)
+        with Editor(api,binary) as e:
+            e.initialize()
+            tid=e.start()
+            for k in range(3):
+                e.turn(tid,"user"+str(k),**(dict(model="gpt-5.4") if k==2 else {}))
+                e.complete()
+        frames=[(i,r) for i,r in enumerate(api.requests) if r.get("generate") is not False]
+        assert len(frames)==3 and len(api.server.seen)==1
+        (i,b),(_,c)=frames[1:]
+        assert b["previous_response_id"]=="resp_"+str(i)
+        assert b["client_metadata"]["turn_id"] != c["client_metadata"]["turn_id"]
+        assert "previous_response_id" not in c and "user0" in json.dumps(c["input"])
+        return [(r["type"], r["role"], r["content"][0]["text"]) for r in b["input"]]
+
+
 class Websocket(unittest.TestCase):
     def run_case(self,refuse=False,nested=False):
         def fixture(_,n):
@@ -98,16 +132,72 @@ class Websocket(unittest.TestCase):
             if refuse:
                 self.assertEqual(len(api.headers),2)
                 self.assertIn("HTTP",result.stderr)
+                for r in api.requests:
+                    self.assertFalse({"previous_response_id","continuation","request"}.intersection(r))
+                self.assertGreater(len(api.requests[-1]["input"]),2)
             else:
                 self.assertEqual(api.headers,[])
                 for req in api.requests:
                     self.assertEqual(req["type"],"response.create")
                     self.assertTrue(req["stream"])
                     self.assertFalse(req["store"])
+                self.assertNotIn("previous_response_id",api.requests[0])
+                self.assertEqual(api.requests[1]["previous_response_id"],"resp_1")
+                self.assertEqual(len(api.requests[1]["input"]),1)
                 if nested:
                     self.assertIn("4",json.dumps(api.requests[-1]["input"][-1]))
                 else:
                     self.assertEqual(api.requests[-1]["input"][-1]["output"],"Plan updated")
+
+    def test_next_user_turn_and_model_switch_match_the_release(self):
+        self.assertEqual(conversation(BIN),conversation(REFERENCE))
+
+    def test_new_instructions_and_permissions_force_full_context(self):
+        with Api(responses) as api:
+            enable(api)
+            with Editor(api) as e:
+                e.initialize()
+                tid=e.start()
+                e.turn(tid,"first")
+                e.complete()
+                (api.ws/"AGENTS.md").write_text("NEW INSTRUCTIONS")
+                e.turn(tid,"second")
+                e.complete()
+                e.turn(tid,"third",sandboxPolicy=dict(type="workspaceWrite",writableRoots=[],
+                       networkAccess=False,excludeTmpdirEnvVar=True,excludeSlashTmp=True))
+                e.complete()
+                e.turn(tid,"fourth")
+                e.complete()
+            self.assertEqual(len(api.requests),4)
+            for r in api.requests[1:3]:
+                self.assertNotIn("previous_response_id",r)
+                self.assertIn("NEW INSTRUCTIONS",json.dumps(r["input"]))
+                self.assertIn("first",json.dumps(r["input"]))
+            self.assertEqual(api.requests[3]["previous_response_id"],"resp_3")
+            self.assertEqual(len(api.requests[3]["input"]),1)
+
+    def test_dropped_response_reconnects_with_full_history(self):
+        def fixture(req,n):
+            if n==2:
+                raise EOFError()
+            return responses(req,n)
+        with Api(fixture) as api:
+            enable(api)
+            cfg=api.codex/"config.toml"
+            cfg.write_text(cfg.read_text().replace("stream_max_retries = 0","stream_max_retries = 1"))
+            with Editor(api) as e:
+                e.initialize()
+                tid=e.start()
+                for value in ["first","second","third"]:
+                    e.turn(tid,value)
+                    e.complete()
+            self.assertEqual(len(api.server.seen),2)
+            self.assertEqual(len(api.requests),4)
+            self.assertEqual(api.requests[1]["previous_response_id"],"resp_1")
+            self.assertNotIn("previous_response_id",api.requests[2])
+            self.assertIn("first",json.dumps(api.requests[2]["input"]))
+            self.assertIn("second",json.dumps(api.requests[2]["input"]))
+            self.assertEqual(api.requests[3]["previous_response_id"],"resp_3")
 
     def test_reuse(self):
         self.run_case()

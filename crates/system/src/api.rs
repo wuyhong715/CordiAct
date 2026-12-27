@@ -1,6 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/cli/src/login.rs and
 // codex-rs/codex-api/src/endpoint/responses.rs (Apache-2.0).
-use crate::{Host, Reply, config::Settings};
+use crate::{Host, Reply, config::Settings, websocket};
 use anyhow::{Context, Result, bail, ensure};
 use codex_api::{
     ApiError, AuthError, AuthProvider, Compression, Provider, ReqwestTransport, ResponseEvent,
@@ -241,10 +241,17 @@ pub(super) fn translate(err: ApiError) -> anyhow::Error {
 pub async fn stream(
     host: &Host,
     config: &Settings,
-    body: Value,
+    mut body: Value,
     reply: &Reply,
     websocket: bool,
 ) -> Result<Value> {
+    let continuation = if websocket {
+        let frame: websocket::Frame = serde_json::from_value(body)?;
+        body = frame.request;
+        frame.continuation
+    } else {
+        None
+    };
     ensure!(
         body["stream"] == true && body["store"] == false && body["input"].is_array(),
         "invalid Responses request"
@@ -276,8 +283,12 @@ pub async fn stream(
             config.public["websockets"] == true,
             "websockets are not enabled"
         );
+        let owner = websocket::binding(&provider.base_url, &auth.0);
         let client = ResponsesWebsocketClient::new(provider, Arc::new(auth));
-        return host.sockets.send(client, headers, body, reply).await;
+        return host
+            .sockets
+            .send(client, headers, body, continuation, owner, reply)
+            .await;
     }
     let client = ResponsesClient::new(
         ReqwestTransport::new(config.http.clone()),
