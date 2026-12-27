@@ -10,6 +10,7 @@ mod permissions;
 mod process;
 mod search;
 mod storage;
+mod transport;
 mod websocket;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -37,6 +38,7 @@ struct Host {
     paths: Arg0DispatchPaths,
     root: PathBuf,
     home: PathBuf,
+    auth: OnceCell<codex_websocket_auth::WebsocketAuthPolicy>,
     settings: OnceCell<Mutex<Arc<config::Settings>>>,
     processes: process::Processes,
     searches: search::Searches,
@@ -69,6 +71,18 @@ impl Host {
                     .set(Mutex::new(Arc::new(settings)))
                     .map_err(|_| anyhow::anyhow!("already initialized"))?;
                 return Ok(res);
+            }
+            "transport/auth" => {
+                self.auth
+                    .set(transport::policy(params)?)
+                    .map_err(|_| anyhow::anyhow!("listener already initialized"))?;
+                return Ok(Value::Null);
+            }
+            "transport/authorize" => {
+                return Ok(transport::authorized(
+                    self.auth.get().context("missing listener")?,
+                    params,
+                ));
             }
             "login" => return api::login(&self.home, params, reply).await,
             "logout" => return api::logout(&self.home).await,
@@ -144,11 +158,22 @@ impl Host {
 }
 
 async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--executor")
+    {
+        let options = std::env::args_os()
+            .nth(2)
+            .context("missing executor options")?;
+        return transport::serve(paths, options.to_str().context("invalid executor options")?)
+            .await;
+    }
     let home = std::env::var_os("CODEX_HOME").context("missing private home")?;
     let host = Arc::new(Host {
         paths,
         root: std::env::current_dir()?.canonicalize()?,
         home: PathBuf::from(home).canonicalize()?,
+        auth: OnceCell::new(),
         settings: OnceCell::new(),
         processes: process::Processes::default(),
         searches: search::Searches::default(),

@@ -31,6 +31,16 @@ struct Init {
     add_dir: Vec<PathBuf>,
     runtime_workspace_roots: Option<Vec<PathBuf>>,
     profile: Option<String>,
+    #[serde(default)]
+    strict_config: bool,
+    #[serde(default)]
+    ignore_user_config: bool,
+    #[serde(default)]
+    ignore_rules: bool,
+    #[serde(default)]
+    trust: bool,
+    #[serde(default)]
+    oss: bool,
     sandbox: Option<Sandbox>,
     permission_profile: Option<String>,
     approval: Option<String>,
@@ -58,11 +68,87 @@ pub struct Settings {
     pub mcp: Arc<crate::mcp::Servers>,
 }
 
-fn get_config(home: &Path) -> Result<Value> {
-    let text = crate::storage::read_user(home)?;
-    let table =
-        toml::from_str::<toml::Table>(&text).map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
-    Ok(serde_json::to_value(table)?)
+// Use the pinned config crate's dotted-field diagnostics, name validator
+// and merge semantics for both the CLI and app-server views.
+fn layer(path: &Path, text: &str, strict: bool) -> Result<toml::Value> {
+    if strict
+        && let Some(problem) = codex_config::config_error_from_ignored_toml_fields::<
+            codex_config::config_toml::ConfigToml,
+        >(path, text)
+    {
+        anyhow::bail!(
+            "{}:{}:{}: {}",
+            path.display(),
+            problem.range.start.line,
+            problem.range.start.column,
+            codex_secrets::redact_secrets(problem.message)
+        );
+    }
+    toml::from_str::<toml::Table>(text)
+        .map(toml::Value::Table)
+        .map_err(|_| anyhow::anyhow!("invalid {}", path.display()))
+}
+
+fn base_layer(home: &Path, init: &Init) -> Result<toml::Value> {
+    if init.ignore_user_config {
+        return Ok(toml::Value::Table(toml::Table::new()));
+    }
+    layer(
+        &home.join("config.toml"),
+        &crate::storage::read_user(home)?,
+        init.strict_config,
+    )
+}
+
+fn overlay(home: &Path, init: &Init, c: &mut Value) -> Result<Value> {
+    let Some(profile) = init.profile.as_deref() else {
+        return Ok(json!({}));
+    };
+    let name = profile.parse::<codex_config::ProfileV2Name>()?;
+    if init.ignore_user_config {
+        return Ok(json!({}));
+    }
+    let path = home.join(format!("{name}.config.toml"));
+    let values = if let Some(contents) = crate::storage::read_layer(&path)? {
+        layer(&path, &contents, init.strict_config)?
+    } else {
+        let legacy = &c["profiles"][profile];
+        ensure!(legacy.is_object(), "unknown profile: {}", path.display());
+        serde_json::from_value(legacy.clone())?
+    };
+    let mut merged = serde_json::from_value(c.take())?;
+    codex_config::merge_toml_values(&mut merged, &values);
+    *c = serde_json::to_value(merged)?;
+    Ok(serde_json::to_value(values)?)
+}
+
+fn repository(root: &Path) -> Option<&Path> {
+    root.ancestors()
+        .find(|path| path.join(".git").symlink_metadata().is_ok())
+}
+
+pub(super) fn trust(c: &Value, root: &Path) -> Result<Option<bool>> {
+    let projects = codex_config::config_toml::ConfigToml {
+        projects: serde_json::from_value(c["projects"].clone())
+            .context("invalid project trust settings")?,
+        ..Default::default()
+    };
+    Ok(projects
+        .get_active_project(root, repository(root))
+        .and_then(|p| p.trust_level.as_ref().map(|_| p.is_trusted())))
+}
+
+fn oss_url(provider: &str) -> Result<String> {
+    let port = env::var("CODEX_OSS_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(if provider == "ollama" { 11434 } else { 1234 });
+    endpoint(
+        &env::var("CODEX_OSS_BASE_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| format!("http://localhost:{port}/v1")),
+    )
 }
 
 // Dotted key=value overrides with the same TOML-or-unquoted-string convention as -c.
@@ -275,30 +361,53 @@ impl Settings {
     }
 
     pub fn load(home: &Path, root: &Path, params: Value) -> Result<Self> {
-        Self::build(
-            home,
-            root,
-            serde_json::from_value(params)?,
-            get_config(home)?,
-        )
+        let init: Init = serde_json::from_value(params)?;
+        ensure!(
+            !(init.trust && init.ignore_user_config),
+            "--trust cannot be combined with --ignore-user-config"
+        );
+        let base = serde_json::to_value(base_layer(home, &init)?)?;
+        let persist = init.trust && trust(&base, root)? != Some(true);
+        let settings = Self::build(home, root, init, base)?;
+        if persist {
+            ensure!(
+                settings.public["untrusted"] != true,
+                "project is marked as untrusted"
+            );
+            crate::storage::edit(
+                home,
+                repository(root).unwrap_or(root),
+                "config/trust",
+                json!({"trusted":true,"only_if_unset":true,"cwd":root}),
+            )?;
+        }
+        Ok(settings)
     }
 
     fn build(home: &Path, root: &Path, init: Init, mut c: Value) -> Result<Self> {
-        if let Some(profile) = init.profile {
-            let values = c["profiles"][&profile]
-                .as_object()
-                .context("unknown profile")?
-                .clone();
-            c.as_object_mut().context("invalid config")?.extend(values);
-        }
+        overlay(home, &init, &mut c)?;
+        let saved_trust = trust(&c, root)?;
+        ensure!(
+            !init.trust || saved_trust != Some(false),
+            "project is marked as untrusted"
+        );
         for item in init.overrides {
             apply_override(&mut c, &item)?;
         }
-        let name = init
-            .provider
-            .as_deref()
-            .or_else(|| c["model_provider"].as_str())
-            .unwrap_or("openai");
+        let name = if init.oss {
+            let provider = init.provider.as_deref().or_else(|| c["oss_provider"].as_str())
+                .context("No default OSS provider configured. Use --local-provider=lmstudio or --local-provider=ollama")?;
+            ensure!(
+                matches!(provider, "ollama" | "lmstudio"),
+                "unknown local provider"
+            );
+            provider
+        } else {
+            init.provider
+                .as_deref()
+                .or_else(|| c["model_provider"].as_str())
+                .unwrap_or("openai")
+        };
         let p = &c["model_providers"][name];
         let (base_url, key_env) = if name == "openai" {
             ensure!(
@@ -306,6 +415,8 @@ impl Settings {
                 "use a named model_provider and its own env_key for a custom endpoint"
             );
             (None, None)
+        } else if matches!(name, "ollama" | "lmstudio") && p.is_null() {
+            (Some(oss_url(name)?), None)
         } else {
             ensure!(
                 p["wire_api"].as_str().unwrap_or("responses") == "responses",
@@ -374,23 +485,15 @@ impl Settings {
         validate_approval(approval)?;
         // Match the exact cwd first, then the nearest repository, as in
         // codex-config. A nested repository must not inherit outer trust.
-        let projects = codex_config::config_toml::ConfigToml {
-            projects: serde_json::from_value(c["projects"].clone())
-                .context("invalid project trust settings")?,
-            ..Default::default()
-        };
-        let repo = root
-            .ancestors()
-            .find(|path| path.join(".git").symlink_metadata().is_ok());
-        let trusted = projects
-            .get_active_project(root, repo)
-            .is_some_and(|p| p.is_trusted());
+        let trusted = init.trust || trust(&c, root)? == Some(true);
         let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
         let skills: Option<codex_config::types::SkillsConfig> =
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;
         let public = json!({
             "root":root, "home":home, "trusted":trusted,
-            "model":c["model"], "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],
+            "untrusted":saved_trust == Some(false),
+            "service_tier":c["service_tier"],"search_options":c["tools"]["web_search"],
+            "model":if init.oss {json!(if name=="ollama" {"gpt-oss:20b"} else {"openai/gpt-oss-20b"})} else {c["model"].clone()}, "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],
             "verbosity":c["model_verbosity"], "web_search":c["web_search"],
             "personality":c["personality"], "reasoning_summary":c["model_reasoning_summary"],
             "reviewer":reviewer, "auto_review":{"policy":review_policy,"timeout_ms":review_timeout.unwrap_or(90000)},
@@ -429,7 +532,11 @@ impl Settings {
             selection: Arc::new(permissions),
             workspaces,
             resolved,
-            policy: Arc::new(rules(home)?),
+            policy: Arc::new(if init.ignore_rules {
+                PolicyParser::new().build()
+            } else {
+                rules(home)?
+            }),
             http,
             can_prompt: (init.interactive || automatic) && approval != "never",
             retries: p["request_max_retries"].as_u64().unwrap_or(4).min(10),
@@ -444,6 +551,35 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_layers() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path();
+        fs::write(
+            path.join("config.toml"),
+            "model='a'\n[features]\nmemories=true\n",
+        )?;
+        fs::write(
+            path.join("work.config.toml"),
+            "model='b'\n[features]\nmulti_agent=false\n",
+        )?;
+        let mut init: Init = serde_json::from_value(json!({"profile":"work","interactive":false}))?;
+        let mut value = serde_json::to_value(base_layer(path, &init)?)?;
+        overlay(path, &init, &mut value)?;
+        assert_eq!(
+            value,
+            json!({"model":"b","features":{"memories":true,"multi_agent":false}})
+        );
+        init.profile = Some("../work".to_owned());
+        assert!(overlay(path, &init, &mut value).is_err());
+        fs::write(path.join("config.toml"), "bogus=true")?;
+        init.strict_config = true;
+        assert!(base_layer(path, &init).is_err());
+        init.ignore_user_config = true;
+        assert_eq!(serde_json::to_value(base_layer(path, &init)?)?, json!({}));
+        Ok(())
+    }
+
     #[test]
     fn endpoint_validation() {
         for url in [

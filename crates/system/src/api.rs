@@ -125,6 +125,27 @@ pub async fn login(home: &Path, params: Value, reply: &Reply) -> Result<Value> {
         route(),
     );
     match params["mode"].as_str() {
+        Some("access_token") => {
+            let key = params["key"]
+                .as_str()
+                .context("missing access token")?
+                .trim();
+            ensure!(
+                !key.is_empty() && !key.chars().any(char::is_whitespace),
+                "invalid access token"
+            );
+            login::login_with_access_token(
+                home,
+                key,
+                FILE,
+                None,
+                None,
+                Default::default(),
+                &route(),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("could not sign in with access token"))?;
+        }
         Some("api_key") => {
             let key = params["key"].as_str().context("missing key")?.trim();
             ensure!(

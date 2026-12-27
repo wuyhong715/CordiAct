@@ -1,6 +1,6 @@
 # CordiAct
 
-为 CordiHost 和 Linux 开发者提供的开源编程助手。当前版本 `0.3.0-alpha.1` 正从 [OpenAI Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) 移植。Apache-2.0。
+为 CordiHost 和 Linux 开发者提供的开源编程助手。当前版本 `0.3.0-alpha.2` 正从 [OpenAI Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) 移植。Apache-2.0。
 
 Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒、补丁和 MCP 连接能力。TypeScript 插件负责编程对话、模型循环、工具调度、会话和终端交互。运行时不依赖已安装的 Codex 客户端，内置的 `app-server` 接口也由 TypeScript 实现。
 

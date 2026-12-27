@@ -154,17 +154,20 @@ fn skill_edit(doc: &mut DocumentMut, args: &Value) -> Result<()> {
 }
 
 pub(super) fn read_user(home: &Path) -> Result<String> {
-    let path = home.join("config.toml");
+    Ok(read_layer(&home.join("config.toml"))?.unwrap_or_default())
+}
+
+pub(super) fn read_layer(path: &Path) -> Result<Option<String>> {
     let mut text = String::new();
-    match open_private(&path) {
+    match open_private(path) {
         Ok(mut file) => {
             ensure!(file.metadata()?.is_file(), "invalid configuration path");
             file.read_to_string(&mut text)?;
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value> {
@@ -208,6 +211,18 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
         }
         "config/skill" => skill_edit(&mut doc, &args)?,
         "config/trust" => {
+            // --trust never replaces an explicit refusal. Check again inside
+            // the writer lock, including the nearest repository's decision.
+            if args["only_if_unset"] == true {
+                let table: toml::Table = toml::from_str(&text)?;
+                let config = serde_json::to_value(table)?;
+                let cwd = args["cwd"].as_str().map(Path::new).unwrap_or(root);
+                match crate::config::trust(&config, cwd)? {
+                    Some(false) => bail!("project is marked as untrusted"),
+                    Some(true) => return Ok(Value::Null),
+                    None => {}
+                }
+            }
             let projects = doc
                 .entry("projects")
                 .or_insert(Item::Table(Table::new()))

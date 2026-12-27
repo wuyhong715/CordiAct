@@ -109,18 +109,10 @@ fn visible(mut data: Value) -> Value {
     data
 }
 
-fn layers(user: &Toml, args: &Value) -> Result<(Value, Value)> {
+fn layers(home: &Path, user: &Toml, args: &Value) -> Result<(Value, Value)> {
     let init: Init = serde_json::from_value(args["init"].clone())?;
     let mut effective = serde_json::to_value(user)?;
-    let mut flags = json!({});
-    if let Some(profile) = init.profile {
-        flags = effective["profiles"][&profile].clone();
-        let overrides = flags.as_object().context("unknown profile")?;
-        effective
-            .as_object_mut()
-            .context("invalid config")?
-            .extend(overrides.clone());
-    }
+    let mut flags = super::overlay(home, &init, &mut effective)?;
     for item in init.overrides {
         apply_override(&mut flags, &item)?;
         apply_override(&mut effective, &item)?;
@@ -143,8 +135,8 @@ fn layers(user: &Toml, args: &Value) -> Result<(Value, Value)> {
 }
 
 pub(crate) fn read(home: &Path, args: &Value) -> Result<Value> {
-    let user = parse(&crate::storage::read_user(home)?)?;
-    let (flags, effective) = layers(&user, args)?;
+    let user = super::base_layer(home, &serde_json::from_value(args["init"].clone())?)?;
+    let (flags, effective) = layers(home, &user, args)?;
     // Fill the upstream defaults for individual structured fields (for
     // example sandbox_workspace_write) before serving the editor projection.
     let typed = ConfigToml::try_from(serde_json::from_value::<Toml>(effective.clone())?)
@@ -232,7 +224,7 @@ fn prepare(
     )?;
     let verified = parse(&doc.to_string())?;
     ensure!(verified == next, "configuration could not be represented");
-    let (flags, effective) = layers(&verified, args)?;
+    let (flags, effective) = layers(home, &verified, args)?;
     Ok(
         json!({"version":version_for_toml(&verified),"paths":paths,"flags":flags, "effective":visible(effective), "preview":preview.public,
         "file":home.join("config.toml")}),
