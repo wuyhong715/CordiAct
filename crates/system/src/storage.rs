@@ -30,6 +30,36 @@ impl Writers {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("session lock unavailable"))?;
+        if method.starts_with("memory/") {
+            let rel = path.strip_prefix(home)?;
+            let scope = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("missing scope")?;
+            ensure!(
+                matches!(
+                    rel.parent().and_then(Path::to_str),
+                    Some("memories" | "memories_v2")
+                ) && scope.len() == 64
+                    && scope.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid memory scope"
+            );
+            if method == "memory/release" {
+                writers.remove(path);
+                return Ok(Value::Null);
+            }
+            ensure!(path.canonicalize()? == path, "invalid memory root");
+            let dir = open_private(path)?;
+            ensure!(dir.metadata()?.is_dir(), "invalid memory directory");
+            match dir.try_lock() {
+                Ok(()) => {
+                    writers.insert(path.to_owned(), dir);
+                    return Ok(Value::Bool(true));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(Value::Bool(false)),
+                Err(e) => return Err(e.into()),
+            }
+        }
         if method == "session/release" {
             writers.remove(path);
             return Ok(Value::Null);

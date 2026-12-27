@@ -36,6 +36,7 @@ interface Assets {
   models: Model[];
   prompts: Record<string, string>;
   permissions: { request: ToolSpec; exec: Record<string, unknown> };
+  memories: ToolSpec;
   guardian: { contract: string; format: Record<string, unknown> };
   resources: ToolSpec[];
   auxiliary: { list: ToolSpec; collaboration: ToolSpec; deferred: ToolSpec[] };

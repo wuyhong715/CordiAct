@@ -31,6 +31,8 @@ interface Meta {
   forked_from_id?: string;
   title?: string;
   model_provider?: string;
+  memory_scope?: string;
+  memory_mode?: "enabled" | "disabled" | "polluted";
   source?: "cli" | "exec" | "appServer";
   client?: string;
   updatedAt?: number;
@@ -155,7 +157,10 @@ async function repairTail(path: string, file: FileHandle) {
   }
   await file.appendFile("\n");
 }
-async function readRows(path: string, firstOnly = false): Promise<Dict[]> {
+export async function readRows(
+  path: string,
+  firstOnly = false,
+): Promise<Dict[]> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   const rows: Dict[] = [];
   try {
@@ -295,6 +300,26 @@ export class History {
   #path?: string;
   #saved = 0;
   #new = true;
+  #memoryChanged = false;
+
+  // Once any part of a thread opted out or received external content, do
+  // not silently opt its history back in on resume, fork or provider change.
+  configureMemory(scope?: string) {
+    if (this.#new && !this.meta.forked_from_id) {
+      if (scope) {
+        this.meta.memory_mode = "enabled";
+        this.meta.memory_scope = scope;
+      }
+    } else if (!scope || this.meta.memory_scope !== scope) {
+      this.excludeMemory("disabled");
+    }
+  }
+  excludeMemory(mode: "disabled" | "polluted" = "polluted") {
+    if (this.meta.memory_mode === "enabled") {
+      this.meta.memory_mode = mode;
+      this.#memoryChanged = true;
+    }
+  }
   private constructor(system: Requests, meta: Meta, path?: string) {
     this.#system = system;
     this.meta = meta;
@@ -341,6 +366,8 @@ export class History {
             ...meta,
             model: model || previous.model,
             title: previous.title,
+            memory_mode: previous.memory_mode,
+            memory_scope: previous.memory_scope,
             forked_from_id: previous.id,
           },
           save ? path : undefined,
@@ -355,6 +382,12 @@ export class History {
       for (const r of rows) {
         const p = r.payload;
         if (!record(p)) continue;
+        if (
+          r.type === "event_msg" &&
+          p.type === "memory_mode" &&
+          (p.mode === "disabled" || p.mode === "polluted")
+        )
+          history.meta.memory_mode = p.mode;
         if (
           !resume.fork &&
           r.type === "event_msg" &&
@@ -415,10 +448,16 @@ export class History {
           source: this.meta.source ?? "cli",
         })
       : "";
+    if (this.#memoryChanged && !this.#new)
+      data += row("event_msg", {
+        type: "memory_mode",
+        mode: this.meta.memory_mode,
+      });
     data += pending.map((i) => row("response_item", i)).join("");
     if (event) data += row("event_msg", event);
     if (data) await this.#file!.appendFile(data);
     this.#new = false;
+    this.#memoryChanged = false;
     this.#saved = this.items.length;
   }
   async saveGoal() {

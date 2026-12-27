@@ -18,6 +18,7 @@ export interface Services {
   sample: typeof sample;
   loop: typeof runTurn;
   guardian: typeof autoReview;
+  memories: typeof import("./memories/index.ts").startMemories;
 }
 type ToolFactory = (turn: Turn) => Definition[] | Promise<Definition[]>;
 type Listener = (event: Readonly<Record<string, unknown>>) => void;

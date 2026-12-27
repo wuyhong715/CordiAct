@@ -147,7 +147,25 @@ export interface McpServer {
     { approval_mode?: McpApproval; output_token_limit?: number }
   > | null;
 }
+export interface Memories {
+  version: "v1" | "v2";
+  dual_write: boolean;
+  disable_on_external_context: boolean;
+  generate_memories: boolean;
+  use_memories: boolean;
+  dedicated_tools: boolean;
+  max_raw_memories_for_consolidation: number;
+  max_unused_days: number;
+  max_rollout_age_days: number;
+  max_rollouts_per_startup: number;
+  min_rollout_idle_hours: number;
+  min_rate_limit_remaining_percent: number;
+  extract_model: string | null;
+  consolidation_model: string | null;
+  consolidation_service_tier: string;
+}
 export interface Settings {
+  memories?: Memories | null;
   root: string;
   home: string;
   trusted: boolean;
@@ -207,6 +225,7 @@ export interface Goal {
 }
 export interface SessionOptions {
   planMode?: boolean;
+  memoryFor?: "extraction" | "consolidation";
   reviewerFor?: { threadId: string; turnId: string };
   baseInstructions?: string;
   model: string;

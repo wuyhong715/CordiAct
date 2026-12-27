@@ -144,7 +144,28 @@ export class Router {
       }
       return [...namespaces.values()];
     }
-    const tools = this.nestedSpecs();
+    // Eager namespaces (currently Memories) stay grouped on the wire.
+    const tools: ToolSpec[] = [];
+    const grouped = new Map<string, ToolSpec>();
+    for (const def of this.#all.values()) {
+      if (def.code || def.hidden || def.deferred) continue;
+      if (!def.namespace) {
+        tools.push(def.spec);
+        continue;
+      }
+      const ns = def.namespace;
+      if (!grouped.has(ns)) {
+        const group = {
+          type: "namespace",
+          name: ns,
+          description: namespaceDescription(ns),
+          tools: [],
+        };
+        grouped.set(ns, group);
+        tools.push(group);
+      }
+      grouped.get(ns)!.tools!.push(def.spec);
+    }
     if (this.deferred().length) tools.push(directSpec("tool_search"));
     const mode =
       this.turn.options.search ?? this.turn.settings.web_search ?? "cached";

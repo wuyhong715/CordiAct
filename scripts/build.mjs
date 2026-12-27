@@ -37,6 +37,33 @@ for (const name of [
 ]) {
   prompts[name] = await upstream("prompts/templates/" + name + ".md");
 }
+for (const suffix of ["", "_v2"]) {
+  for (const name of [
+    "stage_one_system",
+    "stage_one_input",
+    "consolidation",
+    "read_path",
+  ]) {
+    const path = name === "read_path" ? "ext/memories" : "memories/write";
+    prompts["memories/" + name + suffix] = await upstream(
+      path + "/templates/memories/" + name + suffix + ".md",
+    );
+  }
+}
+const memorySource = await upstream("memories/write/src/lib.rs");
+for (const name of [
+  "EXTENSIONS_FOLDER_STRUCTURE",
+  "EXTENSIONS_PRIMARY_INPUTS",
+]) {
+  const block = memorySource
+    .split("const " + name + ': &str = r#"')[1]
+    ?.split('"#;')[0];
+  if (!block) throw Error("missing memory template " + name);
+  prompts["memories/" + name.toLowerCase()] = block.trim();
+}
+prompts["memories/ad_hoc"] = await upstream(
+  "memories/write/templates/extensions/ad_hoc/instructions.md",
+);
 prompts.plan = await upstream("collaboration-mode-templates/templates/plan.md");
 for (const name of ["continuation", "budget_limit", "objective_updated"])
   prompts["goals/" + name] = await upstream(
@@ -46,6 +73,7 @@ prompts.default = await upstream("models-manager/prompt.md");
 const { models } = JSON.parse(await upstream("models-manager/models.json"));
 const client = JSON.parse(await read("package.json"));
 const data = {
+  memories: JSON.parse(await read("upstream/codex/memories.json")),
   guardian: JSON.parse(await read("upstream/codex/guardian.json")),
   permissions: JSON.parse(await read("upstream/codex/permissions.json")),
   resources: JSON.parse(await read("upstream/codex/resources.json")),

@@ -76,9 +76,18 @@ impl Host {
             method @ ("config/mcp" | "config/trust") => {
                 storage::edit(&self.home, &self.root, method, params)
             }
-            method @ ("session/acquire" | "session/release") => {
-                self.writers.request(&self.home, method, params)
+            "memory/scope" => api::memory_scope(&self.home, config).await,
+            "redact" => {
+                let values: Vec<String> = serde_json::from_value(params)?;
+                Ok(json!(
+                    values
+                        .into_iter()
+                        .map(codex_secrets::redact_secrets)
+                        .collect::<Vec<_>>()
+                ))
             }
+            method @ ("session/acquire" | "session/release" | "memory/acquire"
+            | "memory/release") => self.writers.request(&self.home, method, params),
             method @ ("responses/stream" | "responses/websocket") => {
                 api::stream(self, config, params, reply, method == "responses/websocket").await
             }

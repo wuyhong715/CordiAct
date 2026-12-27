@@ -24,6 +24,8 @@ codex-utils-image = { path = "../../.upstream/codex-rs/utils/image" }
 reqwest = { version = "0.12", default-features = false }
 codex-http-client = { path = "../../.upstream/codex-rs/http-client" }
 codex-rmcp-client = { path = "../../.upstream/codex-rs/rmcp-client" }
+codex-secrets = { path = "../../.upstream/codex-rs/secrets" }
+sha2 = "0.10"
 codex-config = { path = "../../.upstream/codex-rs/config" }
 codex-exec-server = { path = "../../.upstream/codex-rs/exec-server" }
 codex-execpolicy = { path = "../../.upstream/codex-rs/execpolicy" }

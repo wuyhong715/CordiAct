@@ -95,6 +95,8 @@ async function tracked(
   resource = false,
   limit = 10000,
 ): Promise<Outcome> {
+  if (turn.settings.memories?.disable_on_external_context)
+    turn.history.excludeMemory();
   const item = {
     type: "mcp_tool_call",
     id: turn.next(),

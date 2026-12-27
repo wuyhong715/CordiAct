@@ -11,6 +11,7 @@ export function namespaceDescription(ns: string) {
   const source = [
     ...assets.tools.code,
     assets.permissions.request,
+    assets.memories,
     assets.auxiliary.collaboration,
     ...assets.auxiliary.deferred,
   ].find((s) => s.name === ns);

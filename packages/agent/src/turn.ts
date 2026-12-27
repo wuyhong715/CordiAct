@@ -21,6 +21,7 @@ import {
 } from "./types.ts";
 
 export interface SessionState {
+  memory?: import("./memories/index.ts").Memory;
   readonly system: Requests;
   readonly plugins: Plugins;
   readonly settings: Settings;
@@ -86,7 +87,9 @@ export class Turn {
   }
   get code() {
     return (
-      !this.options.reviewerFor && this.model.tool_mode === "code_mode_only"
+      !this.options.reviewerFor &&
+      this.options.memoryFor !== "extraction" &&
+      this.model.tool_mode === "code_mode_only"
     );
   }
   get system() {

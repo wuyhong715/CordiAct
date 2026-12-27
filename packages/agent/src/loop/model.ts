@@ -80,6 +80,9 @@ export function modelRequest(
             parent_turn_id: options.reviewerFor.turnId,
           }
         : {}),
+      ...(options.memoryFor
+        ? { "x-openai-subagent": "memory_" + options.memoryFor }
+        : {}),
       thread_id: history.id,
       originator: "cordiact",
       session_id: turn.state.group.root,

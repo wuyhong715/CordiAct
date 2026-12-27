@@ -131,6 +131,9 @@ export async function prepare(turn: Turn) {
     ...new Set(turn.router.deferred().map((def) => def.namespace!)),
   ];
   const parts = turn.context.findLast((i) => i.role === "developer")?.content;
+  if (turn.state.path === "/root" && !turn.options.reviewerFor)
+    for (const part of turn.state.memory?.instructions ?? [])
+      parts?.push(text(part));
   if (namespaces.length)
     parts?.push(
       text(
@@ -206,6 +209,11 @@ export async function runTurn(turn: Turn, input: Content[]) {
       accountGoal(turn, complete.usage);
       // Persist the completed sampling result before doing any work. A crash
       // after dispatch cannot re-execute an unpaired call during resume.
+      if (
+        turn.settings.memories?.disable_on_external_context &&
+        items.some((i) => i.type === "web_search_call")
+      )
+        history.excludeMemory();
       history.items.push(...items);
       await history.flush();
       for (const item of items) display(turn, item);

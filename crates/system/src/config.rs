@@ -1,6 +1,7 @@
 //! Read only the user's selected home. Repository files cannot redirect credentials,
 //! select a sandbox, or register executable extensions.
 use anyhow::{Context, Result, ensure};
+use codex_config::types::{MemoriesConfig, MemoriesToml, MemoryVersion};
 use codex_execpolicy::{Policy, PolicyParser};
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::PermissionProfile;
@@ -116,6 +117,26 @@ pub fn endpoint(url: &str) -> Result<String> {
     Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
+// Match core/src/config/mod.rs for profiles without an older memories root.
+fn memories(home: &Path, config: &Value) -> Result<Option<MemoriesConfig>> {
+    if config["features"]["memories"] != true {
+        return Ok(None);
+    }
+    let mut options: MemoriesToml =
+        serde_json::from_value::<Option<MemoriesToml>>(config["memories"].clone())?
+            .unwrap_or_default();
+    if options.version.is_none()
+        && options.dual_write != Some(false)
+        && matches!(
+            home.join(MemoryVersion::V1.directory_name()).try_exists(),
+            Ok(false)
+        )
+    {
+        options.version = Some(MemoryVersion::V2);
+    }
+    Ok(Some(options.into()))
+}
+
 impl Settings {
     pub fn load(home: &Path, root: &Path, params: Value) -> Result<Self> {
         let init: Init = serde_json::from_value(params)?;
@@ -215,7 +236,7 @@ impl Settings {
             "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
             "stream_retries":p["stream_max_retries"].as_u64().unwrap_or(5).min(10),
             "features":c["features"], "history":c["history"]["persistence"],
-            "mcp_servers":mcp.describe(),
+            "memories":memories(home, &c)?, "mcp_servers":mcp.describe(),
             "websockets":p["supports_websockets"].as_bool().unwrap_or(name=="openai") && c["features"]["responses_websockets"]!=false,
             "shell":env::var("SHELL").ok().filter(|s| matches!(s.as_str(),"/bin/bash"|"/bin/sh"|"/usr/bin/bash"|"/bin/zsh"|"/usr/bin/zsh")).unwrap_or_else(|| "/bin/bash".into()),
         });

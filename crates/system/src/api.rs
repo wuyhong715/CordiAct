@@ -34,6 +34,33 @@ async fn manager(home: &Path) -> Arc<AuthManager> {
     .await
 }
 
+// Isolate memory by directory, provider endpoint and ChatGPT account without
+// passing any credentials or account identifiers through the stdio protocol.
+pub async fn memory_scope(home: &Path, config: &Settings) -> Result<Value> {
+    use sha2::{Digest, Sha256};
+    let mut account = None;
+    if config.endpoint.is_none()
+        && login::read_openai_api_key_from_env().is_none()
+        && let Some(auth) = manager(home).await.auth().await
+        && auth.is_chatgpt_auth()
+    {
+        let identity = (auth.get_account_id(), auth.get_chatgpt_user_id());
+        ensure!(
+            identity.0.is_some() || identity.1.is_some(),
+            "missing account identity"
+        );
+        account = Some(identity);
+    }
+    let key = serde_json::to_vec(&(
+        &config.public["root"],
+        &config.public["provider"],
+        &config.endpoint,
+        &config.key_env,
+        &account,
+    ))?;
+    Ok(json!({"scope":format!("{:x}",Sha256::digest(key)), "chatgpt":account.is_some()}))
+}
+
 pub async fn status(home: &Path) -> Result<Value> {
     let mode = if login::read_openai_api_key_from_env().is_some() {
         Some("api_key")

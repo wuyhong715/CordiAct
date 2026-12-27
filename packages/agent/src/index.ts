@@ -5,6 +5,8 @@ import { assets, defaultModel, prompt } from "./assets.ts";
 import { initialContext, skills, projectPath, text } from "./loop/context.ts";
 import { History, type Resume } from "./loop/history.ts";
 import { autoReview } from "./loop/guardian.ts";
+import { startMemories } from "./memories/index.ts";
+import { memoryTools } from "./memories/tools.ts";
 import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
@@ -42,11 +44,13 @@ export function defaults() {
   plugins.provide("sample", sample);
   plugins.provide("loop", runTurn);
   plugins.provide("guardian", autoReview);
+  plugins.provide("memories", startMemories);
   plugins.tools("codex-shell", shellTools);
   plugins.tools("codex-permissions", permissionTools);
   plugins.tools("codex-mcp", mcpTools);
   plugins.tools("codex-edit", editTools);
   plugins.tools("codex-plan", planTools);
+  plugins.tools("codex-memory-tools", memoryTools);
   plugins.tools("codex-code-mode", codeTools);
   plugins.tools("codex-multi-agent", agentTools);
   plugins.tools("codex-control", controlTools);
@@ -116,6 +120,7 @@ export class Agent {
       const event = { type: "thread.started" as const, thread_id: history.id };
       plugins.emit(event);
       interaction.event(event);
+      agent.state.memory = await plugins.get("memories")(agent.state);
       return agent;
     } catch (e) {
       await history?.close();
@@ -217,6 +222,7 @@ export class Agent {
     );
   }
   async close() {
+    await this.state.memory?.close();
     await this.state.group.close();
     await closeSessions(this.state);
     try {
