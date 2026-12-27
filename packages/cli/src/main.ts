@@ -134,6 +134,26 @@ async function start(
   const { v, command, init } = args;
   if (command === "login" || command === "logout")
     return login(system, args, terminal, signal);
+  const earlyProbe = (v as Record<string, unknown>)["probe-filesystem-path"];
+  if (command === "doctor" && typeof earlyProbe === "string") {
+    try {
+      const path = resolve(earlyProbe);
+      const info = await lstat(path);
+      if (!info.isDirectory()) throw Error("not a directory");
+      const file = await open(
+        path,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+      );
+      await file.close();
+      if (v.json) print({ ok: true, path });
+      process.exitCode = 0;
+    } catch (error) {
+      if (v.json)
+        print({ ok: false, path: earlyProbe, error: safe(errorText(error)) });
+      process.exitCode = 1;
+    }
+    return;
+  }
   const originalSystem = system;
   let c = await system.call<Settings>("initialize", init, signal);
   if (args.route === "debug models" || args.command === "models")
@@ -187,26 +207,6 @@ async function start(
     return;
   }
   if (command === "doctor") {
-    const probe = (v as Record<string, unknown>)["probe-filesystem-path"];
-    if (typeof probe === "string") {
-      try {
-        const path = resolve(probe);
-        const info = await lstat(path);
-        if (!info.isDirectory()) throw Error("not a directory");
-        const file = await open(
-          path,
-          constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-        );
-        await file.close();
-        if (v.json) print({ ok: true, path });
-        process.exitCode = 0;
-      } catch (error) {
-        if (v.json)
-          print({ ok: false, path: probe, error: safe(errorText(error)) });
-        process.exitCode = 1;
-      }
-      return;
-    }
     const started = Date.now();
     const endpoint = (c as Settings & { endpoint?: string }).endpoint;
     const test = await system.call<{ exit_code: number; output: string }>(
