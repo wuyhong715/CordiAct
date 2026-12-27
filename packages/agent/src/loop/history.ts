@@ -28,6 +28,7 @@ import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
 
 interface Meta {
+  dynamic_tools?: import("@codex-v2/DynamicToolSpec").DynamicToolSpec[];
   id: string;
   cwd: string;
   timestamp: string;
@@ -428,6 +429,7 @@ export class History {
             title: previous.title,
             memory_mode: previous.memory_mode,
             memory_scope: previous.memory_scope,
+            dynamic_tools: previous.dynamic_tools,
             forked_from_id: previous.id,
           },
           save ? path : undefined,

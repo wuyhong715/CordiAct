@@ -430,6 +430,24 @@ export function fromEvent(
         reasoningEffort: null,
       };
     }
+    case "dynamic_tool_call": {
+      const success = typeof item.success === "boolean" ? item.success : null;
+      return {
+        type: "dynamicToolCall",
+        id,
+        namespace: typeof item.namespace === "string" ? item.namespace : null,
+        tool: string(item.tool),
+        arguments:
+          item.arguments as import("@codex-protocol/serde_json/JsonValue").JsonValue,
+        status:
+          success == null ? "inProgress" : success ? "completed" : "failed",
+        contentItems: Array.isArray(item.contentItems)
+          ? item.contentItems
+          : null,
+        success,
+        durationMs: null,
+      };
+    }
     case "mcp_tool_call": {
       const result = record(item.result) ? item.result : null;
       return {

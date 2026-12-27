@@ -36,7 +36,7 @@ export function searchTools(
           def.namespace,
           name,
           def.spec.description ?? "",
-          namespaceDescription(def.namespace!),
+          def.namespaceDescription ?? namespaceDescription(def.namespace!),
         ].join(" "),
       );
       const counts = new Map<string, number>();
@@ -70,7 +70,7 @@ export function searchTools(
       grouped.set(ns, {
         type: "namespace",
         name: ns,
-        description: namespaceDescription(ns),
+        description: def.namespaceDescription ?? namespaceDescription(ns),
         tools: [],
       });
     grouped.get(ns)!.tools!.push({ ...def.spec, defer_loading: true });

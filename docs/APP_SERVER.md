@@ -52,10 +52,34 @@
 
 默认在新线程使用新配置。批量写入时 `reloadUserConfig: true` 会刷新已有线程的技能、压缩提示词、审查模型和项目指令文件选项。账号、模型服务、信任和权限的修改请在新会话使用，服务级账号状态在重启编辑器服务后更新。
 
+## 客户端动态工具
+
+编辑器在 `initialize` 声明 `capabilities.experimentalApi: true` 后，可以通过 `thread/start.dynamicTools` 对单个会话注册函数或命名空间。如下声明会把工具交给当前编辑器处理。
+
+```json
+{
+  "dynamicTools": [
+    {
+      "type": "function",
+      "name": "selected_files",
+      "description": "List paths selected by the user in the editor",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+    }
+  ]
+}
+```
+
+调用时收到带请求 ID 的 `item/tool/call`。客户端按 `threadId`、`turnId`、`callId` 和可选的 `namespace` 分发 `tool` 和 `arguments`，以相同请求 ID 应答。文本结果示例为 `{"success":true,"contentItems":[{"type":"inputText","text":"src/main.ts"}]}`。也可返回 `structuredContent` 和 `success`，或失败时返回 `{"success":false,"errorMessage":"No selection"}`。动态工具在客户端执行，客户端负责参数校验、访问控制和用户确认。中断后应停止对应操作，已在外部系统完成的写入不会自动撤销。
+
+命名空间包含 `type: "namespace"`、`name`、`description` 和 `tools`。其中的函数可设置 `deferLoading: true` 参与工具搜索。Code Mode 使用 `tools.命名空间__函数名`。普通持久会话会保存工具声明，恢复后由当前编辑器接收请求。子代理、自动审批、代码审查和记忆提取不会调用编辑器工具。
+
+需要限定模型的工具范围时，在新建会话的同一请求中传入 `isolatedDynamicTools: true`、`ephemeral: true`、`environments: []`、`baseInstructions` 和 `developerInstructions`。模型只会接收指定的指令、输入和工具。没有项目环境、文件读取、命令、MCP、用户扩展、子代理、记忆和会话持久化。服务本身仍使用已配置的模型提供方。Code Mode 模型保留用于分发工具的隔离解释器。示例与错误处理见 [动态工具测试](../tests/dynamic_tools.py)。
+
 ## 已覆盖范围
 
 | 功能 | 方法 |
 |---|---|
+| 动态工具 | `thread/start.dynamicTools`、`thread/start.isolatedDynamicTools`、`item/tool/call` |
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |

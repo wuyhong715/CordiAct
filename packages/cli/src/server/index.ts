@@ -240,6 +240,15 @@ class Server {
       });
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
+    if (p.dynamicTools != null || p.isolatedDynamicTools === true) {
+      if (method !== "thread/start")
+        throw new RpcError(-32600, "dynamic tools require thread/start");
+      if (!this.#experimental)
+        throw new RpcError(
+          -32600,
+          "thread/start.dynamicTools requires experimentalApi capability",
+        );
+    }
     if (
       p.runtimeWorkspaceRoots != null &&
       ["thread/start", "thread/resume", "thread/fork", "turn/start"].includes(

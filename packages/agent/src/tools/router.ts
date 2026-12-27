@@ -30,6 +30,7 @@ export interface Definition {
   parallel?: boolean;
   code?: boolean;
   namespace?: string;
+  namespaceDescription?: string;
   hidden?: boolean;
   deferred?: boolean;
   run: (input: unknown, invocation: Invocation) => Promise<Outcome>;
@@ -82,6 +83,7 @@ export class Router {
   constructor(turn: Turn, definitions: Definition[]) {
     this.turn = turn;
     for (const def of definitions) this.register(def);
+    if (turn.options.isolated) return;
     for (const external of turn.state.plugins.external()) {
       this.register({
         spec: {
@@ -114,6 +116,12 @@ export class Router {
     if (!key || this.#all.has(key)) throw Error("duplicate tool " + key);
     this.#all.set(key, def);
   }
+  describe(name: string) {
+    for (const def of this.#all.values())
+      if (def.namespace === name && def.namespaceDescription !== undefined)
+        return def.namespaceDescription;
+    return namespaceDescription(name);
+  }
   nestedSpecs() {
     return [...this.#all.values()]
       .filter((t) => !t.code && !t.hidden && !t.deferred)
@@ -129,7 +137,7 @@ export class Router {
         if (!def.code || !def.namespace || def.hidden || def.deferred) continue;
         const ns = def.namespace;
         if (!namespaces.has(ns)) {
-          const desc = namespaceDescription(ns);
+          const desc = this.describe(ns);
           namespaces.set(ns, {
             type: "namespace",
             name: ns,
@@ -158,7 +166,7 @@ export class Router {
         const group = {
           type: "namespace",
           name: ns,
-          description: namespaceDescription(ns),
+          description: this.describe(ns),
           tools: [],
         };
         grouped.set(ns, group);
@@ -169,7 +177,7 @@ export class Router {
     if (this.deferred().length) tools.push(directSpec("tool_search"));
     const mode =
       this.turn.options.search ?? this.turn.settings.web_search ?? "cached";
-    if (mode !== "disabled")
+    if (!this.turn.options.isolated && mode !== "disabled")
       tools.push({
         ...directSpec("web_search"),
         external_web_access: mode === "live",

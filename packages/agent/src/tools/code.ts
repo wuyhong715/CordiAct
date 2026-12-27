@@ -247,7 +247,7 @@ export function codeTools(turn: Turn): Definition[] {
       }
     }
   }
-  return [
+  const definitions: Definition[] = [
     {
       ...definition("exec", async (input, inv) => {
         if (cells.size >= 8) throw Error("too many active code cells");
@@ -326,4 +326,5 @@ export function codeTools(turn: Turn): Definition[] {
       },
     },
   ];
+  return turn.options.isolated ? definitions.slice(0, 2) : definitions;
 }

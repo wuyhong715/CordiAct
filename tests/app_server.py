@@ -38,6 +38,7 @@ SPECIAL = {
     "item/fileChange/requestApproval": "FileChangeRequestApprovalParams",
     "item/permissions/requestApproval": "PermissionsRequestApprovalParams",
     "item/tool/requestUserInput": "ToolRequestUserInputParams",
+    "item/tool/call":"DynamicToolCallParams",
     "mcpServer/elicitation/request": "McpServerElicitationRequestParams",
 }
 

@@ -6,7 +6,8 @@ export type { Approval, Sandbox };
 export type Dict = Record<string, unknown>;
 export type Content =
   | { type: "input_text" | "output_text"; text: string }
-  | { type: "input_image"; image_url: string; detail?: string };
+  | { type: "input_image"; image_url: string; detail?: string }
+  | { type: "input_audio"; audio_url: string };
 export type InputItem = Dict & {
   type: string;
   role?: string;
@@ -102,6 +103,10 @@ export interface DisplayDetails {
   cwd?: string;
 }
 export interface Interaction {
+  dynamic?(
+    request: import("@codex-v2/DynamicToolCallParams").DynamicToolCallParams,
+    signal: AbortSignal,
+  ): Promise<Dict>;
   reviewMode?(stage: "enter" | "exit", value: string, request?: string): void;
   review?(event: ReviewEvent): void;
   event(
@@ -250,6 +255,8 @@ export interface Goal {
   updatedAt: number;
 }
 export interface SessionOptions {
+  dynamicTools?: import("@codex-v2/DynamicToolSpec").DynamicToolSpec[];
+  isolated?: boolean;
   planMode?: boolean;
   memoryFor?: "extraction" | "consolidation";
   reviewerFor?: { threadId: string; turnId: string };

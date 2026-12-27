@@ -106,6 +106,12 @@ export class ThreadUI implements Interaction {
       this.rpc.notify("thread/goal/cleared", { threadId: this.id });
     this.#goal = JSON.stringify(g);
   }
+  dynamic(
+    params: import("@codex-v2/DynamicToolCallParams").DynamicToolCallParams,
+    signal: AbortSignal,
+  ) {
+    return this.rpc.request("item/tool/call", params, signal);
+  }
   #start(item: ThreadItem) {
     const startedAtMs = Date.now();
     item = { ...item, startedAtMs, completedAtMs: null };

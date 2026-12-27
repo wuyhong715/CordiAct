@@ -187,6 +187,14 @@ export async function initialContext(
   options: SessionOptions,
   model: Model,
 ): Promise<InputItem[]> {
+  if (options.isolated) {
+    if (!options.baseInstructions || !c.instructions)
+      throw Error("missing isolated thread instructions");
+    return [
+      message("developer", text(options.baseInstructions)),
+      message("developer", text(c.instructions)),
+    ];
+  }
   const dirs = c.trusted ? await projectPath(c.root) : [];
   const docs = await instructions(c, dirs);
   const list =

@@ -17,6 +17,8 @@ import { System } from "./system.ts";
 import { AgentGroup, agentTools, closeSessions } from "./tools/agents.ts";
 import { controlTools, continuation, userGoal } from "./tools/control.ts";
 import { codeTools } from "./tools/code.ts";
+import { dynamicCatalog, dynamicTools } from "./tools/dynamic.ts";
+export { dynamicCatalog };
 import { editTools, planTools } from "./tools/edit.ts";
 import { mcpTools } from "./tools/mcp.ts";
 import { permissionTools } from "./tools/permissions.ts";
@@ -63,6 +65,7 @@ export function defaults() {
   plugins.tools("codex-plan", planTools);
   plugins.tools("codex-memory-tools", memoryTools);
   plugins.tools("codex-code-mode", codeTools);
+  plugins.tools("codex-dynamic", dynamicTools);
   plugins.tools("codex-multi-agent", agentTools);
   plugins.tools("codex-control", controlTools);
   return plugins;
@@ -100,7 +103,10 @@ export class Agent {
     const plugins = defaults();
     let history: History | undefined;
     try {
-      for (const path of input.plugins ?? []) await plugins.load(path);
+      if (options.isolated && (!options.ephemeral || input.resume))
+        throw Error("isolation requires a fresh ephemeral thread");
+      if (!options.isolated)
+        for (const path of input.plugins ?? []) await plugins.load(path);
       history = await History.create(
         system,
         settings,
@@ -108,6 +114,12 @@ export class Agent {
         options.ephemeral,
         input.resume,
       );
+      if (interaction.dynamic) {
+        if (options.dynamicTools?.length)
+          history.meta.dynamic_tools = options.dynamicTools;
+        else if (history.meta.dynamic_tools)
+          options.dynamicTools = dynamicCatalog(history.meta.dynamic_tools);
+      }
       if (!options.model)
         options.model = history.meta.model || settings.model || defaultModel;
       history.meta.model = options.model;
@@ -131,7 +143,8 @@ export class Agent {
       const event = { type: "thread.started" as const, thread_id: history.id };
       plugins.emit(event);
       interaction.event(event);
-      agent.state.memory = await plugins.get("memories")(agent.state);
+      if (!options.isolated)
+        agent.state.memory = await plugins.get("memories")(agent.state);
       return agent;
     } catch (e) {
       await history?.close();

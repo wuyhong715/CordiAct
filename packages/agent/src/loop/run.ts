@@ -12,7 +12,6 @@ import {
 } from "../types.ts";
 import { accountGoal } from "../tools/control.ts";
 import { closeSessions } from "../tools/agents.ts";
-import { namespaceDescription } from "../tools/search.ts";
 import { Router } from "../tools/router.ts";
 import { message, projectPath, text } from "./context.ts";
 import { interrupted, normalize } from "./history.ts";
@@ -142,7 +141,7 @@ export async function prepare(turn: Turn) {
           "<tools>",
           "Deferred tool namespaces:",
           ...namespaces.map(
-            (ns) => "- " + ns + ": " + namespaceDescription(ns),
+            (ns) => "- " + ns + ": " + turn.router.describe(ns),
           ),
           "</tools>",
         ].join("\n"),
@@ -173,6 +172,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
     history.items.push(...turn.state.group.drain(history.id));
     const injections =
       !turn.initial &&
+      !turn.options.isolated &&
       !turn.options.codeReviewFor &&
       !turn.options.reviewerFor &&
       !turn.options.memoryFor &&

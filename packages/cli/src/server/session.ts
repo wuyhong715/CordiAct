@@ -6,6 +6,7 @@ import { realpath } from "node:fs/promises";
 import type { UserInput } from "@codex-v2/UserInput";
 import {
   Agent,
+  dynamicCatalog,
   reviewHint,
   reviewTarget,
   System,
@@ -111,6 +112,43 @@ export class Session {
     this.#ephemeral = ephemeral;
   }
   static async open(host: Host, p: Dict, resume?: Resume) {
+    if (
+      p.isolatedDynamicTools != null &&
+      typeof p.isolatedDynamicTools !== "boolean"
+    )
+      throw Error("expected isolatedDynamicTools to be a boolean");
+    const isolated = p.isolatedDynamicTools === true;
+    if (isolated) {
+      if (resume || p.ephemeral !== true)
+        throw new RpcError(
+          -32600,
+          "isolated tools require a fresh ephemeral thread",
+        );
+      if (
+        !optional(p.baseInstructions)?.trim() ||
+        !optional(p.developerInstructions)?.trim()
+      )
+        throw new RpcError(
+          -32600,
+          "isolated dynamic tools require explicit baseInstructions and developerInstructions",
+        );
+      if (
+        !Array.isArray(p.environments) ||
+        p.environments.length ||
+        p.runtimeWorkspaceRoots != null ||
+        p.selectedCapabilityRoots != null
+      )
+        throw new RpcError(
+          -32600,
+          "explicit isolation requires a thread without environments or capability roots",
+        );
+    }
+    let dynamicTools;
+    try {
+      dynamicTools = dynamicCatalog(p.dynamicTools);
+    } catch (e) {
+      throw new RpcError(-32600, errorText(e));
+    }
     const root = await realpath(optional(p.cwd) ?? host.args.root);
     const system = new System(host.binary, root, host.home);
     let agent: Agent | undefined;
@@ -118,9 +156,9 @@ export class Session {
       const defaults = host.args.init;
       const config = await system.call<Settings>("initialize", {
         ...defaults,
-        runtime_workspace_roots: p.runtimeWorkspaceRoots,
+        runtime_workspace_roots: isolated ? [] : p.runtimeWorkspaceRoots,
         interactive: true,
-        overrides: [...defaults.overrides, ...configEdits(p)],
+        overrides: isolated ? [] : [...defaults.overrides, ...configEdits(p)],
         provider: optional(p.modelProvider) ?? defaults.provider,
         approval: optional(p.approvalPolicy) ?? defaults.approval,
         reviewer: optional(p.approvalsReviewer) ?? defaults.reviewer,
@@ -131,7 +169,13 @@ export class Session {
           optional(p.permissions) ??
           (p.sandbox == null ? defaults.permission_profile : undefined),
       });
-      if (p.developerInstructions != null)
+      if (isolated) {
+        config.instructions = string(p.developerInstructions);
+        config.effort = null;
+        config.compact_prompt = null;
+        config.features = { goals: false, multi_agent: false };
+        config.reviewer = "user";
+      } else if (p.developerInstructions != null)
         config.instructions = [
           config.instructions,
           string(p.developerInstructions),
@@ -151,7 +195,10 @@ export class Session {
           model: optional(p.model) ?? host.args.v.model ?? "",
           effort: host.args.v.effort,
           maxSteps: host.args.maxSteps,
-          subagents: !host.args.v["no-subagents"],
+          subagents: !isolated && !host.args.v["no-subagents"],
+          dynamicTools,
+          isolated,
+          search: isolated ? "disabled" : undefined,
           ephemeral,
           baseInstructions: optional(p.baseInstructions),
           serviceTier: optional(p.serviceTier),
@@ -187,7 +234,12 @@ export class Session {
     return this.#ephemeral;
   }
   response(includeTurns: boolean, resume: boolean) {
-    const payload = started(this.agent, this.ui.describe(includeTurns));
+    const payload = {
+      ...started(this.agent, this.ui.describe(includeTurns)),
+      ...(this.agent.state.options.isolated
+        ? { isolatedDynamicTools: true }
+        : {}),
+    };
     return resume
       ? {
           ...payload,
@@ -221,6 +273,19 @@ export class Session {
     await this.#job;
   }
   async access(p: Dict, resume = false) {
+    if (
+      this.agent.state.options.isolated &&
+      (p.sandbox != null ||
+        p.sandboxPolicy != null ||
+        p.permissions != null ||
+        p.runtimeWorkspaceRoots != null ||
+        (p.environments != null &&
+          (!Array.isArray(p.environments) || p.environments.length)))
+    )
+      throw new RpcError(
+        -32600,
+        "cannot attach environments to an isolated thread",
+      );
     if (
       p.permissions == null &&
       p.runtimeWorkspaceRoots == null &&
@@ -259,6 +324,14 @@ export class Session {
     if (p.cwd != null && (await realpath(string(p.cwd))) !== c.root)
       throw Error("start a new thread to change the working directory");
     const input = inputItems(p.input);
+    if (
+      options.isolated &&
+      input.some((i) => i.type !== "text" && i.type !== "image")
+    )
+      throw new RpcError(
+        -32600,
+        "isolated threads accept only explicit text and inline media",
+      );
     const model = optional(p.model) ?? options.model;
     const effort = optional(p.effort) ?? options.effort;
     const schema = p.outputSchema == null ? undefined : object(p.outputSchema);
@@ -310,6 +383,8 @@ export class Session {
     });
   }
   async review(p: Dict) {
+    if (this.agent.state.options.isolated)
+      throw new RpcError(-32600, "review unavailable on isolated threads");
     await this.ready();
     if (p.delivery != null && p.delivery !== "inline")
       throw Error("only inline review delivery is supported");
@@ -422,6 +497,8 @@ export class Session {
     );
   }
   async compact() {
+    if (this.agent.state.options.isolated)
+      throw new RpcError(-32600, "compaction unavailable on isolated threads");
     await this.ready();
     const controller = new AbortController();
     this.#cancel = controller;

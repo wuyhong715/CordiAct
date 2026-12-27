@@ -51,7 +51,14 @@ export class Plugins {
   }
   async definitions(turn: Turn) {
     const groups = await Promise.all(
-      [...this.#providers.values()].map((factory) => factory(turn)),
+      [...this.#providers.entries()]
+        .filter(
+          ([id]) =>
+            !turn.options.isolated ||
+            id === "codex-dynamic" ||
+            id === "codex-code-mode",
+        )
+        .map(([, factory]) => factory(turn)),
     );
     return groups.flat();
   }
