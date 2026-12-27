@@ -19,6 +19,7 @@ cordiact (Rust 启动器)
 
 | 上游实现 | CordiAct 对应位置 | 处理方式 |
 |---|---|---|
+| `app-server/src/config_manager_service.rs`、`config/src/fingerprint.rs` | [configuration.ts](../packages/cli/src/server/configuration.ts)、[config](../crates/system/src/config) | 复用上游版本计算与配置类型，移植 TOML 选择器、合并、冲突和原子更新。TS 提供编辑器配置视图 |
 | `ext/skills/src`、`config/src/skills_config.rs` | [skills.ts](../packages/agent/src/loop/skills.ts)、[storage.rs](../crates/system/src/storage.rs) | TS 按受信任范围发现本地技能，处理点名与上下文。Rust 原子写入技能开关 |
 | `memories/write/src`、`ext/memories/src`、`state/src/runtime/memories` | [memories](../packages/agent/src/memories) | TS 管理开关、提取、私有合并会话、SQLite、工具和上下文。Rust 复用配置默认值、脱敏和文件锁 |
 | `core/src/tasks/review.rs`、`prompts/src/review_request.rs`、`protocol/src/review_format.rs` | [review.ts](../packages/agent/src/loop/review.ts) | 从发布树提取审查模板。TS 选择目标、隔离上下文、解析结果并将用户可见意见写回父会话 |
@@ -55,7 +56,8 @@ cordiact (Rust 启动器)
 10. `tests/memories.py` 对照四个官方记忆工具，覆盖默认关闭、空闲筛选、跨进程互斥、v1 与 v2、隐私隔离和失败后恢复。
 11. `tests/history.py` 对照会话命名、翻页、回退、归档与取消归档。验证中断回退、重启后模型历史和写入锁。
 12. `tests/file_search.py`、`tests/skills.py` 对照文件路径与字素下标、技能开关、显式与文本点名，验证终端选择、撤销、信任隔离、历史回放和软链接处理。
-13. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+13. `tests/configuration.py` 对照配置来源、版本冲突、覆写、合并、删除和错误码。另测两台客户端写入、注释保留、权限隔离和局部刷新。
+14. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

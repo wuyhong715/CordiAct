@@ -153,10 +153,7 @@ fn skill_edit(doc: &mut DocumentMut, args: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value> {
-    // Lock the directory because the config inode is replaced at commit time.
-    let dir = File::open(home)?;
-    dir.try_lock().context("configuration is being edited")?;
+pub(super) fn read_user(home: &Path) -> Result<String> {
     let path = home.join("config.toml");
     let mut text = String::new();
     match open_private(&path) {
@@ -167,10 +164,26 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
+    Ok(text)
+}
+
+pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value> {
+    // The directory remains stable while the config inode changes at commit.
+    let dir = File::open(home)?;
+    dir.try_lock().context("configuration is being edited")?;
+    let path = home.join("config.toml");
+    let text = read_user(home)?;
     let mut doc = text
         .parse::<DocumentMut>()
         .map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
+    let mut result = Value::Null;
     match method {
+        "config/batch" => {
+            result = crate::config::document::batch(home, root, &mut doc, &args)?;
+            if result.get("failure").is_some() {
+                return Ok(result);
+            }
+        }
         "config/mcp" => {
             let name = args["name"].as_str().context("expected MCP name")?;
             let servers = doc
@@ -218,17 +231,15 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
         _ => bail!("unknown configuration edit"),
     }
     let updated = doc.to_string();
-    let result = if method == "config/skill" {
+    if method == "config/skill" {
         let cfg = toml::from_str::<toml::Table>(&updated)?;
         let skills: Option<codex_config::types::SkillsConfig> = cfg
             .get("skills")
             .cloned()
             .map(toml::Value::try_into)
             .transpose()?;
-        json!(skills)
-    } else {
-        Value::Null
-    };
+        result = json!(skills);
+    }
     if updated == text {
         return Ok(result);
     }

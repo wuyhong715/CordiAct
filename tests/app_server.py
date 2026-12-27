@@ -20,6 +20,8 @@ from responses import Api, function, message, patch, sse
 SCHEMAS = ROOT / ".upstream/codex-rs/app-server-protocol/schema/json"
 SPECIAL = {
     "initialize": "v1/InitializeResponse",
+    "config/value/write": "v2/ConfigWriteResponse",
+    "config/batchWrite": "v2/ConfigWriteResponse",
     "fuzzyFileSearch": "FuzzyFileSearchResponse",
     "fuzzyFileSearch/sessionUpdated": "FuzzyFileSearchSessionUpdatedNotification",
     "fuzzyFileSearch/sessionCompleted": "FuzzyFileSearchSessionCompletedNotification",

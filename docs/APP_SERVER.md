@@ -44,10 +44,19 @@
 
 为防止跨账号复用连接、审批和记忆，启动登录或退出会关闭已加载的 OpenAI 线程，发送 `thread/closed`。已持久化的线程可以重新打开。临时线程请先保存所需内容。自定义提供方的线程继续运行。尚未提供外部令牌注入、企业身份与多账号工作区路由。
 
+## 编辑配置
+
+读取 `config/read` 时，传入 `includeLayers: true` 可同时获取用户配置和本次会话的命令行覆盖。每层的 `version` 使用上游 `version_for_toml` 计算。只需要当前值时可用 `excludeOrigins: true`。服务只加载 CordiAct 私有目录中的用户文件和启动参数。`cwd` 不会引入仓库内的配置。模型服务的认证头、MCP 的命令和环境变量等不作为编辑器配置返回。当前没有企业托管的要求层。
+
+保存单项用 `config/value/write`，传入 `keyPath`、`value`、`mergeStrategy` 和上次读取的用户层 `expectedVersion`。合并方式支持 `replace` 和 `upsert`，`null` 删除对应键。批量保存用 `config/batchWrite` 的 `edits` 数组。只允许写入用户配置，整批校验成功后一次替换文件。出现 `configVersionConflict` 必须重新读取并合并修改。返回 `okOverridden` 时，`overriddenMetadata` 给出覆盖来源和生效值。
+
+默认在新线程使用新配置。批量写入时 `reloadUserConfig: true` 会刷新已有线程的技能、压缩提示词、审查模型和项目指令文件选项。账号、模型服务、信任和权限的修改请在新会话使用，服务级账号状态在重启编辑器服务后更新。
+
 ## 已覆盖范围
 
 | 功能 | 方法 |
 |---|---|
+| 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
 | 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |

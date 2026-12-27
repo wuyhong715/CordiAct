@@ -1,5 +1,7 @@
 //! Read only the user's selected home. Repository files cannot redirect credentials,
 //! select a sandbox, or register executable extensions.
+pub(super) mod document;
+mod merge;
 use anyhow::{Context, Result, ensure};
 use codex_config::types::{MemoriesConfig, MemoriesToml, MemoryVersion};
 use codex_execpolicy::{Policy, PolicyParser};
@@ -51,11 +53,7 @@ pub struct Settings {
 }
 
 fn get_config(home: &Path) -> Result<Value> {
-    let text = match fs::read_to_string(home.join("config.toml")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
-        Err(e) => return Err(e.into()),
-    };
+    let text = crate::storage::read_user(home)?;
     let table =
         toml::from_str::<toml::Table>(&text).map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
     Ok(serde_json::to_value(table)?)
@@ -211,8 +209,15 @@ impl Settings {
     }
 
     pub fn load(home: &Path, root: &Path, params: Value) -> Result<Self> {
-        let init: Init = serde_json::from_value(params)?;
-        let mut c = get_config(home)?;
+        Self::build(
+            home,
+            root,
+            serde_json::from_value(params)?,
+            get_config(home)?,
+        )
+    }
+
+    fn build(home: &Path, root: &Path, init: Init, mut c: Value) -> Result<Self> {
         if let Some(profile) = init.profile {
             let values = c["profiles"][&profile]
                 .as_object()

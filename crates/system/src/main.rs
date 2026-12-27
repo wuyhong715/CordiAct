@@ -96,7 +96,8 @@ impl Host {
         };
         let config = &snapshot;
         match req.method.as_str() {
-            method @ ("config/mcp" | "config/trust" | "config/skill") => {
+            "config/read" => config::document::read(&self.home, &params),
+            method @ ("config/mcp" | "config/trust" | "config/skill" | "config/batch") => {
                 storage::edit(&self.home, &self.root, method, params)
             }
             "memory/scope" => api::memory_scope(&self.home, config).await,

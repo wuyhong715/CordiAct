@@ -21,6 +21,7 @@ import {
 } from "@cordiact/agent";
 import { Searches } from "../search.ts";
 import { Accounts } from "./accounts.ts";
+import { configuration } from "./configuration.ts";
 import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
 import { answer, Connection, RpcError } from "./connection.ts";
@@ -240,6 +241,18 @@ class Server {
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
     switch (method) {
+      case "config/read":
+      case "configRequirements/read":
+      case "config/value/write":
+      case "config/batchWrite":
+        return configuration(
+          method,
+          p,
+          this.system,
+          this.host,
+          this.sessions.values(),
+          this.settings,
+        );
       case "fuzzyFileSearch":
         return this.searches.search(p);
       case "fuzzyFileSearch/sessionStart":

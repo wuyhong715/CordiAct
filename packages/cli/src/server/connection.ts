@@ -30,9 +30,11 @@ async function* frames(input: AsyncIterable<Buffer>) {
 }
 export class RpcError extends Error {
   readonly code: number;
-  constructor(code: number, message: string) {
+  readonly data?: Dict;
+  constructor(code: number, message: string, data?: Dict) {
     super(message);
     this.code = code;
+    this.data = data;
   }
 }
 export interface Response {
@@ -139,6 +141,7 @@ export class Connection {
           id: id ?? null,
           error: {
             code: e instanceof RpcError ? e.code : -32602,
+            data: e instanceof RpcError ? e.data : undefined,
             message: errorText(e),
           },
         });
