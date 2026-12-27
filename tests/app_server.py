@@ -58,6 +58,7 @@ class Editor:
         self.frames = []
         self.buffer = queue.Queue()
         self.methods = {}
+        self.responses = {}
         self.reader = threading.Thread(target=self.read_stdout, daemon=True)
         self.reader.start()
 
@@ -73,6 +74,8 @@ class Editor:
         self.proc.stdin.flush()
 
     def wait(self, method=None, reply=None):
+        if reply is not None and reply in self.responses:
+            return self.responses.pop(reply)
         deadline = time.monotonic() + 20
         while True:
             try:
@@ -91,17 +94,24 @@ class Editor:
                     return obj
                 if "id" in obj:
                     raise AssertionError(f"unexpected server request {obj['method']}")
-            elif obj.get("id") == reply:
+            elif obj.get("id") in self.methods:
+                rid = obj["id"]
                 if self.verify and "result" in obj:
-                    check_schema(self.methods[reply], obj["result"], True)
-                return obj
+                    check_schema(self.methods[rid], obj["result"], True)
+                if reply == rid:
+                    return obj
+                self.responses[rid] = obj
             else:
                 raise AssertionError(("unexpected response", str(obj)[:300]))
 
-    def call(self, method, *, expected_error=None, **params):
+    def begin(self, method, **params):
         rid = len(self.methods) + 1
         self.methods[rid] = method
         self.send({"id": rid, "method": method, "params": params})
+        return rid
+
+    def call(self, method, *, expected_error=None, **params):
+        rid = self.begin(method, **params)
         reply = self.wait(reply=rid)
         if expected_error is not None:
             assert reply["error"]["code"] == expected_error, (method, reply)

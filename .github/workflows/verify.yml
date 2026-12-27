@@ -143,6 +143,7 @@ jobs:
           python3 tests/websocket.py
           /usr/bin/python3 tests/app_server.py
           /usr/bin/python3 tests/permissions.py
+          /usr/bin/python3 tests/commands.py
       - name: Exercise sandbox, authentication, sessions, cancellation and interactive CLI
         run: python3 tests/integration.py
       - name: Assemble, verify and test offline installation

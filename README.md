@@ -90,6 +90,13 @@ enabled = false
 
 在项目内创建 `out/` 后，运行 `cordiact doctor --permission-profile artifacts --json` 检查解析结果。网络代理、按域名放行和凭据托管暂未移植。选择依赖这些功能的档案会报错。
 
+可直接试运行一条沙盒命令，检查输入输出、路径权限和退出码。此入口不调用模型。
+
+```bash
+cordiact sandbox -P :read-only -- git status --short
+cordiact sandbox -P artifacts -- sh -c 'printf ok > out/result'
+```
+
 两个上游实验功能都默认关闭。用 `--enable request_permissions_tool` 允许模型申请路径和网络权限，用户可授予一个回合或当前会话。用 `--enable exec_permission_approvals` 允许单次命令请求附加权限。授权仍在沙盒内生效，退出会话后不会复用，非交互运行不授予附加权限。
 
 ## 规划、子代理和目标

@@ -120,7 +120,18 @@ export class Connection {
         object(value.params ?? {}),
         notification,
       );
-      if (!notification) this.#write({ id, result: response.result });
+      if (!notification) {
+        if (response.result instanceof Promise) {
+          void response.result.then(
+            (result) => this.#write({ id, result }),
+            (error) =>
+              this.#write({
+                id,
+                error: { code: -32603, message: errorText(error) },
+              }),
+          );
+        } else this.#write({ id, result: response.result });
+      }
       response.after?.();
     } catch (e) {
       if (!notification)

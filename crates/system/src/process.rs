@@ -81,6 +81,30 @@ async fn spawn(
     argv: Vec<String>,
     tty: bool,
 ) -> Result<SpawnedProcess> {
+    launch(host, profile, cwd, argv, tty, tty, HashMap::new()).await
+}
+
+pub(super) async fn launch(
+    host: &Host,
+    profile: PermissionProfile,
+    cwd: &Path,
+    argv: Vec<String>,
+    tty: bool,
+    stdin_open: bool,
+    overrides: HashMap<String, Option<String>>,
+) -> Result<SpawnedProcess> {
+    let mut env = child_env(tty);
+    for (name, value) in overrides {
+        ensure!(
+            !name.is_empty() && !name.contains(['=', '\0']),
+            "invalid environment variable name"
+        );
+        if let Some(value) = value {
+            env.insert(name, value);
+        } else {
+            env.remove(&name);
+        }
+    }
     let mut parts = argv.into_iter();
     let program = parts.next().context("missing command")?;
     let root = uri(&host.root)?;
@@ -95,7 +119,7 @@ async fn spawn(
             program: program.into(),
             args: parts.collect(),
             cwd,
-            env: child_env(tty),
+            env,
             managed_network: None,
             additional_permissions: None,
         },
@@ -111,7 +135,7 @@ async fn spawn(
     wrapped
         .spawn(SpawnOptions {
             tty,
-            stdin_open: tty,
+            stdin_open,
             inherited_fds: ChildFds::Inherited(&[]),
         })
         .await
@@ -135,7 +159,7 @@ struct Exec {
     yield_time_ms: u64,
 }
 
-fn evaluate(command: &[String], config: &Settings) -> Result<Value> {
+pub(super) fn evaluate(command: &[String], config: &Settings) -> Result<Value> {
     ensure!(!command.is_empty(), "empty argv");
     let commands = parse_shell_lc_plain_commands(command);
     let dangerous = dangerous_command_match(command).is_some()

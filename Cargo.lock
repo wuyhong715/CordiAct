@@ -3044,6 +3044,7 @@ name = "cordiactd"
 version = "0.3.0-alpha.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "codex-api",
  "codex-apply-patch",
  "codex-arg0",

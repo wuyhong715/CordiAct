@@ -1,6 +1,7 @@
 //! Private, one-client stdio adapter for the Codex system crates.
 //! A request performs one primitive. There is no sampling or tool loop here.
 mod api;
+mod command;
 mod config;
 mod mcp;
 mod permissions;
@@ -35,6 +36,7 @@ struct Host {
     home: PathBuf,
     settings: OnceCell<config::Settings>,
     processes: process::Processes,
+    terminal: command::Terminal,
     writers: storage::Writers,
     sockets: websocket::Pool,
 }
@@ -80,6 +82,8 @@ impl Host {
             method @ ("responses/stream" | "responses/websocket") => {
                 api::stream(self, config, params, reply, method == "responses/websocket").await
             }
+            "process/stream" => self.terminal.run(self, config, params, reply).await,
+            "process/control" => self.terminal.control(params).await,
             "process/inspect" => process::inspect(params, config),
             "process/exec" => self.processes.start(self, config, params).await,
             "process/write" => self.processes.write(params).await,
@@ -104,6 +108,7 @@ async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
         home: PathBuf::from(home).canonicalize()?,
         settings: OnceCell::new(),
         processes: process::Processes::default(),
+        terminal: command::Terminal::default(),
         writers: storage::Writers::default(),
         sockets: websocket::Pool::default(),
     });

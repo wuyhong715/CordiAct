@@ -17,6 +17,7 @@ import {
   type Dict,
   type Settings,
 } from "@cordiact/agent";
+import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
 import { answer, Connection, RpcError } from "./connection.ts";
 import { describe, models, page, replay } from "./protocol.ts";
@@ -24,6 +25,7 @@ import { type Host, Session } from "./session.ts";
 
 class Server {
   readonly host: Host;
+  readonly commands = new Commands();
   readonly sessions = new Map<string, Session>();
   readonly system: System;
   readonly settings: Settings;
@@ -198,6 +200,11 @@ class Server {
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
     switch (method) {
+      case "command/exec":
+      case "command/exec/resize":
+      case "command/exec/write":
+      case "command/exec/terminate":
+        return this.commands.handle(this.host, method, p);
       case "permissionProfile/list":
         return answer(page(this.settings.permissions?.profiles ?? [], p));
       case "model/list":
@@ -277,7 +284,10 @@ class Server {
     return s.goals(method, p);
   }
   async close() {
-    await Promise.allSettled([...this.sessions.values()].map((s) => s.close()));
+    await Promise.allSettled([
+      this.commands.close(),
+      ...[...this.sessions.values()].map((s) => s.close()),
+    ]);
     this.sessions.clear();
   }
 }

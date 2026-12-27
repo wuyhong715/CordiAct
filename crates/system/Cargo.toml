@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 codex-arg0 = { path = "../../.upstream/codex-rs/arg0" }
 codex-apply-patch = { path = "../../.upstream/codex-rs/apply-patch" }
 codex-sandboxing = { path = "../../.upstream/codex-rs/sandboxing" }
