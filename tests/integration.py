@@ -78,7 +78,8 @@ class Client(unittest.TestCase):
             body=json.dumps(req["input"])
             self.assertIn("workspace hint",body)
             self.assertNotIn("stale instructions",body)
-            self.assertIn("test skill",body)
+            self.assertIn("testing/SKILL.md",body)
+            self.assertNotIn("test skill",body)
             self.assertNotIn("BODY-ONLY",body)
             self.assertEqual(req["reasoning"]["effort"],"high")
             self.assertEqual(req["text"]["format"]["schema"],json.loads(schema.read_text()))
@@ -220,7 +221,7 @@ class OperatingSystem(unittest.TestCase):
             obj=json.loads(api.run(BIN,"doctor","--json").stdout)
             self.assertTrue(obj["system"])
             self.assertEqual(obj["agent"],"typescript")
-            self.assertEqual(obj["sandbox"],"read-only")
+            self.assertEqual(obj["sandbox"],"workspace-write")
             self.assertEqual(api.requests,[])
 
     def test_rules_are_loaded_by_the_system(self):
@@ -232,7 +233,7 @@ class OperatingSystem(unittest.TestCase):
 
     def test_no_unsandboxed_fallback(self):
         with Api(model([function("exec_command","write",cmd="printf bad > file")])) as api:
-            p=api.run(BIN,*DEFAULT_ARGS,"check")
+            p=api.run(BIN,*DEFAULT_ARGS,"-s","read-only","check")
             self.assertFalse((api.ws/"file").exists())
             self.assertEqual([e["item"]["status"] for e in events(p) if e["type"]=="item.completed" and e["item"]["type"]=="command_execution"],["failed"])
 

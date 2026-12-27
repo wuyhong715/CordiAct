@@ -73,6 +73,31 @@ def toggle(binary):
 
 
 class Skills(unittest.TestCase):
+    def test_release_catalog_and_default_instructions(self):
+        def snapshot(api,binary):
+            with Editor(api,binary) as editor:
+                editor.initialize()
+                rows=editor.call("skills/list")["data"][0]["skills"]
+            catalogs=[]
+            for flags in [[],["--disable","omit_skill_descriptions"],["-m","gpt-6.3-astra"],
+                          ["-c","skills.bundled.enabled=false"]]:
+                items=json.loads(api.run(binary,*flags,"debug","prompt-input","task").stdout)
+                catalogs.append(next(v["text"] for i in items for v in i.get("content",[])
+                                     if v.get("text","").startswith("<skills_instructions>")))
+            self.assertFalse(api.requests)
+            return rows,catalogs
+
+        with Api(None) as api:
+            skill(api,"testing")
+            skill(api,"example",user=True)
+            actual=snapshot(api,BIN)
+            self.assertEqual(snapshot(api,REFERENCE),actual)
+            system=[s for s in actual[0] if s["scope"]=="system"]
+            self.assertEqual(len(system),6)
+            self.assertNotIn("review-agent:",actual[1][0])
+            self.assertNotIn("BODY-ONLY",str(actual))
+            self.assertNotIn("imagegen:",actual[1][-1])
+
     def test_text_explicit_and_generic_mention_match_release(self):
         self.assertEqual(exercise(BIN),exercise(REFERENCE))
 

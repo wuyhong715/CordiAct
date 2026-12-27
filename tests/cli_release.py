@@ -40,6 +40,21 @@ def cases(binary):
 
 
 class ReleaseCli(unittest.TestCase):
+    def test_bundled_catalog_and_completions(self):
+        import re
+        with Api(None) as api:
+            self.assertEqual(json.loads(api.run(BIN,"debug","models","--bundled").stdout),
+                             json.loads(api.run(REFERENCE,"debug","models","--bundled").stdout))
+            for shell in ("bash","elvish","fish","powershell","zsh"):
+                expected=api.run(REFERENCE,"completion",shell).stdout
+                expected=re.sub(r"codex(?!/)", "cordiact",expected).replace("CODEX_HOME","CORDIACT_HOME")
+                output=api.run(BIN,"completion",shell).stdout
+                self.assertEqual(output,expected)
+                if shell=="bash":
+                    self.assertEqual(output,api.run(BIN,"completion").stdout)
+                    subprocess.run(["/bin/bash","-n"],text=True,input=output,check=True)
+            self.assertFalse(api.requests)
+
     def test_prompts_and_saved_defaults(self):
         self.assertEqual(cases(REFERENCE),cases(BIN))
 

@@ -261,10 +261,12 @@ class Server {
           this.host.args.init,
         );
         const dirs = settings.trusted ? await projectPath(cwd) : [];
-        const catalog = (await skills(settings, dirs, true)).map((x) => ({
-          ...x,
-          pluginId: null,
-        }));
+        const catalog = (await skills(settings, dirs, true)).map(
+          ({ explicitOnly: _, ...x }) => ({
+            ...x,
+            pluginId: null,
+          }),
+        );
         data.push({ cwd, skills: catalog, errors: [] });
       } finally {
         await system.close();

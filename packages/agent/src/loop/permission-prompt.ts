@@ -59,9 +59,9 @@ function sections(c: Settings): string[] {
   return result;
 }
 
-function approval(c: Settings, options: SessionOptions, model: Model) {
+function approval(c: Settings, model: Model) {
   const auto = c.reviewer === "auto_review";
-  const never = c.approval === "never" || (!options.interactive && !auto);
+  const never = c.approval === "never";
   const policy = never
     ? "never"
     : c.approval === "untrusted"
@@ -108,7 +108,7 @@ export function permissionText(
   );
   const body = [
     mode,
-    approval(c, options, model),
+    approval(c, model),
     ...(options.noEnvironment ? [] : sections(c)),
   ].filter(Boolean);
   return body.length

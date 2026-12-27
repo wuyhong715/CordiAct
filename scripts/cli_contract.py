@@ -4,6 +4,8 @@ The product only consumes the checked-in data, never the Rust CLI. The test
 runner restores the data independently on both release architectures.
 """
 import argparse
+import base64
+import gzip
 import json
 import os
 from pathlib import Path
@@ -43,17 +45,34 @@ def extract(binary, home):
         for name in children:
             visit([*path,name])
     visit([])
-    return result
+    # A clap completion script contains more than the displayed command tree
+    # (value hints, positional arguments and subcommand-specific aliases).
+    # Store it losslessly. On verification compare the script, not zlib output.
+    completions = {}
+    for shell in ('bash','elvish','fish','powershell','zsh'):
+        data = subprocess.run([binary,'completion',shell],cwd=home,env=env,check=True,
+            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10).stdout
+        assert 0 < len(data) < 512 * 1024 and str(home).encode() not in data
+        completions[shell] = base64.b64encode(gzip.compress(data,mtime=0)).decode('ascii')
+    return result,completions
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--write',action='store_true')
     args = parser.parse_args()
     with TemporaryDirectory() as home:
-        result = extract(os.environ.get('CODEX_ORACLE','/usr/local/bin/codex'),Path(home))
+        result,completions = extract(os.environ.get('CODEX_ORACLE','/usr/local/bin/codex'),Path(home))
+    completion_file = CONTRACT.with_name("completion.json")
     if args.write:
+        completion_file.write_text(json.dumps(completions,indent=2)+'\n')
         CONTRACT.write_text(json.dumps(result,indent=2,ensure_ascii=False)+'\n')
     else:
+        scripts=json.loads(completion_file.read_text())
+        def uncompress(s):
+            return gzip.decompress(base64.b64decode(s,validate=True))
+        assert scripts.keys()==completions.keys()
+        for key,value in completions.items():
+            assert uncompress(value)==uncompress(scripts[key]),'completion drift in '+key
         fixture=json.loads(CONTRACT.read_text())
         for k in result['commands'].keys() | fixture['commands'].keys():
             assert result['commands'].get(k)==fixture['commands'].get(k), 'release CLI drift in '+k

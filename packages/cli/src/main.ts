@@ -18,6 +18,7 @@ import {
   type SessionOptions,
   type Settings,
 } from "@cordiact/agent";
+import { completion, modelCatalog } from "./release.ts";
 import { remote } from "./remote.ts";
 import { changeDirectory } from "./directory.ts";
 import { sandbox } from "./command.ts";
@@ -144,6 +145,7 @@ async function start(
     return login(system, args, terminal, signal);
   const originalSystem = system;
   let c = await system.call<Settings>("initialize", init, signal);
+  if (args.route === "debug models") return void print(modelCatalog());
   if (command === "sandbox") return sandbox(args, system, signal);
   if (command === "mcp") return mcp(args, c, system, signal, print);
   if (command === "features")
@@ -206,7 +208,10 @@ async function start(
   }
   if (v["output-schema"] && args.interactive)
     throw Error("--output-schema 需要非交互模式");
-  const metaCommand = command === "plugins" || command === "skills";
+  const metaCommand =
+    command === "plugins" ||
+    command === "skills" ||
+    args.route === "debug prompt-input";
   if (
     !args.interactive &&
     !metaCommand &&
@@ -294,6 +299,15 @@ async function start(
     }
   }
   try {
+    if (args.route === "debug prompt-input") {
+      const input = await current.promptInput(
+        (args.words[1] ?? "").replace(/\r\n?/g, "\n"),
+        v.image ?? [],
+        signal,
+      );
+      print(JSON.stringify(input, null, 2));
+      return;
+    }
     if (metaCommand) {
       const rows =
         command === "plugins"
@@ -520,6 +534,12 @@ async function main() {
     print(Agent.version());
     return;
   }
+  if (args.command === "completion") {
+    process.stdout.write(completion(args.words[0]));
+    return;
+  }
+  if (args.route === "debug models" && args.v.bundled)
+    return void print(modelCatalog());
   if (args.command === "models") {
     const rows = assets.models
       .filter((m) => m.visibility === "list")
@@ -560,6 +580,7 @@ async function main() {
   if (
     ![
       "chat",
+      "debug",
       "review",
       "resume",
       "fork",
@@ -578,7 +599,8 @@ async function main() {
       "plugins",
       "skills",
     ].includes(args.command) ||
-    args.route === "sandbox uninstall"
+    args.route === "sandbox uninstall" ||
+    args.route === "debug app-server send-message-v2"
   )
     throw Error("此构建尚未支持该命令 " + args.route);
   if (args.v.cloud || args.v.worktree || args.v["cyber-access-program"])

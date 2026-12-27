@@ -137,51 +137,64 @@ jobs:
       - name: Compare local Responses, tools and JSONL to the official release
         run: |
           python3 scripts/cli_contract.py
-          python3 tests/parity.py
-          python3 tests/cli_release.py
-          python3 tests/remote.py
-          python3 tests/agents.py
-          /usr/bin/python3 tests/delegation.py
-          /usr/bin/python3 tests/children.py
-          python3 tests/mcp.py
-          /usr/bin/python3 tests/elicitation.py
-          /usr/bin/python3 tests/mcp_editor.py
-          /usr/bin/python3 tests/mcp_oauth.py
-          python3 tests/goals.py
-          /usr/bin/python3 tests/websocket.py
-          /usr/bin/python3 tests/summaries.py
-          /usr/bin/python3 tests/models.py
-          /usr/bin/python3 tests/proposals.py
-          /usr/bin/python3 tests/injections.py
-          /usr/bin/python3 tests/app_server.py
-          /usr/bin/python3 tests/accounts.py
-          /usr/bin/python3 tests/usage.py
-          /usr/bin/python3 tests/review.py
-          /usr/bin/python3 tests/file_search.py
-          /usr/bin/python3 tests/skills.py
-          /usr/bin/python3 tests/configuration.py
-          /usr/bin/python3 tests/features.py
-          /usr/bin/python3 tests/dynamic_tools.py
-          /usr/bin/python3 tests/diffs.py
-          /usr/bin/python3 tests/permissions.py
-          /usr/bin/python3 tests/workspaces.py
-          /usr/bin/python3 tests/environments.py
-          /usr/bin/python3 tests/commands.py
-          /usr/bin/python3 tests/user_shell.py
-          /usr/bin/python3 tests/background.py
-          /usr/bin/python3 tests/guardian.py
-          /usr/bin/python3 tests/recorded_reviews.py
-          /usr/bin/python3 tests/memories.py
-          /usr/bin/python3 tests/history.py
-          /usr/bin/python3 tests/submissions.py
-          /usr/bin/python3 tests/forks.py
-      - name: Exercise sandbox, authentication, sessions, cancellation and interactive CLI
-        run: |
-          python3 tests/integration.py
-          python3 tests/tui.py
-          python3 tests/side.py
-          python3 tests/recap.py
-          python3 tests/directory.py
+          # Collect every independent comparison while still failing the job
+          # before packaging when any test suite fails.
+          failed=0
+          python3 tests/parity.py || failed=1
+          python3 tests/cli_release.py || failed=1
+          python3 tests/remote.py || failed=1
+          python3 tests/agents.py || failed=1
+          /usr/bin/python3 tests/delegation.py || failed=1
+          /usr/bin/python3 tests/children.py || failed=1
+          python3 tests/mcp.py || failed=1
+          /usr/bin/python3 tests/elicitation.py || failed=1
+          /usr/bin/python3 tests/mcp_editor.py || failed=1
+          /usr/bin/python3 tests/mcp_oauth.py || failed=1
+          python3 tests/goals.py || failed=1
+          /usr/bin/python3 tests/websocket.py || failed=1
+          /usr/bin/python3 tests/summaries.py || failed=1
+          /usr/bin/python3 tests/models.py || failed=1
+          /usr/bin/python3 tests/proposals.py || failed=1
+          /usr/bin/python3 tests/injections.py || failed=1
+          /usr/bin/python3 tests/app_server.py || failed=1
+          /usr/bin/python3 tests/accounts.py || failed=1
+          /usr/bin/python3 tests/usage.py || failed=1
+          /usr/bin/python3 tests/review.py || failed=1
+          /usr/bin/python3 tests/file_search.py || failed=1
+          /usr/bin/python3 tests/skills.py || failed=1
+          /usr/bin/python3 tests/configuration.py || failed=1
+          /usr/bin/python3 tests/features.py || failed=1
+          /usr/bin/python3 tests/dynamic_tools.py || failed=1
+          /usr/bin/python3 tests/diffs.py || failed=1
+          /usr/bin/python3 tests/permissions.py || failed=1
+          /usr/bin/python3 tests/workspaces.py || failed=1
+          /usr/bin/python3 tests/environments.py || failed=1
+          /usr/bin/python3 tests/commands.py || failed=1
+          /usr/bin/python3 tests/user_shell.py || failed=1
+          /usr/bin/python3 tests/background.py || failed=1
+          /usr/bin/python3 tests/guardian.py || failed=1
+          /usr/bin/python3 tests/recorded_reviews.py || failed=1
+          /usr/bin/python3 tests/memories.py || failed=1
+          /usr/bin/python3 tests/history.py || failed=1
+          /usr/bin/python3 tests/submissions.py || failed=1
+          /usr/bin/python3 tests/forks.py || failed=1
+          python3 tests/integration.py || failed=1
+          python3 tests/tui.py || failed=1
+          python3 tests/side.py || failed=1
+          python3 tests/recap.py || failed=1
+          python3 tests/directory.py || failed=1
+          exit "$failed"
+      - name: Preserve Linux test executables for parity debugging
+        if: failure() && github.ref == 'refs/heads/port/release-0.180.0-parity' && matrix.machine == 'x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Test-only-x86_64
+          retention-days: 1
+          if-no-files-found: ignore
+          path: |
+            target/release/cordiact
+            target/release/cordiactd
+            target/release/bwrap
       - name: Assemble, verify and test offline installation
         run: |
           python3 scripts/distribute.py

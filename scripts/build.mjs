@@ -1,7 +1,7 @@
 // Assemble the release catalog directly from the pinned source. No installed
 // Codex binary, user configuration or local credentials enter the distribution.
 import { build } from "esbuild";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -203,6 +203,33 @@ for (const name of ["continuation", "budget_limit", "objective_updated"])
 prompts.init = await upstream("tui/assets/prompt_for_init_command.md");
 prompts.default = await upstream("models-manager/prompt.md");
 const { models } = JSON.parse(await upstream("models-manager/models.json"));
+// Include the actual release sample tree, including references, icons and
+// licenses. These files are installed as data, never executed at discovery.
+const samples = ".upstream/codex-rs/skills/src/assets/samples";
+const skillFiles = {};
+for (const entry of (
+  await readdir(samples, { recursive: true, withFileTypes: true })
+).sort((a, b) => a.name.localeCompare(b.name))) {
+  if (entry.isDirectory()) continue;
+  if (!entry.isFile()) throw Error("invalid bundled skill file");
+  const path = join(entry.parentPath, entry.name);
+  skillFiles[path.slice(samples.length + 1)] = (await readFile(path)).toString(
+    "base64",
+  );
+}
+if (!skillFiles["skill-creator/SKILL.md"])
+  throw Error("missing bundled skills");
+const catalogPrompt = await upstream("ext/skills/src/catalog_prompt.rs");
+const usage = catalogPrompt
+  .split(
+    'r###"- Discovery: The list above is the skills available in this session ({fields}{path}).',
+  )[1]
+  ?.split('"###')[0];
+if (!usage?.includes("- Safety and fallback:"))
+  throw Error("missing skill usage instructions");
+prompts["skills/usage"] =
+  "- Discovery: The list above is the skills available in this session ({fields}{path})." +
+  usage;
 const client = JSON.parse(await read("package.json"));
 const data = {
   memories: JSON.parse(await read("upstream/codex/memories.json")),
@@ -214,6 +241,7 @@ const data = {
   codex: lock.version,
   commit: lock.commit,
   tools,
+  skillFiles,
   features,
   featureAliases,
   prompts,

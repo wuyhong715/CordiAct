@@ -456,8 +456,19 @@ impl Settings {
             }
             _ => anyhow::bail!("invalid provider usage_url"),
         };
+        // codex-config chooses a workspace sandbox after a trust decision.
+        // An untrusted project still requires approval for non-read actions.
+        // An explicit mode or named profile always has precedence.
+        let project = trust(&c, root)?;
+        let sandbox = init.sandbox.or_else(|| {
+            ((init.trust || project.is_some())
+                && init.permission_profile.is_none()
+                && c["sandbox_mode"].is_null()
+                && c["default_permissions"].is_null())
+            .then_some(Sandbox::WorkspaceWrite)
+        });
         let permissions =
-            crate::permissions::load(&c, root, init.sandbox, init.permission_profile.as_deref())?;
+            crate::permissions::load(&c, root, sandbox, init.permission_profile.as_deref())?;
         let workspaces = Workspaces::new(root, home, init.add_dir, init.runtime_workspace_roots)?;
         let resolved = Arc::new(permissions.resolve(root, &workspaces)?);
         let reviewer = match init.reviewer {
@@ -477,15 +488,15 @@ impl Settings {
             .approval
             .as_deref()
             .or_else(|| c["approval_policy"].as_str())
-            .unwrap_or(if init.interactive || automatic {
-                "on-request"
+            .unwrap_or(if project == Some(false) {
+                "untrusted"
             } else {
-                "never"
+                "on-request"
             });
         validate_approval(approval)?;
         // Match the exact cwd first, then the nearest repository, as in
         // codex-config. A nested repository must not inherit outer trust.
-        let trusted = init.trust || trust(&c, root)? == Some(true);
+        let trusted = init.trust || project == Some(true);
         let mcp = crate::mcp::Servers::parse(&c)?;
         let skills: Option<codex_config::types::SkillsConfig> =
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;

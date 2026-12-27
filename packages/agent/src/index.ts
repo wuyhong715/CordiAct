@@ -65,7 +65,7 @@ import {
 export * from "./types.ts";
 export { reviewTarget, reviewHint, type ReviewTarget } from "./loop/review.ts";
 export { System, appHome } from "./system.ts";
-export { assets, defaultModel, modelInfo } from "./assets.ts";
+export { assets, bundledModels, defaultModel, modelInfo } from "./assets.ts";
 export {
   History,
   listSessions,
@@ -341,12 +341,7 @@ export class Agent {
       this.#busy = false;
     }
   }
-  async run(
-    prompt: string,
-    images: string[],
-    signal: AbortSignal,
-    turnId?: string,
-  ) {
+  async #userInput(prompt: string, images: string[], signal: AbortSignal) {
     if (this.state.options.noEnvironment && images.length)
       throw Error("No execution environment is selected for this turn.");
     const content: Content[] = [];
@@ -359,7 +354,36 @@ export class Agent {
       content.push({ type: "input_image", image_url: image.url });
     }
     if (prompt) content.push(text(prompt));
-    return this.runContent(content, signal, turnId);
+    return content;
+  }
+  // Like core/src/prompt_debug.rs this captures the step context without
+  // sampling, starting a turn or injecting skill bodies for the prompt.
+  async promptInput(prompt: string, images: string[], signal: AbortSignal) {
+    return this.#run(signal, async (turn) => {
+      const content = await this.#userInput(prompt, images, signal);
+      await prepare(turn);
+      const items = turn.context.slice(1);
+      if (content.length)
+        items.push({
+          type: "message",
+          role: "user",
+          id: "msg_" + randomUUIDv7(),
+          content,
+        });
+      return items;
+    });
+  }
+  async run(
+    prompt: string,
+    images: string[],
+    signal: AbortSignal,
+    turnId?: string,
+  ) {
+    return this.runContent(
+      await this.#userInput(prompt, images, signal),
+      signal,
+      turnId,
+    );
   }
   async runContent(
     content: Content[],

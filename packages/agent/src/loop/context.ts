@@ -4,10 +4,10 @@ import { baseInstructions, collaboration } from "./collaboration.ts";
 import { randomUUIDv7 } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-import { skills, skillLines } from "./skills.ts";
+import { basename, dirname, join, relative } from "node:path";
+import { skills, skillLines, type Skill } from "./skills.ts";
 export { skills } from "./skills.ts";
-import type { Model } from "../assets.ts";
+import { assets, type Model } from "../assets.ts";
 import { permissionText } from "./permission-prompt.ts";
 import type { Content, InputItem, SessionOptions, Settings } from "../types.ts";
 
@@ -99,15 +99,55 @@ export async function instructions(
   );
 }
 
-function catalog(lines: string[]): string {
+function catalog(list: Skill[], c: Settings, model: Model): string {
+  const omit = c.features?.omit_skill_descriptions !== false;
+  const visible = list
+    .filter((s) => !s.explicitOnly)
+    .sort(
+      (a, b) => Number(b.scope === "system") - Number(a.scope === "system"),
+    );
+  const root = (s: Skill) => dirname(dirname(s.path));
+  const roots = [...new Set(visible.map(root))].sort();
+  const compact = visible.map((s) => ({
+    ...s,
+    description: omit ? "" : s.description,
+    path: "r" + roots.indexOf(root(s)) + "/" + relative(root(s), s.path),
+  }));
+  const lines = skillLines(
+    compact,
+    c.model_context_window ?? model.context_window,
+    c.skills?.max_context_tokens,
+  );
+  if (!lines.length) return "";
+  const usage = assets.prompts["skills/usage"]!.replace(
+    "{fields}",
+    omit ? "name" : "name + description",
+  )
+    .replace("{path}", " + short path")
+    .replace(
+      "{location}",
+      " at the listed paths after expanding the matching alias from `### Skill roots`",
+    )
+    .replace("{trigger}", omit ? "name" : "description")
+    .replace("{target}", "the path")
+    .replace(
+      "{open}",
+      "expand the listed short `path` with the matching alias from `### Skill roots`, then open",
+    )
+    .replace("{expanded}", "expanded ");
   return [
     "<skills_instructions>",
     "## Skills",
-    "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file.",
+    "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a " +
+      (omit ? "name and" : "name, description, and") +
+      " a short path that can be expanded into an absolute path using the skill roots table.",
+    "### Skill roots",
+    ...roots.map((path, i) => "- `r" + i + "` = `" + xml(path) + "`"),
     "### Available skills",
     ...lines,
-    "### How to use skills",
-    "When the user names a skill or the task clearly matches its description, announce it and read its SKILL.md. Resolve relative paths from that skill's directory. Load only relevant references. If it is missing, explain the problem and continue with the best available method.",
+    ...(model.include_skills_usage_instructions === false
+      ? []
+      : ["### How to use skills", usage]),
     "</skills_instructions>",
   ].join("\n");
 }
@@ -188,12 +228,8 @@ export async function initialContext(
     c.skills?.include_instructions === false ? [] : await skills(c, dirs);
   const base = baseInstructions(c, options, model);
   const parts = [];
-  const rows = skillLines(
-    list,
-    c.model_context_window ?? model.context_window,
-    c.skills?.max_context_tokens,
-  );
-  if (rows.length) parts.push(text(catalog(rows)));
+  const rows = catalog(list, c, model);
+  if (rows) parts.push(text(rows));
   const permissions = permissionText(c, options, model);
   if (permissions) parts.push(text(permissions));
   const mode = collaboration(c, options, model);

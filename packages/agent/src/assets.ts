@@ -7,6 +7,7 @@ export interface Model {
   slug: string;
   synthetic?: boolean;
   supports_search_tool?: boolean;
+  include_skills_usage_instructions?: boolean;
   default_reasoning_summary?: string;
   web_search_tool_type?: "text" | "text_and_image";
   auto_review_model_override?: string | null;
@@ -47,6 +48,7 @@ export interface Model {
   };
 }
 interface Assets {
+  skillFiles: Record<string, string>;
   version: string;
   codex: string;
   commit: string;
@@ -79,7 +81,8 @@ const location = import.meta.url.endsWith("assets.ts")
 export const assets: Assets = JSON.parse(
   readFileSync(new URL(location, import.meta.url), "utf8"),
 );
-assets.models.sort((a, b) => a.priority - b.priority);
+export const bundledModels = assets.models;
+assets.models = assets.models.toSorted((a, b) => a.priority - b.priority);
 const prefixes = assets.models.toSorted(
   (a, b) => b.slug.length - a.slug.length,
 );

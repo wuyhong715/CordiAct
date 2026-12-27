@@ -231,6 +231,8 @@ export interface SkillSelection {
 export interface Settings {
   skills?: {
     include_instructions?: boolean;
+    bundled?: { enabled: boolean };
+    catalog_layout?: string;
     max_context_tokens?: number;
     config?: { path?: string; name?: string; enabled: boolean }[];
   } | null;

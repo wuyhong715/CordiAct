@@ -112,6 +112,7 @@ function allowed(route: string, key: string) {
       legacy.has(key) ||
       [
         "sandbox",
+        "approve-for-me",
         "cd",
         "add-dir",
         "model",

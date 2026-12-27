@@ -61,10 +61,16 @@ describe("resolved permission instructions", () => {
     );
     expect(value).toBe("");
   });
-  it("keeps an unattended manual approval session fail-closed", () => {
+  it("keeps the selected reviewer policy visible in exec mode", () => {
     const c = settings();
     const value = permissionText(c, { ...options, interactive: false }, model);
-    expect(value).toContain("Approval policy is currently never");
-    expect(value).not.toContain("Escalation Requests");
+    expect(value).toContain("Escalation Requests");
+    expect(
+      permissionText(
+        { ...c, approval: "never" },
+        { ...options, interactive: false },
+        model,
+      ),
+    ).toContain("Approval policy is currently never");
   });
 });

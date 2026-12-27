@@ -2,14 +2,21 @@
 // selection,invocation,render}.rs and config/src/skills_config.rs (Apache-2.0).
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parse } from "yaml";
+import { record } from "../types.ts";
+import type { SkillInterface } from "@codex-v2/SkillInterface";
+import { bundledBody, installBundled } from "./system-skills.ts";
 import type { Settings, SkillSelection, Content } from "../types.ts";
 
+type Display = { [K in keyof SkillInterface]-?: string | null };
 export interface Skill extends SkillSelection {
   description: string;
   enabled: boolean;
-  scope: "repo" | "user";
+  scope: "repo" | "user" | "system";
+  shortDescription?: string;
+  interface?: Display;
+  explicitOnly?: boolean;
 }
 
 function enabled(c: Settings, skill: SkillSelection) {
@@ -51,6 +58,44 @@ async function bounded(path: string, bytes: number) {
   }
 }
 
+async function readMetadata(dir: string) {
+  const body = await bounded(join(dir, "agents", "openai.yaml"), 32768);
+  if (!body) return {};
+  try {
+    const v = parse(body, { maxAliasCount: 0 });
+    if (!record(v)) return {};
+    const explicitOnly =
+      record(v.policy) && v.policy.allow_implicit_invocation === false
+        ? true
+        : undefined;
+    if (!record(v.interface)) return { explicitOnly };
+    const ui = v.interface;
+    const field = (key: string) =>
+      typeof ui[key] === "string" ? ui[key] : null;
+    function icon(key: string) {
+      const path = field(key);
+      if (!path) return null;
+      const target = resolve(dir, path);
+      return target.startsWith(dir + "/") ? target : null;
+    }
+    return {
+      explicitOnly,
+      interface: {
+        displayName: field("display_name"),
+        shortDescription: field("short_description"),
+        iconSmall: icon("icon_small"),
+        iconLarge: icon("icon_large"),
+        iconSmallUrl: null,
+        iconLargeUrl: null,
+        brandColor: field("brand_color"),
+        defaultPrompt: field("default_prompt"),
+      } satisfies Display,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export async function skills(
   c: Settings,
   dirs: string[],
@@ -74,6 +119,10 @@ export async function skills(
         ]
       : []),
   ];
+  if (c.skills?.bundled?.enabled !== false) {
+    const bundled = await installBundled(c.home);
+    if (bundled) roots.push({ path: bundled, scope: "system" });
+  }
   for (const { path: root, scope } of roots) {
     if (
       seen.has(root) ||
@@ -93,13 +142,20 @@ export async function skills(
         entries.some((entry) => entry.name === "SKILL.md" && entry.isFile())
       ) {
         const path = join(dir, "SKILL.md");
-        const raw = await bounded(path, 16384);
+        const raw =
+          scope === "system"
+            ? await bundledBody(root, path.slice(root.length + 1))
+            : await bounded(path, 16384);
         const header = raw?.match(
           /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/,
         )?.[1];
         if (!header) continue;
         try {
-          const { name, description } = parse(header, { maxAliasCount: 0 });
+          const { name, description, metadata } = parse(header, {
+            maxAliasCount: 0,
+          });
+          if (scope === "system" && name === "match-settings-to-the-task")
+            continue;
           if (
             typeof name !== "string" ||
             !/^[\w.-]{1,100}$/.test(name) ||
@@ -113,6 +169,11 @@ export async function skills(
           rows.push({
             name,
             description: description.trim().replace(/\s+/g, " "),
+            shortDescription:
+              typeof metadata?.["short-description"] === "string"
+                ? metadata["short-description"]
+                : undefined,
+            ...(await readMetadata(dir)),
             path,
             scope,
             enabled: active,
@@ -203,7 +264,10 @@ export async function skillBodies(
   }
   const result: string[] = [];
   for (const { name, path } of chosen) {
-    const contents = await bounded(path, 8000);
+    const systemRoot = join(c.home, "skills", ".system");
+    const contents = path.startsWith(systemRoot + "/")
+      ? await bundledBody(systemRoot, path.slice(systemRoot.length + 1))
+      : await bounded(path, 8000);
     if (!contents) throw Error("skill disappeared during selection: " + name);
     result.push(
       [
@@ -230,16 +294,14 @@ export function skillLines(
     maxContextTokens === undefined
       ? Math.max(1, Math.floor(contextWindow * 0.02))
       : Math.min(10000, maxContextTokens);
-  const escape = (s: string) =>
-    s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const cost = (bytes: number) => Math.ceil(bytes / 4);
   const lines = entries.map(({ name, path, description }) => {
     const label = "- " + name + ":";
-    const locator = " (file: " + escape(path) + ")";
+    const locator = " (file: " + path + ")";
     const minimum = Buffer.byteLength(label + locator + "\n");
     const chars = Array.from(description);
     if (chars.length > 1024) chars.splice(1021, Infinity, ".", ".", ".");
-    const text = chars.map(escape);
+    const text = chars;
     return { label, locator, minimum, bytes: minimum, text, used: 0 };
   });
   const base = lines.reduce((total, line) => total + cost(line.minimum), 0);

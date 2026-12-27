@@ -312,5 +312,34 @@ enabled = false
             self.assertIn("proxy", p.stderr)
 
 
+class ProjectDefaults(unittest.TestCase):
+    def test_policy_matches_the_release(self):
+        def settings(binary, trust):
+            with Api(None) as api:
+                cfg=api.codex/"config.toml"
+                base=cfg.read_text().split("[projects.")[0]
+                if trust:
+                    base+=f'[projects."{api.ws}"]\ntrust_level = "{trust}"\n'
+                cfg.write_text(base)
+                with Editor(api,binary) as e:
+                    e.initialize()
+                    def read(**overrides):
+                        r=e.call("thread/start",cwd=str(api.ws),**overrides)
+                        return r["approvalPolicy"],r["sandbox"]["type"],r["approvalsReviewer"]
+                    return read(),read(approvalPolicy="never",sandbox="read-only")
+        for trust in ["trusted",None,"untrusted"]:
+            with self.subTest(trust=trust):
+                self.assertEqual(settings(BIN,trust),settings(REFERENCE,trust))
+
+    def test_non_interactive_untrusted_edits_are_declined(self):
+        for tool in [cmd("blocked","printf hello > file"),patch("*** Begin Patch\n*** Add File: file\n+hello\n*** End Patch")]:
+            with Api(sequence(tool,message("ok"))) as api:
+                config=api.codex/"config.toml"
+                config.write_text(config.read_text().replace('"trusted"','"untrusted"'))
+                api.run(BIN,"exec","test")
+                self.assertFalse((api.ws/"file").exists())
+                self.assertEqual(len(api.requests),2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
