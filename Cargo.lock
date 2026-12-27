@@ -3051,6 +3051,7 @@ dependencies = [
  "codex-config",
  "codex-exec-server",
  "codex-execpolicy",
+ "codex-file-search",
  "codex-http-client",
  "codex-login",
  "codex-protocol",

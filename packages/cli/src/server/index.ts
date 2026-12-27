@@ -19,6 +19,7 @@ import {
   type Dict,
   type Settings,
 } from "@cordiact/agent";
+import { Searches } from "../search.ts";
 import { Accounts } from "./accounts.ts";
 import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
@@ -37,6 +38,8 @@ class Server {
   readonly host: Host;
   readonly commands = new Commands();
   readonly accounts: Accounts;
+  readonly searches: Searches;
+  #experimental = false;
   readonly sessions = new Map<string, Session>();
   readonly system: System;
   readonly settings: Settings;
@@ -45,6 +48,7 @@ class Server {
     this.host = host;
     this.system = system;
     this.settings = c;
+    this.searches = new Searches(system, host.rpc);
     this.accounts = new Accounts(
       system,
       host.rpc,
@@ -215,6 +219,7 @@ class Server {
         throw Error("invalid clientInfo");
       this.host.originator = name;
       const caps = record(p.capabilities) ? p.capabilities : {};
+      this.#experimental = caps.experimentalApi === true;
       if (Array.isArray(caps.optOutNotificationMethods))
         for (const m of caps.optOutNotificationMethods)
           rpc.blockedNotifications.add(string(m));
@@ -237,6 +242,12 @@ class Server {
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
     switch (method) {
+      case "fuzzyFileSearch":
+        return this.searches.search(p);
+      case "fuzzyFileSearch/sessionStart":
+      case "fuzzyFileSearch/sessionUpdate":
+      case "fuzzyFileSearch/sessionStop":
+        return this.searches.session(method, p, this.#experimental);
       case "command/exec":
       case "command/exec/resize":
       case "command/exec/write":
@@ -372,6 +383,7 @@ class Server {
   async close() {
     await Promise.allSettled([
       this.accounts.close(),
+      this.searches.close(),
       this.commands.close(),
       ...[...this.sessions.values()].map((s) => s.close()),
     ]);

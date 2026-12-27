@@ -20,6 +20,9 @@ from responses import Api, function, message, patch, sse
 SCHEMAS = ROOT / ".upstream/codex-rs/app-server-protocol/schema/json"
 SPECIAL = {
     "initialize": "v1/InitializeResponse",
+    "fuzzyFileSearch": "FuzzyFileSearchResponse",
+    "fuzzyFileSearch/sessionUpdated": "FuzzyFileSearchSessionUpdatedNotification",
+    "fuzzyFileSearch/sessionCompleted": "FuzzyFileSearchSessionCompletedNotification",
     "thread/name/set":"v2/ThreadSetNameResponse",
     "item/autoApprovalReview/started": "v2/ItemGuardianApprovalReviewStartedNotification",
     "item/autoApprovalReview/completed": "v2/ItemGuardianApprovalReviewCompletedNotification",
@@ -45,6 +48,11 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
+    if response and method in ("fuzzyFileSearch/sessionStart", "fuzzyFileSearch/sessionUpdate",
+                                "fuzzyFileSearch/sessionStop"):
+        # Experimental response structs in protocol/common.rs have no schema export.
+        if payload != {}: raise AssertionError((method,payload))
+        return
     for error in validator(method, response).iter_errors(payload):
         raise AssertionError(f"{method} {list(error.path)} {error.message[:360]}")
 
@@ -126,9 +134,9 @@ class Editor:
             raise AssertionError((method, reply["error"]))
         return reply["result"]
 
-    def initialize(self, opt_out=()):
+    def initialize(self, opt_out=(), experimental=False):
         result = self.call("initialize", clientInfo=dict(name="fixture", title="Editor", version="1.0"),
-                           capabilities=dict(experimentalApi=False, optOutNotificationMethods=list(opt_out)))
+                           capabilities=dict(experimentalApi=experimental, optOutNotificationMethods=list(opt_out)))
         assert result["platformFamily"] == "unix"
         self.send(dict(method="initialized", params={}))
 

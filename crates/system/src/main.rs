@@ -6,6 +6,7 @@ mod config;
 mod mcp;
 mod permissions;
 mod process;
+mod search;
 mod storage;
 mod websocket;
 
@@ -36,6 +37,7 @@ struct Host {
     home: PathBuf,
     settings: OnceCell<Mutex<Arc<config::Settings>>>,
     processes: process::Processes,
+    searches: search::Searches,
     terminal: command::Terminal,
     writers: storage::Writers,
     sockets: websocket::Pool,
@@ -112,6 +114,9 @@ impl Host {
             method @ ("responses/stream" | "responses/websocket") => {
                 api::stream(self, config, params, reply, method == "responses/websocket").await
             }
+            "files/search" => search::search(params).await,
+            "files/watch" => self.searches.watch(params, reply).await,
+            "files/update" => self.searches.update(params),
             "process/stream" => self.terminal.run(self, config, params, reply).await,
             "process/control" => self.terminal.control(params).await,
             "process/inspect" => process::inspect(params, config),
@@ -138,6 +143,7 @@ async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
         home: PathBuf::from(home).canonicalize()?,
         settings: OnceCell::new(),
         processes: process::Processes::default(),
+        searches: search::Searches::default(),
         terminal: command::Terminal::default(),
         writers: storage::Writers::default(),
         sockets: websocket::Pool::default(),

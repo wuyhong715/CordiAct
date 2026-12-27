@@ -16,6 +16,7 @@
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": true,
     "paths": {
+      "@codex-protocol/*": ["./.upstream/codex-rs/app-server-protocol/schema/typescript/*.ts"],
       "@codex-v2/*": ["./.upstream/codex-rs/app-server-protocol/schema/typescript/v2/*.ts"],
       "@cordiact/sdk": ["./packages/sdk/src/index.ts"],
       "@cordiact/agent": ["./packages/agent/src/index.ts"]

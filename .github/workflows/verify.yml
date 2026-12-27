@@ -144,6 +144,7 @@ jobs:
           /usr/bin/python3 tests/app_server.py
           /usr/bin/python3 tests/accounts.py
           /usr/bin/python3 tests/review.py
+          /usr/bin/python3 tests/file_search.py
           /usr/bin/python3 tests/permissions.py
           /usr/bin/python3 tests/commands.py
           /usr/bin/python3 tests/guardian.py
