@@ -93,6 +93,20 @@ def users(req):
 
 
 class Terminal(unittest.TestCase):
+    def test_narrow_screen_keeps_permission_mode_and_current_draft(self):
+        with Api(None) as api, Tty(api, "-s", "workspace-write", "-a", "on-request") as ui:
+            ui.expect("开始编程对话")
+            ui.send("窄屏草稿")
+            ui.expect("窄屏草稿")
+            for width, height in ((38, 36), (64, 9), (28, 18), (108, 26)):
+                ui.cursor = len(ui.raw)
+                ui.size(width, height)
+                ui.expect("工作区写入 · on-request")
+                ui.expect("窄屏草稿")
+            ui.send("\x15")
+            ui.exit()
+            self.assertFalse(api.requests)
+
     def test_unicode_paste_resize_search_and_resume_picker(self):
         with Api(reply) as api:
             with Tty(api,"--no-subagents") as ui:

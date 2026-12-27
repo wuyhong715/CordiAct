@@ -38,6 +38,7 @@ export interface Frame {
   model: string;
   directory: string;
   policy: string;
+  fullAccess?: boolean;
   feed: Block[];
   composer: Composer;
   status: string;
@@ -72,6 +73,15 @@ function both(left: string, right: string, columns: number) {
   return n > columns * 0.55
     ? fit(left, columns)
     : fit(left, columns - n - 2) + "  " + right;
+}
+// Keep the active permissions visible even when the path needs the entire
+// second line. Short landscape terminals share the first line with the title.
+function withPolicy(label: string, policy: string, columns: number) {
+  if (!policy) return fit(label, columns);
+  const right = policy + " ";
+  const room = columns - cells(right) - 2;
+  if (room < 5) return fit("  " + policy, columns);
+  return both(fit(label, room), right, columns);
 }
 function rowsFor(block: Block, max: number, expanded: boolean) {
   const key = max + "-" + expanded;
@@ -167,13 +177,29 @@ export function render(s: Frame) {
   const height = Math.max(1, s.rows);
   const tiny = height < 12;
   const wide = max >= 62;
+  const title = "  ◆ " + line(s.title);
+  const policy = line(s.policy);
+  const compact = tiny && !!policy;
   const header = [
-    plain(both("  ◆ " + line(s.title), line(s.model) + " ", max), "primary"),
+    plain(
+      compact
+        ? withPolicy(title, policy, max)
+        : both(title, line(s.model) + " ", max),
+      compact && s.fullAccess ? "error" : "primary",
+    ),
   ];
-  if (!tiny)
+  if (!tiny) {
+    const path = line(s.directory);
+    const leaf = path.slice(path.lastIndexOf("/") + 1);
+    const label =
+      !wide && leaf && cells(path) + cells(policy) + 5 > max ? leaf : path;
     header.push(
-      plain(both("  " + line(s.directory), line(s.policy) + " ", max), "quiet"),
+      plain(
+        withPolicy("  " + label, policy, max),
+        s.fullAccess ? "error" : "quiet",
+      ),
     );
+  }
   const rule = plain("─".repeat(max), "quiet");
   header.push(rule);
   const cols = inputColumns(s.columns);

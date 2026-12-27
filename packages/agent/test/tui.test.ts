@@ -50,6 +50,47 @@ describe("Codex terminal composer", () => {
     editor.acceptMention("$testing");
     expect(editor.submit()).toBe("use $testing ");
   });
+  it("keeps the active permission visible on phones and short landscape terminals", () => {
+    const state: Frame = {
+      columns: 38,
+      rows: 36,
+      title: "CordiAct / 示例",
+      directory: "/很长的目录/手机上的开发项目/源码",
+      policy: "工作区写入 · on-request",
+      composer: new Composer(),
+      model: "example",
+      color: false,
+      expanded: false,
+      offset: 0,
+      status: "默认模式",
+      info: "",
+      hint: "",
+      footer: "Enter 发送",
+      feed: [],
+    };
+    expect(render(state).output[1]).toContain("源码");
+    for (const [columns, rows] of [
+      [28, 18],
+      [38, 36],
+      [60, 9],
+      [96, 24],
+    ] as const) {
+      const view = render({ ...state, columns, rows });
+      expect(view.output[rows < 12 ? 0 : 1]).toContain(state.policy);
+      expect(view.output.every((row) => cells(row) < columns)).toBe(true);
+      const warn = render({
+        ...state,
+        columns,
+        rows,
+        policy: "完全访问 · never",
+        fullAccess: true,
+        color: true,
+      });
+      expect(warn.output[rows < 12 ? 0 : 1]).toMatch(
+        /^\x1b\[31m.*完全访问 · never/,
+      );
+    }
+  });
   it("renders a bounded screen without terminal escapes from chat content", () => {
     for (const [columns, rows] of [
       [32, 8],

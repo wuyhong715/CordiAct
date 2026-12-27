@@ -288,6 +288,7 @@ export class Screen extends Terminal {
             ? "  /  " + (agent?.history.meta.name || basename(c.root) || "/")
             : ""),
         directory: c?.root ?? this.args.root,
+        fullAccess: c?.sandbox === "danger-full-access",
         policy: c
           ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
             " · " +

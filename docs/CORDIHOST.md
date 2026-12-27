@@ -31,6 +31,8 @@ cordiact doctor
 
 先用[随包示例](../README.md#试做一次代码修改)验证整个回合。已有项目可直接运行 `cordiact -C ~/Share/work -s workspace-write -a on-request`。建议选择独立的项目目录，避免将整个共享目录授权为可写。主机手动导入、导出文件即可完成这个流程，无需开启手机 Agent 权限。
 
+在窄屏终端中，标题栏优先显示权限档位与审批方式，路径过长时只显示末级目录或缩写。横屏高度不足 12 行时，标题和权限共用一行。可用 `/pwd` 看完整目录，`/status` 查看模型、权限和额度。
+
 ## 可选的手机工具
 
 CordiAct 通过标准 MCP stdio 调用来宾已有的 `/usr/local/bin/cordi mcp`。先在同一个终端运行 `cordi status`，确认桥接可用。只想让模型检查状态时，建议直接在 `~/.cordiact/codex/config.toml` 中加入以下内容。指定了 `CORDIACT_HOME` 时改用该目录下的 `config.toml`。已有同名表时编辑原段。
