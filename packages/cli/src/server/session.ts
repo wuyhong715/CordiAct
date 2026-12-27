@@ -31,6 +31,7 @@ import {
   RpcError,
   validateInputText,
   type Connection,
+  type Endpoint,
 } from "./connection.ts";
 import { McpEditor } from "./mcp.ts";
 import { ThreadUI } from "./interaction.ts";
@@ -211,7 +212,12 @@ export class Session {
     this.mcp = new McpEditor(system, agent.state.settings, ui.rpc, agent);
     this.#ephemeral = ephemeral;
   }
-  static async open(host: Host, p: Dict, resume?: Resume) {
+  static async open(
+    host: Host,
+    p: Dict,
+    resume?: Resume,
+    rpc: Endpoint = host.rpc,
+  ) {
     if (
       p.isolatedDynamicTools != null &&
       typeof p.isolatedDynamicTools !== "boolean"
@@ -290,7 +296,7 @@ export class Session {
           .filter(Boolean)
           .join("\n\n");
       const ephemeral = p.ephemeral === true || !!host.args.v.ephemeral;
-      const ui = new ThreadUI(host.rpc, host.originator);
+      const ui = new ThreadUI(rpc, host.originator);
       agent = await Agent.open({
         system,
         settings: config,

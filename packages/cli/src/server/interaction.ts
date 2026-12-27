@@ -27,7 +27,7 @@ import {
   type Dict,
   type ThreadEvent,
 } from "@cordiact/agent";
-import type { Connection } from "./connection.ts";
+import type { Endpoint } from "./connection.ts";
 import {
   assistant,
   describe,
@@ -45,7 +45,7 @@ function toProfile(value: Permissions) {
   };
 }
 export class ThreadUI implements Interaction {
-  readonly rpc: Connection;
+  readonly rpc: Endpoint;
   readonly originator: string;
   readonly turns: Turn[] = [];
   readonly cumulative = zeroUsage();
@@ -65,7 +65,7 @@ export class ThreadUI implements Interaction {
   #nickname?: string;
   input: UserInput[] = [];
   active?: Turn;
-  constructor(rpc: Connection, originator: string) {
+  constructor(rpc: Endpoint, originator: string) {
     this.rpc = rpc;
     this.originator = originator;
   }

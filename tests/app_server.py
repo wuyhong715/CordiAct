@@ -3,6 +3,7 @@
 The released app-server runs solely as an independent test oracle. Its model
 and the port's model use the same local, deterministic Responses endpoint.
 """
+from pathlib import Path
 import functools
 import json
 import queue
@@ -119,7 +120,7 @@ def content(text):
 
 
 class Editor:
-    def __init__(self, api, binary=BIN, cwd=None, opts=()):
+    def __init__(self, api, binary=BIN, cwd=None, opts=(), socket=None):
         self.api = api
         self.verify = binary == BIN
         # The reference can spawn a background marketplace Git fetch that
@@ -127,8 +128,10 @@ class Editor:
         # Pass the same override to both clients so the sessionFlags layer
         # has the same input and fingerprint in configuration comparisons.
         flags = ["-c", "features.plugins=false"]
+        args = (["node", str(Path(__file__).resolve().with_name("socket-editor.mjs")), str(socket)]
+                if socket else [binary,"app-server", "--listen", "stdio://", *flags, *opts])
         self.proc = subprocess.Popen(
-            [binary, "app-server", "--listen", "stdio://", *flags, *opts], env=api.env, cwd=cwd or api.ws,
+            args, env=api.env, cwd=cwd or api.ws,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.frames = []

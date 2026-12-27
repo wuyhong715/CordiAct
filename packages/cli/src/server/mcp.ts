@@ -25,7 +25,7 @@ import type { McpServerStatus as Status } from "@codex-v2/McpServerStatus";
 import type { McpServerStatusUpdatedNotification as Startup } from "@codex-v2/McpServerStatusUpdatedNotification";
 import type { ListMcpServerStatusResponse } from "@codex-v2/ListMcpServerStatusResponse";
 import type { McpResourceReadResponse } from "@codex-v2/McpResourceReadResponse";
-import { answer, RpcError, type Connection } from "./connection.ts";
+import { answer, RpcError, type Endpoint } from "./connection.ts";
 
 function metadata(p: Dict, resource: boolean) {
   if (p._meta == null) return {};
@@ -49,7 +49,7 @@ export class McpEditor {
   constructor(
     private readonly system: System,
     private readonly settings: Settings,
-    private readonly rpc: Connection,
+    private readonly rpc: Endpoint,
     private readonly agent?: Agent,
   ) {}
   get servers() {

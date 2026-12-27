@@ -127,19 +127,29 @@ class Transports(unittest.TestCase):
                 self.assertTrue(path.is_symlink())
                 self.assertTrue(path.resolve().is_socket())
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-                p = subprocess.Popen([BIN, "app-server", "proxy", "--sock", path], cwd=api.ws, env=api.env,
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                try:
-                    def call(method, **params):
-                        frame = json.dumps(dict(method=method, id=1, params=params))
-                        p.stdin.write((frame + "\n").encode())
+                for binary in (REFERENCE,BIN):
+                    p = subprocess.Popen([binary, "app-server", "proxy", "--sock", path],
+                                         cwd=api.ws, env=api.env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        p.stdin.write(b"GET /rpc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+                                      b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                                      b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
                         p.stdin.flush()
                         self.assertTrue(select.select([p.stdout], [], [], 10)[0])
-                        return json.loads(p.stdout.readline())["result"]
-                    self.assertEqual(call("initialize", clientInfo=dict(name="test", version="0"))["platformFamily"], "unix")
-                    self.assertEqual(call("thread/list")["data"], [])
-                finally:
-                    p.communicate(timeout=8)
+                        self.assertIn(b"101",p.stdout.readline())
+                        headers = b""
+                        while True:
+                            line=p.stdout.readline()
+                            if not line or line==b"\r\n":
+                                break
+                            headers+=line
+                        self.assertIn(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", headers)
+                        p.stdin.write(b"\x88\x80\x00\x00\x00\x00")
+                        p.stdin.flush()
+                        self.assertEqual(p.stdout.read(2),b"\x88\x00")
+                    finally:
+                        p.communicate(timeout=8)
             self.assertFalse(path.is_symlink())
             path.write_text("preserve")
             self.assertNotEqual(invoke(api, BIN, "app-server", "--listen", endpoint, check=False).returncode, 0)

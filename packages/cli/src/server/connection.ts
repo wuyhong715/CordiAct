@@ -77,6 +77,7 @@ export interface Wire {
   send: (data: string) => void;
   close: () => void;
 }
+export type Endpoint = Pick<Connection, "request" | "notify" | "experimental">;
 export class Connection {
   readonly #wire?: Wire;
   constructor(wire?: Wire) {
@@ -86,6 +87,9 @@ export class Connection {
   #outstanding = new Map<Id, Reply>();
   #next = 0;
   #closed = false;
+  get closed() {
+    return this.#closed;
+  }
   readonly blockedNotifications = new Set<string>();
   #write(value: unknown) {
     if (this.#closed) return;

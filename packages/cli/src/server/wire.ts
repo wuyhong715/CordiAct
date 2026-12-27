@@ -6,7 +6,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import WebSocket from "ws";
 import { appHome, aborted } from "@cordiact/agent";
-import { MAX_FRAME, frames, type Wire } from "./connection.ts";
+import { MAX_FRAME, type Wire } from "./connection.ts";
 
 export function localSocket(file?: string) {
   return file
@@ -76,18 +76,8 @@ export async function connect(
   if (unix) {
     if (tokenEnv) throw Error("--remote-auth-token-env 只支持 WebSocket 地址");
     const path = localSocket(endpoint.slice(7));
-    const alias = await lstat(path);
-    const physical = alias.isSymbolicLink() ? await realpath(path) : path;
-    const file = await lstat(physical);
-    if (
-      !file.isSocket() ||
-      file.uid !== process.geteuid?.() ||
-      alias.uid !== file.uid ||
-      (file.mode & 0o022) !== 0
-    )
-      throw Error("无效的本地服务套接字");
     // Avoid URL parsing of a filesystem path (spaces, %, # and : are legal).
-    socketPath = physical;
+    socketPath = await socketTarget(path);
     url = "ws://localhost/rpc";
   } else {
     const address = new URL(endpoint);
@@ -136,26 +126,44 @@ export async function connect(
   }
 }
 
+async function socketTarget(path: string) {
+  const alias = await lstat(path);
+  const physical = alias.isSymbolicLink() ? await realpath(path) : path;
+  const file = await lstat(physical);
+  if (
+    !file.isSocket() ||
+    file.uid !== process.geteuid?.() ||
+    alias.uid !== file.uid ||
+    (file.mode & 0o022) !== 0
+  )
+    throw Error("无效的本地服务套接字");
+  return physical;
+}
+
+// cli/src/app_server_proxy.rs relays the complete byte stream, including
+// the HTTP upgrade and masked WebSocket frames. Each end owns its framing.
 export async function proxy(path: string | undefined, signal: AbortSignal) {
-  const connection = await connect("unix://" + (path ?? ""), signal);
-  const out = async () => {
-    for await (const line of connection.messages)
-      if (
-        line != null &&
-        !process.stdout.write(JSON.stringify(JSON.parse(line)) + "\n")
-      )
-        await once(process.stdout, "drain");
-  };
-  const input = async () => {
-    for await (const line of frames(process.stdin)) {
-      if (line == null) throw Error("frame exceeds 64 MiB");
-      if (line.trim()) connection.send(line);
-    }
-  };
-  try {
-    await Promise.race([input(), out()]);
-  } finally {
-    connection.close();
+  const target = await socketTarget(localSocket(path));
+  signal.throwIfAborted();
+  const socket = createConnection({ path: target, allowHalfOpen: true });
+  const stop = () => {
+    socket.destroy();
     process.stdin.destroy();
+  };
+  const fail = (error: Error) => socket.destroy(error);
+  signal.addEventListener("abort", stop, { once: true });
+  process.stdin.on("error", fail);
+  process.stdout.on("error", fail);
+  try {
+    await once(socket, "connect");
+    process.stdin.pipe(socket);
+    socket.pipe(process.stdout, { end: false });
+    await once(socket, "close");
+    if (process.stdout.writableNeedDrain) await once(process.stdout, "drain");
+  } finally {
+    signal.removeEventListener("abort", stop);
+    process.stdin.off("error", fail);
+    process.stdout.off("error", fail);
+    stop();
   }
 }

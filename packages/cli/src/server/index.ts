@@ -26,6 +26,7 @@ import {
   type Resume,
 } from "@cordiact/agent";
 import { Queue } from "./queue.ts";
+import { Channel, SessionPool } from "./subscriptions.ts";
 import { Searches } from "../search.ts";
 import { featurePage } from "../features.ts";
 import { childAction, children, resumeChild } from "./children.ts";
@@ -58,13 +59,24 @@ class Server {
   readonly mcp: McpEditor;
   readonly accounts: Accounts;
   readonly searches: Searches;
-  readonly sessions = new Map<string, Session>();
+  readonly sessions: Map<string, Session>;
   readonly system: System;
   readonly settings: Settings;
   #initialized = false;
-  constructor(host: Host, system: System, c: Settings) {
+  constructor(
+    host: Host,
+    system: System,
+    c: Settings,
+    readonly pool?: SessionPool,
+  ) {
     this.host = host;
-    this.queue = new Queue(host.home, host.rpc, this.sessions);
+    this.sessions = pool?.sessions ?? new Map<string, Session>();
+    this.queue = new Queue(
+      host.home,
+      host.rpc,
+      this.sessions,
+      pool?.pendingQueue,
+    );
     this.mcp = new McpEditor(system, c, host.rpc);
     this.system = system;
     this.settings = c;
@@ -80,10 +92,14 @@ class Server {
           if (session.agent.state.settings.provider !== "openai") continue;
           await session.close();
           this.sessions.delete(session.id);
-          this.host.rpc.notify("thread/closed", { threadId: session.id });
+          this.broadcast("thread/closed", { threadId: session.id });
         }
       },
     );
+  }
+  broadcast(method: string, p: unknown) {
+    if (this.pool) this.pool.broadcast(method, p);
+    else this.host.rpc.notify(method, p);
   }
   async #summary(p: Dict) {
     const all = await listSessions(
@@ -204,8 +220,14 @@ class Server {
         (await realpath(string(p.cwd))) !== active.agent.state.settings.root
       )
         throw Error("different working directory");
+      if (this.pool && active.agent.state.options.isolated)
+        throw new RpcError(-32600, "cannot resume an isolated tool client");
       await active.access(p, true);
-      return answer(await active.response(!p.excludeTurns, true));
+      const result = await active.response(!p.excludeTurns, true);
+      return answer(result, () => {
+        if (active.ui.rpc instanceof Channel) active.ui.rpc.attach(rpc);
+        this.queue.dispatch(active);
+      });
     }
     if (id && active?.ephemeral)
       throw Error("ephemeral threads do not have saved rollouts");
@@ -225,13 +247,14 @@ class Server {
       id
         ? { id, fork: kind === "fork", boundary, crossRoot: p.cwd != null }
         : undefined,
+      this.pool ? new Channel(this.pool, rpc) : rpc,
     );
     this.sessions.set(session.id, session);
     this.queue.bind(session);
     const payload = await session.response(!p.excludeTurns, kind === "resume");
     return answer(payload, () => {
       if (kind !== "resume")
-        rpc.notify("thread/started", { thread: payload.thread });
+        this.broadcast("thread/started", { thread: payload.thread });
       session.mcp.start();
       if (kind === "resume") this.queue.dispatch(session);
     });
@@ -294,6 +317,7 @@ class Server {
         for (const m of caps.optOutNotificationMethods)
           rpc.blockedNotifications.add(string(m));
       this.#initialized = true;
+      this.pool?.clients.add(rpc);
       return answer({
         userAgent:
           "cordiact/" +
@@ -582,7 +606,7 @@ class Server {
           }
         }
         return answer({}, () =>
-          rpc.notify("thread/name/updated", { threadId, threadName: name }),
+          this.broadcast("thread/name/updated", { threadId, threadName: name }),
         );
       }
       case "thread/delete": {
@@ -605,7 +629,7 @@ class Server {
         if (!s?.ephemeral)
           await deleteSession(this.system, this.settings, threadId);
         this.queue.storage.clear(threadId);
-        return answer({}, () => rpc.notify("thread/deleted", { threadId }));
+        return answer({}, () => this.broadcast("thread/deleted", { threadId }));
       }
       case "thread/archive":
       case "thread/unarchive": {
@@ -635,7 +659,7 @@ class Server {
                 }),
               },
           () =>
-            rpc.notify(archive ? "thread/archived" : "thread/unarchived", {
+            this.broadcast(archive ? "thread/archived" : "thread/unarchived", {
               threadId,
             }),
         );
@@ -644,6 +668,10 @@ class Server {
         const id = string(p.threadId);
         const active = this.sessions.get(id);
         if (!active) return answer({ status: "notLoaded" });
+        if (active.ui.rpc instanceof Channel) {
+          const removed = active.ui.rpc.detach(rpc);
+          return answer({ status: removed ? "unsubscribed" : "notSubscribed" });
+        }
         await active.close();
         this.sessions.delete(id);
         return answer({ status: "unsubscribed" });
@@ -724,9 +752,11 @@ class Server {
       this.accounts.close(),
       this.searches.close(),
       this.commands.close(),
-      ...[...this.sessions.values()].map((s) => s.close()),
+      ...(this.pool
+        ? [this.pool.detach(this.host.rpc)]
+        : [...this.sessions.values()].map((s) => s.close())),
     ]);
-    this.sessions.clear();
+    if (!this.pool) this.sessions.clear();
   }
 }
 
@@ -734,10 +764,16 @@ export async function serve(args: Args, binary: string, signal: AbortSignal) {
   if (args.route === "app-server proxy") return proxy(args.v.sock, signal);
   if (args.words.length)
     throw Error("unsupported app-server operation " + args.words.join(" "));
-  if (args.v.listen && args.v.listen !== "stdio://")
-    return listen(args, binary, signal, (wire, s) =>
-      connected(args, binary, s, wire),
-    );
+  if (args.v.listen && args.v.listen !== "stdio://") {
+    const pool = new SessionPool();
+    try {
+      return await listen(args, binary, signal, (wire, s) =>
+        connected(args, binary, s, wire, pool),
+      );
+    } finally {
+      await pool.close();
+    }
+  }
   if (Object.keys(websocketOptions(args)).length)
     throw Error("--ws-auth 需要 WebSocket 监听地址");
   return connected(args, binary, signal);
@@ -748,6 +784,7 @@ export async function connected(
   binary: string,
   signal: AbortSignal,
   wire?: Wire,
+  pool?: SessionPool,
 ) {
   const home = appHome();
   const system = new System(binary, args.root, home);
@@ -763,8 +800,16 @@ export async function connected(
       { rpc, args, binary, home, originator: "cordiact" },
       system,
       settings,
+      pool,
     );
-    await rpc.listen(server.receive.bind(server), signal);
+    const receive = server.receive.bind(server);
+    await rpc.listen(
+      (method, p, notification) =>
+        pool
+          ? pool.enter(method, p, () => receive(method, p, notification))
+          : receive(method, p, notification),
+      signal,
+    );
   } catch (e) {
     if (!signal.aborted) throw Error(errorText(e));
   } finally {

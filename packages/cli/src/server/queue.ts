@@ -14,15 +14,21 @@ export class Queue {
   readonly storage: Submissions;
   readonly rpc: Connection;
   readonly live: Map<string, Session>;
-  #pending = new Set<string>();
-  constructor(home: string, rpc: Connection, sessions: Map<string, Session>) {
+  readonly #pending: Set<string>;
+  constructor(
+    home: string,
+    rpc: Connection,
+    sessions: Map<string, Session>,
+    pending = new Set<string>(),
+  ) {
+    this.#pending = pending;
     this.storage = new Submissions(home);
     this.rpc = rpc;
     this.live = sessions;
   }
   #notice(threadId: string) {
-    if (this.rpc.experimental && this.live.has(threadId))
-      this.rpc.notify("thread/queue/changed", { threadId });
+    const rpc = this.live.get(threadId)?.ui.rpc;
+    if (rpc?.experimental) rpc.notify("thread/queue/changed", { threadId });
   }
   bind(session: Session) {
     if (session.ephemeral) return;
