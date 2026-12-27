@@ -11,7 +11,11 @@ interface Scope {
 export const scopes: Record<string, Scope> = release.commands;
 const extensions = ["sessions", "models", "skills", "plugins"];
 const extraSwitches = { "full-auto": true, archived: true };
-const extraValues = { provider: true, "max-steps": true };
+const extraValues = {
+  provider: true,
+  "max-steps": true,
+  "probe-filesystem-path": true,
+};
 const extraMany = { plugin: true };
 const aliases: Record<string, string> = {
   yolo: "dangerously-bypass-approvals-and-sandbox",
@@ -110,6 +114,7 @@ function allowed(route: string, key: string) {
   )
     return (
       legacy.has(key) ||
+      (route === "doctor" && key === "probe-filesystem-path") ||
       [
         "sandbox",
         "approve-for-me",
