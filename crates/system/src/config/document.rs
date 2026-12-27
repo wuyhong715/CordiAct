@@ -63,7 +63,14 @@ fn visible(mut data: Value) -> Value {
             | "allow_login_shell" => true,
             "features" => {
                 if let Some(fields) = value.as_object_mut() {
-                    fields.retain(|_, flag| flag.is_boolean());
+                    // Only the enablement bit belongs in the public projection.
+                    // Keep nested prompts and other agent settings private.
+                    fields.retain(|name, flag| {
+                        if name == "multi_agent_v2" && flag.is_object() {
+                            *flag = json!(flag["enabled"].as_bool());
+                        }
+                        flag.is_boolean()
+                    });
                 }
                 value.is_object()
             }

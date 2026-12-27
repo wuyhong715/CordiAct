@@ -19,6 +19,7 @@ cordiact (Rust 启动器)
 
 | 上游实现 | CordiAct 对应位置 | 处理方式 |
 |---|---|---|
+| `features/src/lib.rs`、`cli/src/main.rs`、`app-server/src/request_processors/catalog_processor.rs` | [features.ts](../packages/cli/src/features.ts)、[build.mjs](../scripts/build.mjs) | 取固定版本的可用开关定义、顺序和默认值。TS 处理用户开关和线程查询，Rust 执行带版本校验的 TOML 写入 |
 | `app-server/src/config_manager_service.rs`、`config/src/fingerprint.rs` | [configuration.ts](../packages/cli/src/server/configuration.ts)、[config](../crates/system/src/config) | 复用上游版本计算与配置类型，移植 TOML 选择器、合并、冲突和原子更新。TS 提供编辑器配置视图 |
 | `protocol/src/dynamic_tools.rs`、`app-server/src/dynamic_tools.rs` | [dynamic.ts](../packages/agent/src/tools/dynamic.ts) | TS 规范化声明、客户端请求、回执、隔离临时线程及工具发现 |
 | `ext/skills/src`、`config/src/skills_config.rs` | [skills.ts](../packages/agent/src/loop/skills.ts)、[storage.rs](../crates/system/src/storage.rs) | TS 按受信任范围发现本地技能，处理点名与上下文。Rust 原子写入技能开关 |
@@ -94,7 +95,8 @@ cordiact (Rust 启动器)
 31. `tests/directory.py` 检查当前目录、命令与写入范围、项目指令重新加载、额外目录、切换取消和两侧恢复。
 32. `tests/user_shell.py` 对照直接命令的退出码、事件、上下文及回合归属，验证手动确认、迟到的答复、中断、超时、沙盒隔离和恢复。
 33. `tests/recap.py`、`recap.test.ts` 对照原版回顾提示词、近期对话边界、中文和表情的截断、项目上下文隔离、非法输出和取消。
-34. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+34. `tests/features.py` 对照官方开关状态、线程覆盖、紧凑分页、配置写入与清除，检查保留嵌套设置和隐藏自定义指令。
+35. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

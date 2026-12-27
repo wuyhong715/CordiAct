@@ -21,6 +21,30 @@ if (
   grammar
 )
   throw Error("apply_patch grammar differs from the pinned revision");
+// Keep the release order and lifecycle stages, but only advertise switches
+// backed by this port. In particular no cloud-only or removed toggles.
+const supported = new Set([
+  "memories",
+  "exec_permission_approvals",
+  "request_permissions_tool",
+  "multi_agent",
+  "multi_agent_v2",
+  "default_mode_request_user_input",
+  "goals",
+]);
+const features = [];
+const catalog = await upstream("features/src/lib.rs");
+for (const [, name, stage, value] of catalog.matchAll(
+  /audience: Audience::General,\s+key: "([a-z0-9_]+)",\s+stage: Stage::(Stable|UnderDevelopment|Deprecated),\s+default_enabled: (true|false),/g,
+)) {
+  if (!supported.delete(name)) continue;
+  features.push({
+    name,
+    stage: stage[0].toLowerCase() + stage.slice(1),
+    defaultEnabled: value === "true",
+  });
+}
+if (supported.size) throw Error("unmatched Codex feature: " + [...supported]);
 const prompts = {};
 for (const name of [
   "compact/prompt",
@@ -148,6 +172,7 @@ const data = {
   codex: lock.version,
   commit: lock.commit,
   tools,
+  features,
   prompts,
   models,
 };

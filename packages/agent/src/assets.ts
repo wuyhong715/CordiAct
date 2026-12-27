@@ -58,6 +58,10 @@ interface Assets {
       retirement_at: number | null;
     } | null;
   })[];
+  features: Pick<
+    import("@codex-v2/ExperimentalFeature").ExperimentalFeature,
+    "name" | "stage" | "defaultEnabled"
+  >[];
   prompts: Record<string, string>;
   permissions: { request: ToolSpec; exec: Record<string, unknown> };
   memories: ToolSpec;

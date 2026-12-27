@@ -22,6 +22,7 @@ import { changeDirectory } from "./directory.ts";
 import { sandbox } from "./command.ts";
 import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
+import { features } from "./features.ts";
 import { parse, help, type Args } from "./args.ts";
 import { Terminal, safe, sideCommand } from "./terminal.ts";
 import { Screen, canUseScreen } from "./tui/screen.ts";
@@ -148,6 +149,8 @@ async function start(
   let c = await system.call<Settings>("initialize", init, signal);
   if (command === "sandbox") return sandbox(args, system, signal);
   if (command === "mcp") return mcp(args, c, system, signal, print);
+  if (command === "features")
+    return features(args, c.features, system, signal, print);
   if (command === "archive" || command === "unarchive") {
     const archive = command === "archive";
     const id = v.last

@@ -118,7 +118,7 @@ function configEdits(params: Dict) {
   const changes: string[] = [];
   for (const [name, value] of Object.entries(object(params.config))) {
     if (
-      !/^(model_reasoning_effort|model_verbosity|web_search|model_auto_compact_token_limit|features\.[a-z_]+)$/.test(
+      !/^(model_reasoning_effort|model_verbosity|web_search|model_auto_compact_token_limit|features\.[a-z_0-9]+)$/.test(
         name,
       )
     )
@@ -157,6 +157,7 @@ export class Session {
   readonly ui: ThreadUI;
   readonly mcp: McpEditor;
   readonly agent: Agent;
+  readonly overrides: string[];
   #job?: Promise<void>;
   #cancel?: AbortController;
   #ephemeral: boolean;
@@ -167,7 +168,9 @@ export class Session {
     ui: ThreadUI,
     agent: Agent,
     ephemeral: boolean,
+    overrides: string[],
   ) {
+    this.overrides = overrides;
     this.system = system;
     this.ui = ui;
     this.agent = agent;
@@ -218,11 +221,14 @@ export class Session {
     let agent: Agent | undefined;
     try {
       const defaults = host.args.init;
+      const overrides = isolated
+        ? []
+        : [...defaults.overrides, ...configEdits(p)];
       const config = await system.call<Settings>("initialize", {
         ...defaults,
         runtime_workspace_roots: selected?.roots,
         interactive: true,
-        overrides: isolated ? [] : [...defaults.overrides, ...configEdits(p)],
+        overrides,
         provider: optional(p.modelProvider) ?? defaults.provider,
         approval: optional(p.approvalPolicy) ?? defaults.approval,
         reviewer: optional(p.approvalsReviewer) ?? defaults.reviewer,
@@ -270,7 +276,13 @@ export class Session {
         },
       });
       ui.agent = agent;
-      const session = new Session(system, ui, agent, !agent.state.history.path);
+      const session = new Session(
+        system,
+        ui,
+        agent,
+        !agent.state.history.path,
+        overrides,
+      );
       const { history } = agent.state;
       if (!resume || resume.fork) {
         history.meta.source = "appServer";

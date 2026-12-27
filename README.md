@@ -127,6 +127,18 @@ trust_level = "trusted"
 
 本地服务不会自动获得 OpenAI 登录凭据。受信任项目会读取从仓库根到工作目录的 `AGENTS.override.md` 或 `AGENTS.md`，以及 `.agents/skills/*/SKILL.md` 的技能目录。子目录可沿用最近 Git 仓库的信任设置，显式目录配置优先。用户规则文件放在 `rules/*.rules`。配置项覆盖范围见 [移植记录](docs/PORTING.md)。
 
+### 功能开关
+
+`cordiact features list` 列出已经移植的开关和当前状态，加 `--json` 可查看默认值。用 `cordiact features enable 名称` 或 `cordiact features disable 名称` 更新用户配置，重新启动后生效。仅本次生效的设置仍使用 `--enable` 和 `--disable`。启用记忆前请查看下方的费用和数据说明。
+
+| 开关 | 作用 |
+|---|---|
+| `memories` | 自动提取、合并与使用记忆，默认关闭 |
+| `multi_agent`、`multi_agent_v2` | 子代理与第二代协作协议。具体模型可能默认选择第二代 |
+| `goals` | 目标管理与续跑 |
+| `request_permissions_tool`、`exec_permission_approvals` | 允许模型请求临时权限，审批仍由当前策略处理 |
+| `default_mode_request_user_input` | 允许默认模式中的提问工具 |
+
 ### 本地技能
 
 用户技能放在 `$CORDIACT_HOME/skills/名称/SKILL.md` 或 `~/.agents/skills/名称/SKILL.md`，项目信任后也会搜索从仓库根目录到当前目录的 `.agents/skills`。文档的 YAML 头部需要有 `name` 和 `description`。输入 `$testing` 点名，发送时会把已启用技能的正文作为上下文交给模型。同一条输入中重复点名只加载一次。

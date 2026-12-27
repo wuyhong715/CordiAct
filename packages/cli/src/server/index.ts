@@ -23,6 +23,7 @@ import {
   type Resume,
 } from "@cordiact/agent";
 import { Searches } from "../search.ts";
+import { featurePage } from "../features.ts";
 import { childAction, children, resumeChild } from "./children.ts";
 import { terminals } from "./background.ts";
 import { Accounts } from "./accounts.ts";
@@ -368,6 +369,25 @@ class Server {
       case "command/exec/write":
       case "command/exec/terminate":
         return this.commands.handle(this.host, method, p);
+      case "experimentalFeature/list": {
+        const init = this.host.args.init;
+        if (p.threadId == null)
+          return answer(await featurePage(this.system, init, p));
+        const id = string(p.threadId);
+        const session = this.sessions.get(id);
+        if (!session) throw new RpcError(-32600, "thread not found: " + id);
+        return answer(
+          await featurePage(
+            session.system,
+            {
+              ...init,
+              overrides: session.overrides,
+            },
+            p,
+            session.agent.state.options.isolated,
+          ),
+        );
+      }
       case "permissionProfile/list":
         return answer(page(this.settings.permissions?.profiles ?? [], p));
       case "collaborationMode/list":

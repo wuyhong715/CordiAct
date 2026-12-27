@@ -4,7 +4,9 @@
 
 ## 启用
 
-在 `~/.cordiact/codex/config.toml` 中配置以下选项。设置过 `CORDIACT_HOME` 时，改用该目录中的 `config.toml`。如果已有对应的表，请把字段合并到原表。
+可用 `cordiact features enable memories` 持续开启，`cordiact features disable memories` 关闭。开关只更新用户配置，不会调用模型或删除现有记忆。在新的会话中生效。
+
+需要调整细节时，在 `~/.cordiact/codex/config.toml` 中配置以下选项。设置过 `CORDIACT_HOME` 时，改用该目录中的 `config.toml`。如果已有对应的表，请把字段合并到原表。
 
 ```toml
 [features]

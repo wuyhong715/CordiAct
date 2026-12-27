@@ -22,6 +22,7 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
   cordiact unarchive ID|--last
   cordiact sessions [--archived] [--json]
   cordiact models | skills | plugins | doctor
+  cordiact features list | enable 名称 | disable 名称
 
   -C, --cd 目录                工作目录
       --add-dir 目录          附加工作区目录，可重复，写入范围仍由沙盒决定
@@ -119,6 +120,7 @@ export function parse(argv: string[]) {
           "sandbox",
           "logout",
           "models",
+          "features",
           "sessions",
           "archive",
           "unarchive",

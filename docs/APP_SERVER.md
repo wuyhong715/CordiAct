@@ -61,6 +61,16 @@
 
 临时根线程可使用 `thread/inject_items` 提供子任务记录，在审核请求中附带 `rootEvidence`。其中 `messages` 按记录顺序给出 `role` 为 `user` 或 `assistant` 的 `text`，同时传入布尔值 `missingUserInstructions` 和 `missingAssistantContext`。必须包含非空用户消息。证据最多 1,024 条、128 KiB。确认响应的 `usedRootEvidence` 为真。证据仅用于当前评估。
 
+## 查询功能开关
+
+`experimentalFeature/list` 返回本版本已实现的功能目录。按原版顺序排列，包含阶段、默认值及配置值。可传入已加载的 `threadId`，重新读取用户配置后叠加该线程的启动参数。查询不会重启会话或让已运行的工具获得新权限。隔离动态工具线程的开关全部显示为关闭。
+
+```json
+{"id":19,"method":"experimentalFeature/list","params":{"names":["memories","goals","multi_agent_v2"],"limit":2,"compact":true}}
+```
+
+先按 `names` 过滤再分页，未知名称会被忽略。以响应中的 `nextCursor` 作为下次请求的 `cursor`。紧凑模式将记录放在 `states` 中，每条包含名称、阶段、当前值和默认值。普通模式返回 `data`。修改用户设置时可使用带版本检查的 `config/value/write`。未提供面向托管功能的进程级 `experimentalFeature/enablement/set`。
+
 ## 选择执行环境
 
 启用 `capabilities.experimentalApi` 后，可在 `thread/start`、`turn/start` 和空闲线程的 `thread/settings/update` 请求中使用 `environments`。支持空数组或单个 `local` 环境。`cwd` 要与线程目录一致，目录变更需新建线程。环境内指定的 `runtimeWorkspaceRoots` 优先，省略时使用该目录。模型和客户端仍须遵守沙盒和审批策略。
@@ -196,6 +206,7 @@
 | MCP 目录与调用 | `mcpServerStatus/list`、`mcpServer/startupStatus/updated`、`mcpServer/tool/call`、`mcpServer/resource/read` |
 | MCP 提问 | `mcpServer/elicitation/request` 的 `form` 与 `url` |
 | 动态工具 | `thread/start.dynamicTools`、`thread/start.isolatedDynamicTools`、`item/tool/call` |
+| 功能开关 | `experimentalFeature/list`，支持会话配置、筛选和紧凑分页 |
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
 | 独立审核 | 实验接口 `thread/guardianReview`，支持临时线程的 `rootEvidence` |
