@@ -6,6 +6,7 @@ import {
   modelInfo,
   listSessions,
   proposalParts,
+  timeline,
   textOf,
   text,
   aborted,
@@ -777,7 +778,12 @@ export class Screen extends Terminal {
       this.#usage = undefined;
       this.#offset = 0;
       for (const t of agent.state.history.savedTurns.slice(-250)) {
-        for (const item of t.messages) {
+        for (const { message: item, activity } of timeline(t)) {
+          if (activity) {
+            this.#show(activity, true);
+            continue;
+          }
+          if (!item) continue;
           if (item.role !== "assistant" && item.role !== "user") continue;
           const value = textOf(item);
           if (!value) continue;

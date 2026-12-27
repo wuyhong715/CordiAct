@@ -1,4 +1,5 @@
 """Black-box tests for the alternate screen and the inline Codex composer."""
+import base64
 import fcntl
 import os
 import pty
@@ -376,6 +377,76 @@ class Terminal(unittest.TestCase):
             ui.expect("没有运行中的后台终端")
             self.assertEqual(len(api.requests),2)
             ui.exit()
+
+    def test_copy_choices_and_ephemeral_markdown_clipboard(self):
+        code = "const answer = 42;"
+        value = "示例\n" + chr(96)*3 + "ts\n" + code + "\n" + chr(96)*3
+        def model(_, n):
+            return sse([message(value)], n)
+        def clipboard(text):
+            return "\x1b]52;c;" + base64.b64encode(text.encode()).decode() + "\x07"
+        with Api(model) as api,Tty(api,"--ephemeral") as ui:
+            ui.expect("开始编程对话")
+            ui.send("test\r")
+            ui.expect(code)
+            ui.idle()
+            ui.send("/copy\r")
+            ui.expect("选择要复制的内容")
+            ui.send("2\r")
+            ui.expect(clipboard(code))
+            ui.expect("已发送剪贴板请求")
+            ui.send("/export\r")
+            ui.expect("导出会话为 Markdown")
+            ui.send("1\r")
+            ui.expect(clipboard("# Codex conversation\n\n## User\n\ntest\n\n## Assistant\n\n"+value+"\n"))
+            ui.exit()
+            self.assertEqual(len(api.requests),1)
+            self.assertFalse(list(api.codex.rglob("rollout-*.jsonl")))
+
+    def test_file_export_after_resume_and_compaction_checks_conflicts(self):
+        target="export  notes.md"
+        def model(req,n):
+            if n==1:
+                return sse([function("exec_command","cmd",cmd="printf visible-output")],n)
+            return reply(req,n)
+        with Api(model) as api:
+            api.run(BIN,"exec","first request")
+            with Tty(api,"resume","--last") as ui:
+                ui.expect("中文回答2")
+                ui.send("/compact\r")
+                ui.expect("上下文已压缩")
+                ui.send("next request\r")
+                ui.expect("中文回答4")
+                ui.idle()
+                ui.send("/export "+target+"\r")
+                ui.expect("已保存会话到")
+                path=api.ws/target
+                exported=path.read_text()
+                self.assertIn("## User\n\nfirst request",exported)
+                self.assertIn("## Assistant\n\n中文回答4",exported)
+                self.assertIn("## Activity\n\n    $ ",exported)
+                self.assertIn("\n    visible-output",exported)
+                self.assertNotIn("中文回答3",exported)
+                self.assertEqual(path.stat().st_mode & 0o777,0o600)
+                path.write_text("keep me")
+                ui.send("/export "+target+"\r")
+                ui.expect("输入 yes 确认替换")
+                ui.send("\r")
+                ui.expect("已保留原文件")
+                self.assertEqual(path.read_text(),"keep me")
+                ui.send("/export "+target+"\r")
+                ui.expect("输入 yes 确认替换")
+                path.write_text("changed after prompt")
+                ui.send("yes\r")
+                ui.expect("export destination changed")
+                self.assertEqual(path.read_text(),"changed after prompt")
+                ui.send("/export "+target+"\r")
+                ui.expect("输入 yes 确认替换")
+                ui.send("yes\r")
+                ui.expect("已保存会话到")
+                self.assertEqual(path.read_text(),exported)
+                ui.exit()
+                self.assertEqual(len(api.requests),4)
 
     def test_no_alt_screen(self):
         with Api(reply) as api,Tty(api,"--no-alt-screen") as ui:

@@ -1,7 +1,8 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/tui/src/{app,slash_command}.rs
 // and exec/src/event_processor_with_jsonl_output.rs (Apache-2.0).
 import { createInterface } from "node:readline/promises";
-import { stripVTControlCharacters } from "node:util";
+import { line, safe } from "./sanitize.ts";
+import { exportTranscript, copySelection } from "./transcript.ts";
 import { relative } from "node:path";
 import {
   type Access,
@@ -28,17 +29,12 @@ import { terminalInput } from "./elicitation.ts";
 import type { McpInput } from "@cordiact/agent";
 import { gitDiff } from "./git-diff.ts";
 
-// Strip untrusted terminal control bytes, OSC, and bidirectional overrides even
-// when an escape sequence has been split across stream deltas.
-export const safe = (value: unknown) =>
-  stripVTControlCharacters(String(value)).replace(
-    /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
-    "",
-  );
-export const line = (value: unknown) => safe(value).replace(/\s+/g, " ").trim();
+export { line, safe } from "./sanitize.ts";
 const slash = [
   "/help",
   "/init",
+  "/copy",
+  "/export",
   "/ps",
   "/stop",
   "/clean",
@@ -74,6 +70,8 @@ export const hints = [
   ["/approve [方式]", "人工审批、独立模型审核或审批策略"],
   ["/review [要求]", "审查当前改动，也可用 --base 或 --commit"],
   ["/diff", "查看 Git 差异"],
+  ["/copy", "复制最近答复或其中的代码、引用"],
+  ["/export [文件]", "导出完整会话为 Markdown"],
   ["/init", "生成项目指引 AGENTS.md"],
   ["/ps", "查看当前会话的后台终端"],
   ["/stop", "停止当前会话的后台终端（也可用 /clean）"],
@@ -416,6 +414,17 @@ export class Terminal implements Interaction {
     const [key, ...parts] = value.trim().split(/\s+/);
     const rest = parts.join(" ");
     switch (key) {
+      case "/copy":
+        await copySelection(this, agent, signal);
+        break;
+      case "/export":
+        await exportTranscript(
+          this,
+          agent,
+          value.trim().slice(key.length).trim(),
+          signal,
+        );
+        break;
       case "/init":
         return assets.prompts.init;
       case "/ps": {

@@ -28,6 +28,7 @@ import { codeTools } from "./tools/code.ts";
 import { dynamicCatalog, dynamicTools } from "./tools/dynamic.ts";
 export { dynamicCatalog };
 export { background, terminate, clean } from "./tools/background.ts";
+export { timeline } from "./loop/activities.ts";
 export { injections } from "./loop/injection.ts";
 export { proposalParts } from "./loop/proposal.ts";
 export { collaborationModes } from "./loop/collaboration.ts";

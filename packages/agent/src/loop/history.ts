@@ -22,6 +22,8 @@ import {
   type InputItem,
   type Settings,
   type Usage,
+  type Item,
+  summaryParts,
   type Goal,
 } from "../types.ts";
 import type { Injection, Retention } from "./injection.ts";
@@ -266,6 +268,7 @@ export interface SavedTurn {
   planMode?: boolean;
   id: string;
   messages: InputItem[];
+  activities?: { at: number; item: Item }[];
   start?: number;
   end?: number;
   error?: string;
@@ -280,6 +283,40 @@ function transcript(rows: Dict[]) {
   for (const row of rows) {
     const p = row.payload;
     if (!record(p)) continue;
+    if (current && row.type === "response_item" && p.type === "reasoning") {
+      const parts = summaryParts(p as InputItem);
+      if (parts.length)
+        (current.activities ??= []).push({
+          at: current.messages.length,
+          item: {
+            type: "reasoning",
+            id: String(
+              p.id ?? current.id + "-summary-" + current.activities!.length,
+            ),
+            text: parts.join("\n"),
+            summary: parts,
+          },
+        });
+    }
+    if (
+      current &&
+      row.type === "event_msg" &&
+      p.type === "visible_activity" &&
+      Array.isArray(p.items)
+    ) {
+      for (const item of p.items) {
+        if (
+          record(item) &&
+          typeof item.type === "string" &&
+          typeof item.id === "string"
+        )
+          (current.activities ??= []).push({
+            at: current.messages.length,
+            item: item as Item,
+          });
+      }
+      continue;
+    }
     if (row.type === "response_item" && p.type === "message") {
       if (typeof p.id === "string" && contextual.has(p.id)) continue;
       if (current) current.messages.push(p as InputItem);
@@ -352,6 +389,13 @@ export class History {
   items: InputItem[] = [];
   goal?: Goal;
   readonly savedTurns: SavedTurn[] = [];
+  // Ephemeral sessions keep only their visible history in memory. Never
+  // carry private response payloads through compaction for presentation.
+  readonly #temporary: Dict[] = [];
+  readonly #activity: Item[] = [];
+  recordActivity(item: Item) {
+    this.#activity.push(item);
+  }
   #file?: FileHandle;
   #lease?: string;
   #forkRows?: Dict[];
@@ -595,9 +639,57 @@ export class History {
   }
 
   async flush(event?: Dict) {
-    if (!this.#path) return;
-    await this.#open(true);
     const pending = this.items.slice(this.#saved);
+    const visible = this.#activity.length
+      ? { type: "visible_activity", items: this.#activity.splice(0) }
+      : undefined;
+    if (!this.#path) {
+      for (const item of pending) {
+        if (
+          item.type === "message" &&
+          !this.isContext(item) &&
+          (item.role === "user" || item.role === "assistant")
+        )
+          this.#temporary.push({
+            type: "response_item",
+            payload: {
+              type: item.type,
+              id: item.id,
+              role: item.role,
+              phase: item.phase,
+              content: item.content?.map((part) =>
+                part.type === "input_image"
+                  ? { type: part.type, image_url: "" }
+                  : part,
+              ),
+            },
+          });
+        if (item.type === "reasoning")
+          this.#temporary.push({
+            type: "response_item",
+            payload: {
+              type: item.type,
+              id: item.id,
+              summary: summaryParts(item).map((text) => ({
+                type: "summary_text",
+                text,
+              })),
+            },
+          });
+      }
+      if (visible)
+        this.#temporary.push({ type: "event_msg", payload: visible });
+      if (
+        event &&
+        ["task_started", "task_complete", "turn_aborted"].includes(
+          String(event.type),
+        )
+      )
+        this.#temporary.push({ type: "event_msg", payload: event });
+      this.#saved = this.items.length;
+      return;
+    }
+    await this.#open(true);
     let data = this.#new
       ? row("session_meta", {
           ...this.meta,
@@ -614,6 +706,7 @@ export class History {
         mode: this.meta.memory_mode,
       });
     data += pending.map((i) => row("response_item", i)).join("");
+    if (visible) data += row("event_msg", visible);
     if (event) data += row("event_msg", event);
     if (data) await this.#file!.appendFile(data);
     this.#new = false;
@@ -708,7 +801,8 @@ export class History {
   }
 
   async turns() {
-    if (!this.#file || !this.#path) return [];
+    if (!this.#file || !this.#path)
+      return [...this.savedTurns, ...transcript(this.#temporary)];
     return transcript(await readRows(this.#path));
   }
 

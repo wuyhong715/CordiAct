@@ -31,6 +31,7 @@ cordiact (Rust 启动器)
 | `core/src/turn_diff_tracker.rs`、`core/src/tools/events.rs` | [diff.ts](../packages/agent/src/loop/diff.ts)、[patch.rs](../crates/system/src/patch.rs) | TS 按提交顺序跟踪净改动、连续移动和撤销。Rust 从沙盒内的 `AppliedPatchDelta` 取得文本，复用 `similar` 计算差异 |
 | `core/src/unified_exec/process_manager.rs`、`app-server/src/request_processors/thread_processor.rs` | [background.ts](../packages/agent/src/tools/background.ts)、[process.rs](../crates/system/src/process.rs) | TS 维护线程归属、进程编号和工具反馈。Rust 保存进程句柄，查询与终止可和输入轮询并行。使用终端 `/ps`、`/stop` 或编辑器实验接口管理 |
 | `tui/src/chatwidget/slash_dispatch.rs` | [terminal.ts](../packages/cli/src/terminal.ts) | `/init` 直接从固定源码提取项目指引模板，进入同一个对话循环 |
+| `tui/src/app/transcript_export.rs`、`tui/src/clipboard_copy.rs` | [transcript.ts](../packages/cli/src/transcript.ts)、[export.rs](../crates/system/src/export.rs) | TS 从会话日志提取用户可见内容并对照官方 Markdown 快照。Rust 验证目录和文件身份并原子保存。终端剪贴板限 100,000 字节 |
 | `tui/src/get_git_diff.rs` | [git-diff.ts](../packages/cli/src/git-diff.ts)、[diff-pager.ts](../packages/cli/src/tui/diff-pager.ts) | 当前沙盒内查看暂存、工作树和未跟踪文件。只读本地 Git 数据，禁用外部差异程序、可执行过滤器和延迟抓取 |
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
@@ -81,11 +82,13 @@ cordiact (Rust 启动器)
 24. `tests/recorded_reviews.py` 对照独立评估的实际动作、错误和证据范围，验证跨线程取消、只读权限和无授权缓存。
 25. `tests/delegation.py` 对照 v1 和 v2 的角色、协作模式、工具目录、Code Mode 调用、三层任务和父子元数据。验证默认并发量与名额回收。
 26. `tests/background.py` 对照后台终端的进程编号、工作目录、分页、授权条件和停止行为，覆盖轮询时停止、已退出会话的尾部输出。
-27. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+27. `tests/history.py` 和 `tests/tui.py` 检查命令与摘要的回放、跨压缩导出、临时会话、剪贴板、冲突以及确认后目标变动。
+28. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、Vim 编辑模式、图像粘贴、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
+- `/copy` 和 `/export` 支持 OSC 52，尚未接入本地桌面剪贴板。导出使用当前版本可还原的记录，省略文件改动正文、MCP 参数和返回值，也不会从旧日志的私有载荷重建缺失的活动。
 - 文件改动通知在开始时显示原始提议的补丁段，完成时使用实际文本差异。终端 `/diff` 的暂存和工作区预览各限制在 4 MiB，最多比较 256 个未跟踪文件，遇到截断会提示。
 - 本地技能限定为普通文件，拒绝符号链接。每个技能根目录最多遍历 1,024 个目录、6 层，最多发现 256 个有效技能，点名读入前 8,000 字节。暂不加载云端目录、插件市场和随原版安装的系统技能。
 - 支持 HTTP Responses 和 WebSocket。WebSocket 仅在同一连接、相同采样选项及完整前缀一致时使用 `previous_response_id`。未启用原版的预热请求、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。

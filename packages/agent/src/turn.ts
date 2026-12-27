@@ -1,6 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/session/turn.rs
 // and codex-rs/exec/src/event_processor_with_jsonl_output.rs (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
+import { activity } from "./loop/activities.ts";
 import { modelInfo } from "./assets.ts";
 import { TurnDiff } from "./loop/diff.ts";
 import type { Requests } from "./system.ts";
@@ -119,6 +120,10 @@ export class Turn {
     sourceId?: string,
     details?: DisplayDetails,
   ) {
+    if (type === "item.completed") {
+      const visible = activity(item, sourceId, details);
+      if (visible) this.history.recordActivity(visible);
+    }
     this.emit({ type, item }, sourceId, details);
   }
   get automatic() {

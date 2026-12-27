@@ -3,6 +3,7 @@
 mod api;
 mod command;
 mod config;
+mod export;
 mod mcp;
 mod patch;
 mod permissions;
@@ -120,6 +121,7 @@ impl Host {
             "files/search" => search::search(params).await,
             "files/watch" => self.searches.watch(params, reply).await,
             "files/update" => self.searches.update(params),
+            "files/export" => tokio::task::spawn_blocking(move || export::save(params)).await?,
             "process/stream" => self.terminal.run(self, config, params, reply).await,
             "process/control" => self.terminal.control(params).await,
             "process/inspect" => process::inspect(params, config),

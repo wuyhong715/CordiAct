@@ -17,6 +17,7 @@ import {
   string,
   interrupted,
   proposalParts,
+  timeline,
   textOf,
   type SavedTurn,
   type Agent,
@@ -316,7 +317,24 @@ export function replay(saved: SavedTurn): Turn {
       additionalDetails: null,
       misalignment: null,
     };
-  for (const item of saved.messages) {
+  for (const { message: item, activity } of timeline(saved)) {
+    if (activity) {
+      const entry = fromEvent(
+        activity,
+        activity.id,
+        typeof activity.cwd === "string" ? activity.cwd : "",
+      );
+      if (
+        entry?.type === "commandExecution" &&
+        typeof activity.processId === "string"
+      )
+        entry.processId = activity.processId;
+      if (entry?.type === "reasoning" && Array.isArray(activity.summary))
+        entry.summary = activity.summary;
+      if (entry) t.items.push(entry);
+      continue;
+    }
+    if (!item) continue;
     const key = item.id ?? id + "-" + t.items.length;
     if (item.role === "user") {
       const content: import("@codex-v2/UserInput").UserInput[] = [];

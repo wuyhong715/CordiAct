@@ -6,7 +6,7 @@ import unittest
 
 from app_server import Editor
 from parity import BIN, REFERENCE
-from responses import Api, message, sse
+from responses import Api, function, message, sse
 
 
 def model(req,n):
@@ -41,6 +41,32 @@ def trace(binary):
 
 
 class History(unittest.TestCase):
+    def test_cli_history_replays_only_public_summaries_and_completed_activity(self):
+        def fixture(req,n):
+            item=dict(type="reasoning",id="rs_1",encrypted_content="private-opaque",
+                      content=[dict(type="reasoning_text",text="private-part")],
+                      summary=[dict(type="summary_text",text="public-summary")])
+            if n==1:
+                return sse([item,function("exec_command","cmd",cmd="printf from-shell")],n)
+            return model(req,n)
+        with Api(fixture) as api:
+            runs=api.run(BIN,"exec","--json","-m","gpt-5.4","hello")
+            tid=json.loads(runs.stdout.splitlines()[0])["thread_id"]
+            with Editor(api) as e:
+                e.initialize()
+                result=e.call("thread/read",threadId=tid,includeTurns=True)
+                items=result["thread"]["turns"][0]["items"]
+                self.assertEqual([row["type"] for row in items],[
+                    "userMessage","reasoning","commandExecution","agentMessage"])
+                self.assertEqual(items[1]["summary"],["public-summary"])
+                self.assertEqual(items[1]["content"],[])
+                self.assertEqual(items[2]["id"],"cmd")
+                self.assertEqual(items[2]["aggregatedOutput"],"from-shell")
+                self.assertEqual(items[2]["cwd"],str(api.ws))
+                self.assertNotIn("private-",json.dumps(items))
+                e.call("thread/resume",threadId=tid)
+                self.assertEqual(e.call("thread/read",threadId=tid,includeTurns=True)["thread"]["turns"][0]["items"],items)
+
     def test_official_revert_archive_and_name(self):
         self.assertEqual(trace(BIN),trace(REFERENCE))
 
