@@ -503,7 +503,7 @@ export class Screen extends Terminal {
       }
       if (!editor.value.trim()) return;
       if (!this.#nextInput && !busy) return;
-      if (busy && /^\/cd(?:\s|$)/.test(editor.value.trim()))
+      if (busy && /^\/(?:cd|worktree)(?:\s|$)/.test(editor.value.trim()))
         return this.#flash("请等待主会话空闲后再切换目录");
       const value = editor.submit(!sideCommand(editor.value));
       this.#dismissed = false;

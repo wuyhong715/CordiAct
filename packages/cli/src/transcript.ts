@@ -146,7 +146,7 @@ export function clipboardFrame(
   return osc;
 }
 
-function copy(ui: UI, value: string) {
+export function copy(ui: UI, value: string) {
   if (!process.stderr.isTTY) throw Error("需要交互终端才能复制");
   process.stderr.write(
     clipboardFrame(

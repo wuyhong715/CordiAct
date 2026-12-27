@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { Agent, System, background, type Settings } from "@cordiact/agent";
 import type { Args } from "./args.ts";
+import { pickWorktree, type SwitchCheckout } from "./worktree.ts";
 import type { Terminal } from "./terminal.ts";
 
 async function ensureIdle(current: Agent, terminal: Terminal) {
@@ -33,12 +34,39 @@ async function ensureIdle(current: Agent, terminal: Terminal) {
   }
 }
 
+export async function changeWorktree(
+  current: Agent,
+  terminal: Terminal,
+  args: Args,
+  signal: AbortSignal,
+  mode?: "new" | "fork",
+  name?: string,
+) {
+  await ensureIdle(current, terminal);
+  if (args.init.ignore_user_config) throw Error("忽略用户配置时无法管理工作树");
+  const checkout = await pickWorktree(current, terminal, signal, mode, name);
+  if (!checkout) return;
+  try {
+    return await changeDirectory(
+      current,
+      terminal,
+      args,
+      checkout.path,
+      signal,
+      checkout,
+    );
+  } finally {
+    checkout.pending?.recovery(terminal);
+  }
+}
+
 export async function changeDirectory(
   current: Agent,
   terminal: Terminal,
   args: Args,
   path: string,
   signal: AbortSignal,
+  checkout?: SwitchCheckout,
 ) {
   const { history, settings: source, options } = current.state;
   const expanded =
@@ -49,19 +77,24 @@ export async function changeDirectory(
         : path;
   const target = await realpath(resolve(source.root, expanded));
   if (!(await stat(target)).isDirectory()) throw Error("目标路径不是目录");
-  if (target === source.root) {
+  if (target === source.root && !checkout?.owner) {
     terminal.notice("已在此目录  " + target);
     return;
   }
-  if (target === source.home || target.startsWith(source.home + "/"))
+  if (
+    !checkout &&
+    (target === source.home || target.startsWith(source.home + "/"))
+  )
     throw Error("不能将私有数据目录设为工作目录");
   await ensureIdle(current, terminal);
   const saved =
-    history.persisted ||
-    history.items.length > 0 ||
-    history.savedTurns.length > 0;
+    !checkout?.fresh &&
+    !checkout?.owner &&
+    (history.persisted ||
+      history.items.length > 0 ||
+      history.savedTurns.length > 0);
   const profile = source.permissions?.active?.id;
-  if (saved && profile && !profile.startsWith(":"))
+  if (saved && !checkout && profile && !profile.startsWith(":"))
     throw Error("使用命名权限档案的已保存会话不支持切换目录");
   const system = new System(process.env.CORDIACT_SYSTEM!, target, source.home);
   let adopted = false;
@@ -93,7 +126,10 @@ export async function changeDirectory(
         source.permissions?.exclude_slash_tmp ||
       settings.permissions?.exclude_tmpdir_env_var !==
         source.permissions?.exclude_tmpdir_env_var ||
-      (saved && settings.history === "none")
+      ((saved || checkout) && settings.history === "none") ||
+      (checkout &&
+        (settings.untrusted ||
+          (saved && settings.instructions !== source.instructions)))
     )
       throw Error("无法保留当前权限和会话设置，已取消切换");
     if (!settings.trusted) {
@@ -123,11 +159,23 @@ export async function changeDirectory(
       options: { ...options },
       interaction: terminal,
       plugins: args.v.plugin,
-      resume: saved
-        ? { id: current.id, fork: true, crossRoot: true }
-        : undefined,
-      seed: saved ? (copy) => copy.flush() : undefined,
+      resume: checkout?.owner
+        ? { id: checkout.owner, fork: false }
+        : saved
+          ? { id: current.id, fork: true, crossRoot: true }
+          : undefined,
+      seed: checkout?.name
+        ? (copy) => copy.name(checkout.name!)
+        : saved
+          ? (copy) => copy.flush()
+          : undefined,
     });
+    try {
+      await checkout?.pending?.bind(agent);
+    } catch (e) {
+      await agent.close();
+      throw e;
+    }
     adopted = true;
     return { agent, system, settings };
   } finally {

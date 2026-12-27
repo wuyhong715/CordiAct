@@ -60,6 +60,7 @@ pub struct Settings {
     pub retries: u64,
     pub idle_ms: u64,
     pub resolved: Arc<Resolved>,
+    pub private_checkout: Option<(PathBuf, PathBuf)>,
     selection: Arc<Selection>,
     workspaces: Workspaces,
     pub can_prompt: bool,
@@ -122,12 +123,12 @@ fn overlay(home: &Path, init: &Init, c: &mut Value) -> Result<Value> {
     Ok(serde_json::to_value(values)?)
 }
 
-fn repository(root: &Path) -> Option<&Path> {
+pub(super) fn repository(root: &Path) -> Option<&Path> {
     root.ancestors()
         .find(|path| path.join(".git").symlink_metadata().is_ok())
 }
 
-pub(super) fn trust(c: &Value, root: &Path) -> Result<Option<bool>> {
+pub(super) fn trust(c: &Value, root: &Path, main: Option<&Path>) -> Result<Option<bool>> {
     let projects = codex_config::config_toml::ConfigToml {
         projects: serde_json::from_value(c["projects"].clone())
             .context("invalid project trust settings")?,
@@ -135,6 +136,8 @@ pub(super) fn trust(c: &Value, root: &Path) -> Result<Option<bool>> {
     };
     Ok(projects
         .get_active_project(root, repository(root))
+        .filter(|p| p.trust_level.is_some())
+        .or_else(|| main.and_then(|dir| projects.get_active_project(dir, Some(dir))))
         .and_then(|p| p.trust_level.as_ref().map(|_| p.is_trusted())))
 }
 
@@ -360,15 +363,17 @@ impl Settings {
         })
     }
 
-    pub fn load(home: &Path, root: &Path, params: Value) -> Result<Self> {
+    pub async fn load(home: &Path, root: &Path, params: Value) -> Result<Self> {
         let init: Init = serde_json::from_value(params)?;
         ensure!(
             !(init.trust && init.ignore_user_config),
             "--trust cannot be combined with --ignore-user-config"
         );
         let base = serde_json::to_value(base_layer(home, &init)?)?;
-        let persist = init.trust && trust(&base, root)? != Some(true);
-        let settings = Self::build(home, root, init, base)?;
+        let linked = crate::worktree::main_checkout(root).await;
+        let main = linked.as_deref();
+        let persist = init.trust && trust(&base, root, main)? != Some(true);
+        let settings = Self::build(home, root, main, init, base)?;
         if persist {
             ensure!(
                 settings.public["untrusted"] != true,
@@ -378,15 +383,21 @@ impl Settings {
                 home,
                 repository(root).unwrap_or(root),
                 "config/trust",
-                json!({"trusted":true,"only_if_unset":true,"cwd":root}),
+                json!({"trusted":true,"only_if_unset":true,"cwd":root,"main":main}),
             )?;
         }
         Ok(settings)
     }
 
-    fn build(home: &Path, root: &Path, init: Init, mut c: Value) -> Result<Self> {
+    fn build(
+        home: &Path,
+        root: &Path,
+        main: Option<&Path>,
+        init: Init,
+        mut c: Value,
+    ) -> Result<Self> {
         overlay(home, &init, &mut c)?;
-        let saved_trust = trust(&c, root)?;
+        let saved_trust = trust(&c, root, main)?;
         ensure!(
             !init.trust || saved_trust != Some(false),
             "project is marked as untrusted"
@@ -459,7 +470,7 @@ impl Settings {
         // codex-config chooses a workspace sandbox after a trust decision.
         // An untrusted project still requires approval for non-read actions.
         // An explicit mode or named profile always has precedence.
-        let project = trust(&c, root)?;
+        let project = trust(&c, root, main)?;
         let sandbox = init.sandbox.or_else(|| {
             ((init.trust || project.is_some())
                 && init.permission_profile.is_none()
@@ -502,7 +513,7 @@ impl Settings {
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;
         let public = json!({
             "root":root, "home":home, "trusted":trusted,
-            "untrusted":saved_trust == Some(false),
+            "untrusted":saved_trust == Some(false) || project == Some(false),
             "service_tier":c["service_tier"],"search_options":c["tools"]["web_search"],
             "model":if init.oss {json!(if name=="ollama" {"gpt-oss:20b"} else {"openai/gpt-oss-20b"})} else {c["model"].clone()}, "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],
             "verbosity":c["model_verbosity"], "web_search":c["web_search"],
@@ -531,6 +542,7 @@ impl Settings {
             .build()?;
         Ok(Self {
             public,
+            private_checkout: crate::worktree::private_checkout(home, root, main),
             interactive: init.interactive,
             permission_config: Arc::new(json!({
                 "permissions":c["permissions"],

@@ -69,6 +69,7 @@ export { assets, bundledModels, defaultModel, modelInfo } from "./assets.ts";
 export {
   History,
   listSessions,
+  findSession,
   moveSession,
   savedSession,
   deleteSession,

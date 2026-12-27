@@ -168,6 +168,7 @@ jobs:
           /usr/bin/python3 tests/diffs.py || failed=1
           /usr/bin/python3 tests/permissions.py || failed=1
           /usr/bin/python3 tests/workspaces.py || failed=1
+          python3 tests/worktrees.py || failed=1
           /usr/bin/python3 tests/environments.py || failed=1
           /usr/bin/python3 tests/commands.py || failed=1
           /usr/bin/python3 tests/user_shell.py || failed=1

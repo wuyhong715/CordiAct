@@ -203,7 +203,7 @@ export async function readRows(
   return rows;
 }
 export async function listSessions(
-  settings: Settings,
+  settings: Pick<Settings, "home" | "root">,
   limit = 20,
   match = "",
   allRoots = false,
@@ -236,8 +236,34 @@ export async function listSessions(
   }
   return found;
 }
+export async function findSession(
+  c: Pick<Settings, "home" | "root">,
+  resume: Resume,
+) {
+  const byId = /^[0-9a-f-]{36}$/.test(resume.id);
+  return (
+    await listSessions(
+      c,
+      byId ? 1 : 5000,
+      byId ? resume.id : "",
+      resume.crossRoot === true,
+    )
+  )
+    .filter(
+      (s) =>
+        byId ||
+        (!resume.literalName && resume.id === "last") ||
+        s.name === resume.id,
+    )
+    .filter((s) => !resume.interactiveOnly || byId || s.source !== "exec")
+    .sort(
+      (a, b) =>
+        b.updatedAt! - a.updatedAt! || b.timestamp.localeCompare(a.timestamp),
+    )[0];
+}
+
 export async function savedSession(
-  settings: Settings,
+  settings: Pick<Settings, "home" | "root">,
   target: string,
   archived = false,
   local = false,
@@ -609,26 +635,7 @@ export class History {
       model_provider: c.provider,
     };
     if (!resume) return new History(system, meta, save ? path : undefined);
-    const byId = /^[0-9a-f-]{36}$/.test(resume.id);
-    const previous = (
-      await listSessions(
-        c,
-        byId ? 1 : 5000,
-        byId ? resume.id : "",
-        resume.crossRoot === true,
-      )
-    )
-      .filter(
-        (s) =>
-          byId ||
-          (!resume.literalName && resume.id === "last") ||
-          s.name === resume.id,
-      )
-      .filter((s) => !resume.interactiveOnly || byId || s.source !== "exec")
-      .sort(
-        (a, b) =>
-          b.updatedAt! - a.updatedAt! || b.timestamp.localeCompare(a.timestamp),
-      )[0];
+    const previous = await findSession(c, resume);
     if (!previous && resume.startIfMissing && !resume.fork)
       return new History(system, meta, save ? path : undefined);
     if (!previous) throw Error("no saved session in this directory");

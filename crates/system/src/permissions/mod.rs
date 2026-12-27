@@ -487,7 +487,7 @@ pub fn effective(
         }
         profile = effective_permission_profile(&profile, all.as_ref());
     }
-    protect(host, profile)
+    protect(host, config, profile)
 }
 
 // OpenAI Codex ext/guardian-reviewer/src/settings.rs. A review receives
@@ -498,14 +498,122 @@ pub fn reviewer(host: &Host, config: &Settings) -> Result<PermissionProfile> {
         .profile
         .intersect_with_read_only()
         .context("no managed read-only sandbox")?;
-    protect(host, profile)
+    protect(host, config, profile)
 }
-fn protect(host: &Host, mut profile: PermissionProfile) -> Result<PermissionProfile> {
+// A denied parent in the Linux mount planner can reopen a writable child,
+// but cannot reopen a read-only child. When a verified checkout needs such
+// a view, start with the empty filesystem instead of exposing its parent.
+// Preserve metadata masks, explicit denies, narrower writes and the network.
+fn checkout_view(
+    host: &Host,
+    entries: &mut Vec<FileSystemSandboxEntry>,
+    checkout: &Path,
+    main: &Path,
+) -> Result<()> {
+    use FileSystemAccessMode::{Deny, Read};
+    use FileSystemPath::{Path as Literal, Special};
+    let home = &host.home;
+    ensure!(
+        checkout.canonicalize()? == checkout && host.root.starts_with(checkout),
+        "worktree changed"
+    );
+    // A private directory nested in a platform read root cannot be split
+    // safely by the symbolic :minimal grant.
+    for prefix in [
+        "/bin",
+        "/sbin",
+        "/usr",
+        "/etc",
+        "/lib",
+        "/lib64",
+        "/nix/store",
+        "/run/current-system/sw",
+        "/proc",
+        "/dev",
+    ] {
+        let path = Path::new(prefix);
+        ensure!(
+            !home.starts_with(path) && !path.canonicalize().is_ok_and(|p| home.starts_with(p)),
+            "private state must be outside a system read root"
+        );
+    }
+    let mut broad_read = false;
+    let mut retained = Vec::new();
+    for entry in std::mem::take(entries) {
+        if entry.access != Deny {
+            let scope = match &entry.path {
+                Special {
+                    value: FileSystemSpecialPath::Root,
+                } => {
+                    ensure!(entry.access == Read, "unsafe shared write root");
+                    broad_read = true;
+                    continue;
+                }
+                Special {
+                    value: FileSystemSpecialPath::SlashTmp,
+                } => Some(PathBuf::from("/tmp")),
+                Special {
+                    value: FileSystemSpecialPath::Tmpdir,
+                } => env::var_os("TMPDIR").map(PathBuf::from),
+                Literal { path } => Some(path.to_abs_path()?.into_path_buf()),
+                Special {
+                    value: FileSystemSpecialPath::ProjectRoots { .. },
+                } => bail!("unresolved workspace path"),
+                _ => None,
+            };
+            if let Some(scope) = scope {
+                let target = scope.canonicalize().unwrap_or(scope);
+                if home.starts_with(&target)
+                    || (target.starts_with(home) && !target.starts_with(checkout))
+                {
+                    continue;
+                }
+            }
+        }
+        retained.push(entry);
+    }
+    if broad_read {
+        retained.push(FileSystemSandboxEntry::new(
+            Special {
+                value: FileSystemSpecialPath::Minimal,
+            },
+            Read,
+        ));
+        for path in [checkout.to_owned(), main.to_owned(), env::current_exe()?] {
+            if path != checkout && (path.starts_with(home) || home.starts_with(&path)) {
+                continue;
+            }
+            retained.push(FileSystemSandboxEntry::new(
+                Literal { path: uri(&path)? },
+                Read,
+            ));
+        }
+    }
+    *entries = retained;
+    Ok(())
+}
+fn protect(
+    host: &Host,
+    config: &Settings,
+    mut profile: PermissionProfile,
+) -> Result<PermissionProfile> {
+    let checkout = config.private_checkout.as_ref().filter(|(checkout, _)| {
+        checkout != &host.root
+            || !profile
+                .file_system_sandbox_policy()
+                .can_write_local_path_with_cwd(&host.root, &host.root)
+    });
     if let PermissionProfile::Managed { file_system, .. } = &mut profile {
         let ManagedFileSystemPermissions::Restricted { entries, .. } = file_system else {
             bail!("unrestricted custom filesystems cannot protect the private home");
         };
+        if let Some((checkout, main)) = checkout {
+            checkout_view(host, entries, checkout, main)?;
+        }
         for path in private_dirs(host) {
+            if checkout.is_some() && path == host.home {
+                continue;
+            }
             entries.push(FileSystemSandboxEntry {
                 path: FileSystemPath::Path { path: uri(&path)? },
                 access: FileSystemAccessMode::Deny,

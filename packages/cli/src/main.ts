@@ -20,7 +20,12 @@ import {
 } from "@cordiact/agent";
 import { completion, modelCatalog } from "./release.ts";
 import { remote } from "./remote.ts";
-import { changeDirectory } from "./directory.ts";
+import {
+  launchDirectory,
+  resumeSelection,
+  type PendingCheckout,
+} from "./worktree.ts";
+import { changeDirectory, changeWorktree } from "./directory.ts";
 import { sandbox } from "./command.ts";
 import { exportBindings } from "./server/exports.ts";
 import { serve } from "./server/index.ts";
@@ -139,6 +144,7 @@ async function start(
   system: System,
   terminal: Terminal,
   signal: AbortSignal,
+  checkout?: PendingCheckout,
 ) {
   const { v, command, init } = args;
   if (command === "login" || command === "logout")
@@ -267,16 +273,7 @@ async function start(
           }
         : terminal,
       plugins: v.plugin,
-      resume: resume
-        ? {
-            ...resume,
-            crossRoot: v.all || resume.crossRoot || (args.exec && !v.last),
-            literalName: !v.last,
-            startIfMissing: args.exec && !resume.fork,
-            interactiveOnly:
-              args.interactive && !!v.last && !v["include-non-interactive"],
-          }
-        : undefined,
+      resume: resume ? resumeSelection(args, resume) : undefined,
     });
   let resume = args.resume;
   if (!resume && (command === "resume" || command === "fork")) {
@@ -299,6 +296,7 @@ async function start(
     }
   }
   try {
+    await checkout?.bind(current);
     if (args.route === "debug prompt-input") {
       const input = await current.promptInput(
         (args.words[1] ?? "").replace(/\r\n?/g, "\n"),
@@ -372,19 +370,24 @@ async function start(
         if (
           !openSide &&
           side &&
-          /^\/(?:archive|rename|new|clear|fork|resume|trust)(?:\s|$)/.test(
+          /^\/(?:archive|rename|new|clear|fork|resume|trust|worktree|cd)(?:\s|$)/.test(
             input.trim(),
           )
         )
           throw Error("请用 /back 返回主会话后再操作");
-        if (!openSide && /^\/cd(?:\s|$)/.test(input.trim())) {
-          const next = await changeDirectory(
-            current,
-            terminal,
-            args,
-            input.trim().slice(3).trim(),
-            active,
-          );
+        if (!openSide && /^\/(?:cd|worktree)(?:\s|$)/.test(input.trim())) {
+          const worktree = input.trim().startsWith("/worktree");
+          if (worktree && input.trim() !== "/worktree")
+            throw Error("/worktree 不接受参数");
+          const next = worktree
+            ? await changeWorktree(current, terminal, args, active)
+            : await changeDirectory(
+                current,
+                terminal,
+                args,
+                input.trim().slice(3).trim(),
+                active,
+              );
           if (next) {
             const prev = current;
             const oldSystem = system;
@@ -603,7 +606,7 @@ async function main() {
     args.route === "debug app-server send-message-v2"
   )
     throw Error("此构建尚未支持该命令 " + args.route);
-  if (args.v.cloud || args.v.worktree || args.v["cyber-access-program"])
+  if (args.v.cloud || args.v["cyber-access-program"])
     throw Error("此构建尚未支持选中的运行环境或服务，已停止执行");
   const terminal = canUseScreen(args)
     ? new Screen(args, controller.signal)
@@ -637,11 +640,10 @@ async function main() {
     }
     return;
   }
-  const system = args.v.remote
-    ? undefined
-    : new System(binary, args.root, appHome());
+  let system: System | undefined;
+  let checkout: PendingCheckout | undefined;
   try {
-    if (!system)
+    if (args.v.remote)
       return await remote(
         args,
         terminal,
@@ -649,7 +651,18 @@ async function main() {
         print,
         lastMessage,
       );
-    await start(args, system, terminal, controller.signal);
+    const home = appHome();
+    const target = await launchDirectory(
+      args,
+      binary,
+      home,
+      terminal,
+      controller.signal,
+    );
+    if (target === false) return;
+    checkout = target;
+    system = new System(binary, args.root, home);
+    await start(args, system, terminal, controller.signal, checkout);
   } catch (e) {
     if (!terminal.reported) throw e;
     process.exitCode = controller.signal.aborted ? 130 : 1;
@@ -657,6 +670,7 @@ async function main() {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
     terminal.close();
+    checkout?.recovery(terminal);
     await system?.close();
   }
 }

@@ -2880,6 +2880,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-worktree"
+version = "0.180.0"
+dependencies = [
+ "anyhow",
+ "codex-git-utils",
+ "codex-protocol",
+ "codex-utils-process",
+ "dunce",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3054,6 +3069,7 @@ dependencies = [
  "codex-execpolicy",
  "codex-features",
  "codex-file-search",
+ "codex-git-utils",
  "codex-http-client",
  "codex-login",
  "codex-protocol",
@@ -3066,6 +3082,7 @@ dependencies = [
  "codex-utils-path-uri",
  "codex-utils-pty",
  "codex-websocket-auth",
+ "codex-worktree",
  "futures",
  "http 1.4.0",
  "libc",

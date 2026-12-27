@@ -35,6 +35,7 @@ export { line, safe } from "./sanitize.ts";
 const slash = [
   "/help",
   "/cd",
+  "/worktree",
   "/pwd",
   "/init",
   "/agents",
@@ -75,6 +76,7 @@ export const hints = [
   ["/effort [等级]", "查看或切换思考强度"],
   ["/memories", "查看当前目录的记忆设置"],
   ["/pwd", "查看当前工作目录"],
+  ["/worktree", "在新工作树继续或新建对话，管理已有工作树"],
   ["/cd [目录]", "切换工作目录，已保存的对话将在目标目录分叉"],
   ["/usage", "查看本次会话用量"],
   ["/model [名称]", "查看或切换模型"],

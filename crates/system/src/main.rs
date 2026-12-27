@@ -12,6 +12,7 @@ mod search;
 mod storage;
 mod transport;
 mod websocket;
+mod worktree;
 
 use anyhow::{Context, Result, bail, ensure};
 use codex_arg0::Arg0DispatchPaths;
@@ -65,7 +66,7 @@ impl Host {
         let params = req.params;
         match req.method.as_str() {
             "initialize" => {
-                let settings = config::Settings::load(&self.home, &self.root, params)?;
+                let settings = config::Settings::load(&self.home, &self.root, params).await?;
                 let res = settings.public.clone();
                 self.settings
                     .set(Mutex::new(Arc::new(settings)))
@@ -149,6 +150,16 @@ impl Host {
             "patch/parse" => process::changes(self, config, params),
             "patch/apply" => process::apply(self, config, params).await,
             "image/read" => process::image(self, config, params).await,
+            method if method.starts_with("worktree/") => {
+                let home = self.home.clone();
+                let cwd = self.root.clone();
+                let denied = config.public["untrusted"] == true;
+                let name = method.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    worktree::request(&home, cwd, &name, params, denied)
+                })
+                .await?
+            }
             method if method.starts_with("mcp/") => {
                 config.mcp.request(&self.root, method, params, reply).await
             }

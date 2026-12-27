@@ -217,7 +217,7 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
                 let table: toml::Table = toml::from_str(&text)?;
                 let config = serde_json::to_value(table)?;
                 let cwd = args["cwd"].as_str().map(Path::new).unwrap_or(root);
-                match crate::config::trust(&config, cwd)? {
+                match crate::config::trust(&config, cwd, args["main"].as_str().map(Path::new))? {
                     Some(false) => bail!("project is marked as untrusted"),
                     Some(true) => return Ok(Value::Null),
                     None => {}
