@@ -144,15 +144,33 @@ export class Terminal implements Interaction {
   async prompt(_signal: AbortSignal) {
     return this.input("\n" + this.accent("  › "));
   }
+  protected async pickerSessions(settings: Settings) {
+    const rows = await listSessions(settings, 5000, "", !!this.args.v.all);
+    return rows
+      .filter(
+        (r) => this.args.v["include-non-interactive"] || r.source !== "exec",
+      )
+      .sort(
+        (a, b) =>
+          b.updatedAt! - a.updatedAt! || b.timestamp.localeCompare(a.timestamp),
+      )
+      .slice(0, 200);
+  }
   async session(settings: Settings, _fork: boolean, signal: AbortSignal) {
-    const sessions = await listSessions(settings);
+    const sessions = await this.pickerSessions(settings);
     if (!sessions.length) {
       this.notice("当前目录没有历史会话");
       return;
     }
     const answer = await this.ask(
       "选择会话，直接回车返回",
-      sessions.map((r) => r.id + "  " + line(r.name ?? r.title ?? "")),
+      sessions.map(
+        (r) =>
+          r.id +
+          "  " +
+          line(r.name ?? r.title ?? "") +
+          (this.args.v.all ? "  " + line(r.cwd) : ""),
+      ),
       signal,
     );
     return sessions.find((s) => answer?.startsWith(s.id))?.id;

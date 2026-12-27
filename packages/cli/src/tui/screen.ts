@@ -5,7 +5,6 @@ import { basename } from "node:path";
 import {
   assets,
   modelInfo,
-  listSessions,
   proposalParts,
   timeline,
   textOf,
@@ -642,9 +641,7 @@ export class Screen extends Terminal {
     });
   }
   override async session(c: Settings, fork: boolean, signal: AbortSignal) {
-    const sessions = (await listSessions(c, 200)).sort(
-      (a, b) => b.updatedAt! - a.updatedAt!,
-    );
+    const sessions = await this.pickerSessions(c);
     const choices = sessions.map((r) => ({
       label: r.name || r.title || r.id,
       hint:
@@ -653,7 +650,8 @@ export class Screen extends Terminal {
           .slice(0, 16)
           .replace("T", " ") +
         " · " +
-        r.model,
+        r.model +
+        (this.args.v.all ? " · " + r.cwd : ""),
       value: r.id,
     }));
     if (!choices.length) {

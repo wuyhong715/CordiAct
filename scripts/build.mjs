@@ -239,6 +239,8 @@ for (const channel of ["stable", "experimental"]) {
 }
 const result = await build({
   define: {
+    "process.env.WS_NO_BUFFER_UTIL": "true",
+    "process.env.WS_NO_UTF_8_VALIDATE": "true",
     CODEX_PROTOCOL_EXPORTS: JSON.stringify(exportsByChannel),
     CODEX_CELL_HELPERS: JSON.stringify(helpers.join("\n")),
   },

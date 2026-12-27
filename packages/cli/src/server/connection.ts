@@ -2,11 +2,11 @@
 // message_processor}.rs and app-server-protocol (Apache-2.0).
 import { aborted, errorText, object, record, type Dict } from "@cordiact/agent";
 type Id = number | string;
-const MAX_FRAME = 64 * 1024 * 1024;
+export const MAX_FRAME = 64 * 1024 * 1024;
 
 // JSONL over a pipe can fragment a Unicode scalar across reads. Bound the
 // partial frame before decoding it and recover at the next newline.
-async function* frames(input: AsyncIterable<Buffer>) {
+export async function* frames(input: AsyncIterable<Buffer>) {
   let parts: Buffer[] = [];
   let size = 0;
   for await (const chunk of input) {
@@ -72,14 +72,26 @@ type Receiver = (
   notification: boolean,
 ) => Promise<Response>;
 type Reply = { resolve: (result: Dict) => void; reject: (e: Error) => void };
+export interface Wire {
+  messages: AsyncIterable<string | null>;
+  send: (data: string) => void;
+  close: () => void;
+}
 export class Connection {
+  readonly #wire?: Wire;
+  constructor(wire?: Wire) {
+    this.#wire = wire;
+  }
   experimental = false;
   #outstanding = new Map<Id, Reply>();
   #next = 0;
   #closed = false;
   readonly blockedNotifications = new Set<string>();
   #write(value: unknown) {
-    if (!this.#closed) process.stdout.write(JSON.stringify(value) + "\n");
+    if (this.#closed) return;
+    const body = JSON.stringify(value);
+    if (this.#wire) this.#wire.send(body);
+    else process.stdout.write(body + "\n");
   }
   notify(method: string, params: unknown) {
     if (!this.blockedNotifications.has(method))
@@ -176,16 +188,19 @@ export class Connection {
   async listen(receive: Receiver, signal: AbortSignal) {
     // Mutations run in order. The sampling loop runs separately so interrupts,
     // steering and approval responses never wait behind a model request.
-    const close = () => process.stdin.destroy();
+    const close = () => {
+      if (this.#wire) this.#wire.close();
+      else process.stdin.destroy();
+    };
     const failed = () => {
       this.#closed = true;
       close();
     };
-    process.stdout.on("error", failed);
+    if (!this.#wire) process.stdout.on("error", failed);
     signal.addEventListener("abort", close, { once: true });
     try {
       if (signal.aborted) return;
-      for await (const line of frames(process.stdin)) {
+      for await (const line of this.#wire?.messages ?? frames(process.stdin)) {
         if (signal.aborted || this.#closed) break;
         if (line === null)
           this.#write({
@@ -199,7 +214,7 @@ export class Connection {
     } finally {
       this.#closed = true;
       signal.removeEventListener("abort", close);
-      process.stdout.off("error", failed);
+      if (!this.#wire) process.stdout.off("error", failed);
       for (const request of this.#outstanding.values())
         request.reject(aborted());
       this.#outstanding.clear();

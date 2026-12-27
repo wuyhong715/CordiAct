@@ -482,7 +482,7 @@ class Terminal(unittest.TestCase):
             return reply(req,n)
         with Api(model) as api:
             api.run(BIN,"exec","first request")
-            with Tty(api,"resume","--last") as ui:
+            with Tty(api,"resume","--last","--include-non-interactive") as ui:
                 ui.expect("中文回答2")
                 ui.send("/compact\r")
                 ui.expect("上下文已压缩")

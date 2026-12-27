@@ -253,7 +253,7 @@ export async function savedSession(
     archived,
   );
   return entries
-    .filter((s) => id || target === "last" || s.name === target)
+    .filter((s) => id || (local && target === "last") || s.name === target)
     .sort(
       (a, b) =>
         b.updatedAt! - a.updatedAt! || b.timestamp.localeCompare(a.timestamp),
@@ -464,6 +464,8 @@ export interface Resume {
   boundary?: ForkBoundary;
   crossRoot?: boolean;
   interactiveOnly?: boolean;
+  literalName?: boolean;
+  startIfMissing?: boolean;
 }
 export class History {
   readonly id: string;
@@ -616,12 +618,19 @@ export class History {
         resume.crossRoot === true,
       )
     )
-      .filter((s) => byId || resume.id === "last" || s.name === resume.id)
+      .filter(
+        (s) =>
+          byId ||
+          (!resume.literalName && resume.id === "last") ||
+          s.name === resume.id,
+      )
       .filter((s) => !resume.interactiveOnly || byId || s.source !== "exec")
       .sort(
         (a, b) =>
           b.updatedAt! - a.updatedAt! || b.timestamp.localeCompare(a.timestamp),
       )[0];
+    if (!previous && resume.startIfMissing && !resume.fork)
+      return new History(system, meta, save ? path : undefined);
     if (!previous) throw Error("no saved session in this directory");
     const { path: oldPath, ...oldMeta } = previous;
     const history = resume.fork

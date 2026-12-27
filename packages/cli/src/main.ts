@@ -18,6 +18,7 @@ import {
   type SessionOptions,
   type Settings,
 } from "@cordiact/agent";
+import { remote } from "./remote.ts";
 import { changeDirectory } from "./directory.ts";
 import { sandbox } from "./command.ts";
 import { exportBindings } from "./server/exports.ts";
@@ -264,8 +265,11 @@ async function start(
       resume: resume
         ? {
             ...resume,
-            crossRoot: v.all || resume.crossRoot,
-            interactiveOnly: args.interactive && !v["include-non-interactive"],
+            crossRoot: v.all || resume.crossRoot || (args.exec && !v.last),
+            literalName: !v.last,
+            startIfMissing: args.exec && !resume.fork,
+            interactiveOnly:
+              args.interactive && !!v.last && !v["include-non-interactive"],
           }
         : undefined,
     });
@@ -577,12 +581,7 @@ async function main() {
     args.route === "sandbox uninstall"
   )
     throw Error("此构建尚未支持该命令 " + args.route);
-  if (
-    args.v.remote ||
-    args.v.cloud ||
-    args.v.worktree ||
-    args.v["cyber-access-program"]
-  )
+  if (args.v.cloud || args.v.worktree || args.v["cyber-access-program"])
     throw Error("此构建尚未支持选中的运行环境或服务，已停止执行");
   const terminal = canUseScreen(args)
     ? new Screen(args, controller.signal)
@@ -616,8 +615,18 @@ async function main() {
     }
     return;
   }
-  const system = new System(binary, args.root, appHome());
+  const system = args.v.remote
+    ? undefined
+    : new System(binary, args.root, appHome());
   try {
+    if (!system)
+      return await remote(
+        args,
+        terminal,
+        controller.signal,
+        print,
+        lastMessage,
+      );
     await start(args, system, terminal, controller.signal);
   } catch (e) {
     if (!terminal.reported) throw e;
@@ -626,7 +635,7 @@ async function main() {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
     terminal.close();
-    await system.close();
+    await system?.close();
   }
 }
 main().catch((e) => {

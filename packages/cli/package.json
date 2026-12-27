@@ -4,6 +4,10 @@
   "type": "module",
   "dependencies": {
     "@cordiact/agent": "workspace:*",
-    "@cordiact/sdk": "workspace:*"
+    "@cordiact/sdk": "workspace:*",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
   }
 }

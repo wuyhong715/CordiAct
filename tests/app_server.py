@@ -330,7 +330,10 @@ class Protocol(unittest.TestCase):
             elsewhere.mkdir()
             with Editor(api, cwd=elsewhere) as e:
                 e.initialize()
-                listed = e.call("thread/list", cwd=str(api.ws), sourceKinds=["cli"])
+                # The release excludes non-interactive exec threads from the default picker.
+                for filters in ({},{"sourceKinds":[]},{"sourceKinds":["cli"]}):
+                    self.assertEqual(e.call("thread/list", cwd=str(api.ws), **filters)["data"], [])
+                listed = e.call("thread/list", cwd=str(api.ws), sourceKinds=["exec"])
                 self.assertEqual([s["id"] for s in listed["data"]], [tid])
                 self.assertEqual(e.call("thread/list", cwd=str(elsewhere))["data"], [])
                 loaded = e.call("thread/read", threadId=tid, includeTurns=True)["thread"]

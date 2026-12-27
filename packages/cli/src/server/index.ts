@@ -34,7 +34,10 @@ import { prepareApprovedPlan } from "./approved-plan.ts";
 import { McpEditor } from "./mcp.ts";
 import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
-import { answer, Connection, RpcError } from "./connection.ts";
+import { answer, Connection, RpcError, type Wire } from "./connection.ts";
+import { listen } from "./listener.ts";
+import { proxy } from "./wire.ts";
+import { websocketOptions } from "../executor.ts";
 import {
   describe,
   models,
@@ -109,7 +112,7 @@ class Server {
           if (member.state.options.agentVersion === "v1")
             rows.push(ui.describe(false));
       }
-    }
+    } else rows = rows.filter((s) => s.source !== "exec");
     if (p.cwd != null) {
       const roots = Array.isArray(p.cwd) ? p.cwd : [p.cwd];
       rows = rows.filter((s) => roots.includes(s.cwd));
@@ -659,11 +662,27 @@ class Server {
 }
 
 export async function serve(args: Args, binary: string, signal: AbortSignal) {
-  if ((args.v.listen ?? "stdio://") !== "stdio://" || args.words.length)
-    throw Error("supported transport  app-server --listen stdio://");
+  if (args.route === "app-server proxy") return proxy(args.v.sock, signal);
+  if (args.words.length)
+    throw Error("unsupported app-server operation " + args.words.join(" "));
+  if (args.v.listen && args.v.listen !== "stdio://")
+    return listen(args, binary, signal, (wire, s) =>
+      connected(args, binary, s, wire),
+    );
+  if (Object.keys(websocketOptions(args)).length)
+    throw Error("--ws-auth 需要 WebSocket 监听地址");
+  return connected(args, binary, signal);
+}
+
+async function connected(
+  args: Args,
+  binary: string,
+  signal: AbortSignal,
+  wire?: Wire,
+) {
   const home = appHome();
   const system = new System(binary, args.root, home);
-  const rpc = new Connection();
+  const rpc = new Connection(wire);
   let server: Server | undefined;
   try {
     const settings = await system.call<Settings>(
