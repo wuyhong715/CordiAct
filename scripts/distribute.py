@@ -101,9 +101,11 @@ def build(root):
         copy(file, "share/licenses/codex/" + file.name)
     for file in ["cli.mjs", "cell.mjs", "codex.json"]:
         copy(ROOT / "dist" / file, "lib/cordiact/" + file)
-    for file in (ROOT / "dist/web").rglob("*"):
-        if file.is_file():
-            copy(file, "lib/cordiact/web/" + str(file.relative_to(ROOT / "dist/web")))
+    web = ROOT / "dist/web"
+    if web.is_dir():
+        for file in web.rglob("*"):
+            if file.is_file():
+                copy(file, "lib/cordiact/web/" + str(file.relative_to(web)))
     for file in (ROOT / "dist").glob("*.LEGAL.txt"):
         copy(file, "lib/cordiact/" + file.name)
     for file in ["cordiact.svg", "cordiact.desktop"]:
