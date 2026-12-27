@@ -12,7 +12,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tempfile::NamedTempFile;
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 #[derive(Default)]
 pub struct Writers(Mutex<HashMap<PathBuf, File>>);
@@ -78,6 +78,81 @@ impl Writers {
     }
 }
 
+// As in core/src/config/edit.rs, enabled is the absence of a disable
+// override for this selector. Leave unrelated skills and comments in place.
+fn skill_edit(doc: &mut DocumentMut, args: &Value) -> Result<()> {
+    let enabled = args["enabled"].as_bool().context("expected enabled")?;
+    let (key, selector) = match (&args["name"], &args["path"]) {
+        (Value::String(name), Value::Null) if !name.trim().is_empty() => {
+            ("name", name.trim().to_owned())
+        }
+        (Value::Null, Value::String(path)) if Path::new(path).is_absolute() => {
+            let path = PathBuf::from(path);
+            (
+                "path",
+                path.canonicalize()
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+        _ => bail!("skills/config/write requires exactly one of path or name"),
+    };
+    if enabled && !doc.contains_key("skills") {
+        return Ok(());
+    }
+    let skills = doc
+        .entry("skills")
+        .or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        })
+        .as_table_mut()
+        .context("expected [skills]")?;
+    if enabled && !skills.contains_key("config") {
+        return Ok(());
+    }
+    let entries = skills
+        .entry("config")
+        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    if !entries.is_array_of_tables() {
+        *entries = entries
+            .clone()
+            .into_array_of_tables()
+            .map(Item::ArrayOfTables)
+            .map_err(|_| anyhow::anyhow!("expected [[skills.config]]"))?;
+    }
+    let entries = entries
+        .as_array_of_tables_mut()
+        .context("invalid skills.config")?;
+    let existing = entries
+        .iter()
+        .position(|row| row.get(key).and_then(Item::as_str) == Some(selector.as_str()));
+    if enabled {
+        if let Some(at) = existing {
+            entries.remove(at);
+            if entries.is_empty() {
+                skills.remove("config");
+            }
+            if skills.is_empty() {
+                doc.remove("skills");
+            }
+        }
+    } else if let Some(at) = existing {
+        entries
+            .get_mut(at)
+            .context("invalid skill override")?
+            .insert("enabled", value(false));
+    } else {
+        let mut row = Table::new();
+        row.insert(key, value(selector));
+        row.insert("enabled", value(false));
+        entries.push(row);
+    }
+    Ok(())
+}
+
 pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value> {
     // Lock the directory because the config inode is replaced at commit time.
     let dir = File::open(home)?;
@@ -118,6 +193,7 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
                 servers.insert(name, Item::Table(rendered.into_table()));
             }
         }
+        "config/skill" => skill_edit(&mut doc, &args)?,
         "config/trust" => {
             let projects = doc
                 .entry("projects")
@@ -141,10 +217,25 @@ pub fn edit(home: &Path, root: &Path, method: &str, args: Value) -> Result<Value
         }
         _ => bail!("unknown configuration edit"),
     }
+    let updated = doc.to_string();
+    let result = if method == "config/skill" {
+        let cfg = toml::from_str::<toml::Table>(&updated)?;
+        let skills: Option<codex_config::types::SkillsConfig> = cfg
+            .get("skills")
+            .cloned()
+            .map(toml::Value::try_into)
+            .transpose()?;
+        json!(skills)
+    } else {
+        Value::Null
+    };
+    if updated == text {
+        return Ok(result);
+    }
     let mut tmp = NamedTempFile::new_in(home)?;
-    tmp.write_all(doc.to_string().as_bytes())?;
+    tmp.write_all(updated.as_bytes())?;
     tmp.as_file().sync_all()?;
     tmp.persist(&path)?;
     dir.sync_all()?;
-    Ok(Value::Null)
+    Ok(result)
 }

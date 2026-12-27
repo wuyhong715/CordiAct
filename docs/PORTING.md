@@ -19,6 +19,7 @@ cordiact (Rust 启动器)
 
 | 上游实现 | CordiAct 对应位置 | 处理方式 |
 |---|---|---|
+| `ext/skills/src`、`config/src/skills_config.rs` | [skills.ts](../packages/agent/src/loop/skills.ts)、[storage.rs](../crates/system/src/storage.rs) | TS 按受信任范围发现本地技能，处理点名与上下文。Rust 原子写入技能开关 |
 | `memories/write/src`、`ext/memories/src`、`state/src/runtime/memories` | [memories](../packages/agent/src/memories) | TS 管理开关、提取、私有合并会话、SQLite、工具和上下文。Rust 复用配置默认值、脱敏和文件锁 |
 | `core/src/tasks/review.rs`、`prompts/src/review_request.rs`、`protocol/src/review_format.rs` | [review.ts](../packages/agent/src/loop/review.ts) | 从发布树提取审查模板。TS 选择目标、隔离上下文、解析结果并将用户可见意见写回父会话 |
 | `ext/guardian-reviewer/src`、`core/src/guardian`、`prompts/templates/guardian` | [guardian.ts](../packages/agent/src/loop/guardian.ts) | 同步独立审核，使用官方策略、结构化输出、只读工具和拒绝计数。Rust 对权限取只读交集 |
@@ -53,11 +54,13 @@ cordiact (Rust 启动器)
 9. `tests/guardian.py` 比较原版审核指令、工具、判断及 v2 通知。验证沙盒只读、历史隔离、超时、非法回复、连续拒绝和显式人工覆盖。
 10. `tests/memories.py` 对照四个官方记忆工具，覆盖默认关闭、空闲筛选、跨进程互斥、v1 与 v2、隐私隔离和失败后恢复。
 11. `tests/history.py` 对照会话命名、翻页、回退、归档与取消归档。验证中断回退、重启后模型历史和写入锁。
-12. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+12. `tests/file_search.py`、`tests/skills.py` 对照文件路径与字素下标、技能开关、显式与文本点名，验证终端选择、撤销、信任隔离、历史回放和软链接处理。
+13. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、Vim 编辑模式、图像粘贴、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
+- 本地技能限定为普通文件，拒绝符号链接。每个技能根目录最多遍历 1,024 个目录、6 层，最多发现 256 个有效技能，点名读入前 8,000 字节。暂不加载云端目录、插件市场和随原版安装的系统技能。
 - 支持 HTTP Responses 和 WebSocket。WebSocket 发送完整上下文，尚未实现增量帧、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
 - MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
 - 自动审核默认关闭，需要明确启用。实现本地同步审核，尚未接入托管策略、影子评估、历史检索、异步 Guardian v2/v3 与在线可用性目录。ChatGPT 使用发布版的审核模型目录，其他提供方使用当前模型开启独立会话。审核证据限制在近期的文本记录，读取工具最多连续采样八次，严格解析单个 JSON 判断。审批和用户请求的输入可能分别产生用量。

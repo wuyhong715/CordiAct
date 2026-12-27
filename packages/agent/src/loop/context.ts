@@ -2,9 +2,10 @@
 // and codex-rs/ext/skills/src/catalog_prompt.rs (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readdir } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { parse } from "yaml";
+import { skills, skillLines } from "./skills.ts";
+export { skills } from "./skills.ts";
 import { prompt, type Model } from "../assets.ts";
 import type { Content, InputItem, SessionOptions, Settings } from "../types.ts";
 
@@ -84,70 +85,13 @@ export async function instructions(
   return sections.join("\n\n");
 }
 
-export interface Skill {
-  name: string;
-  description: string;
-  path: string;
-}
-export async function skills(
-  settings: Settings,
-  dirs: string[],
-): Promise<Skill[]> {
-  const entries = new Map<string, Skill>();
-  const roots = [
-    ...dirs.toReversed().map((d) => join(d, ".agents", "skills")),
-    join(settings.home, "skills"),
-  ];
-  for (const root of roots) {
-    if (!(await lstat(root).catch(() => null))?.isDirectory()) continue;
-    const list = await readdir(root, { withFileTypes: true });
-    for (const dir of list
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .slice(0, 200)) {
-      if (!dir.isDirectory()) continue;
-      const path = join(root, dir.name, "SKILL.md");
-      const header = (await prefix(path, 16_384)).match(
-        /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/,
-      )?.[1];
-      if (!header) continue;
-      try {
-        const { name, description } = parse(header, { maxAliasCount: 0 });
-        if (
-          typeof name === "string" &&
-          typeof description === "string" &&
-          /^[\w.-]{1,100}$/.test(name) &&
-          !entries.has(name)
-        ) {
-          entries.set(name, {
-            name,
-            description: description.trim().replace(/\s+/g, " ").slice(0, 512),
-            path,
-          });
-        }
-      } catch {
-        /* A malformed skill is not an instruction. */
-      }
-    }
-  }
-  return [...entries.values()].slice(0, 100);
-}
-
-function catalog(entries: Skill[]): string {
+function catalog(lines: string[]): string {
   return [
     "<skills_instructions>",
     "## Skills",
     "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file.",
     "### Available skills",
-    ...entries.map(
-      (s) =>
-        "- " +
-        s.name +
-        ": " +
-        xml(s.description) +
-        " (file: " +
-        xml(s.path) +
-        ")",
-    ),
+    ...lines,
     "### How to use skills",
     "When the user names a skill or the task clearly matches its description, announce it and read its SKILL.md. Resolve relative paths from that skill's directory. Load only relevant references. If it is missing, explain the problem and continue with the best available method.",
     "</skills_instructions>",
@@ -239,7 +183,8 @@ export async function initialContext(
 ): Promise<InputItem[]> {
   const dirs = c.trusted ? await projectPath(c.root) : [];
   const docs = await instructions(c, dirs);
-  const list = await skills(c, dirs);
+  const list =
+    c.skills?.include_instructions === false ? [] : await skills(c, dirs);
   let base =
     options.baseInstructions ||
     model.model_messages.instructions_template ||
@@ -247,7 +192,12 @@ export async function initialContext(
   if (!options.interactive)
     base = base.replace(/^- If you create a checklist or task list,.*\n/m, "");
   const parts = [];
-  if (list.length) parts.push(text(catalog(list)));
+  const rows = skillLines(
+    list,
+    c.model_context_window ?? model.context_window,
+    c.skills?.max_context_tokens,
+  );
+  if (rows.length) parts.push(text(catalog(rows)));
   parts.push(text(permissionText(c, options)));
   if (options.planMode)
     parts.push(

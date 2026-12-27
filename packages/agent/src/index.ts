@@ -6,6 +6,7 @@ import { assets, defaultModel } from "./assets.ts";
 import { initialContext, skills, projectPath, text } from "./loop/context.ts";
 import { History, type Resume } from "./loop/history.ts";
 import { reviewTask, type ReviewTarget } from "./loop/review.ts";
+import { skillBodies } from "./loop/skills.ts";
 import { autoReview } from "./loop/guardian.ts";
 import { startMemories } from "./memories/index.ts";
 import { memoryTools } from "./memories/tools.ts";
@@ -27,6 +28,7 @@ import {
   type Interaction,
   type Content,
   type Settings,
+  type SkillSelection,
   type SessionOptions,
 } from "./types.ts";
 export * from "./types.ts";
@@ -48,6 +50,7 @@ export { text, skills, projectPath } from "./loop/context.ts";
 export function defaults() {
   const plugins = new Plugins();
   plugins.provide("context", initialContext);
+  plugins.provide("skills", skillBodies);
   plugins.provide("sample", sample);
   plugins.provide("loop", runTurn);
   plugins.provide("guardian", autoReview);
@@ -173,11 +176,19 @@ export class Agent {
     if (prompt) content.push(text(prompt));
     return this.runContent(content, signal, turnId);
   }
-  async runContent(content: Content[], signal: AbortSignal, turnId?: string) {
+  async runContent(
+    content: Content[],
+    signal: AbortSignal,
+    turnId?: string,
+    explicit: SkillSelection[] = [],
+  ) {
+    if (!content.length && explicit.length)
+      content = [text(explicit.map((item) => "$" + item.name).join(" "))];
     if (!content.length) throw Error("empty input");
     return this.#run(
       signal,
       async (turn) => {
+        turn.explicitSkills = explicit;
         let result = await turn.state.plugins.get("loop")(turn, content);
         const { history, settings, options } = this.state;
         let remaining = options.maxSteps;

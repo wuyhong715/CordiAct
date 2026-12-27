@@ -194,11 +194,9 @@ class Server {
           this.host.args.init,
         );
         const dirs = settings.trusted ? await projectPath(cwd) : [];
-        const catalog = (await skills(settings, dirs)).map((x) => ({
+        const catalog = (await skills(settings, dirs, true)).map((x) => ({
           ...x,
           pluginId: null,
-          enabled: true,
-          scope: x.path.startsWith(this.host.home + "/") ? "user" : "repo",
         }));
         data.push({ cwd, skills: catalog, errors: [] });
       } finally {
@@ -267,6 +265,27 @@ class Server {
         return this.accounts.logout();
       case "skills/list":
         return this.#skills(p);
+      case "skills/config/write": {
+        if (
+          typeof p.enabled !== "boolean" ||
+          (p.path == null) === (p.name == null) ||
+          (p.path != null && !isAbsolute(string(p.path))) ||
+          (p.name != null && !string(p.name).trim())
+        )
+          throw Error(
+            "skills/config/write requires exactly one of path or name and a boolean enabled",
+          );
+        const config = await this.system.call<Settings["skills"]>(
+          "config/skill",
+          { path: p.path, name: p.name, enabled: p.enabled },
+        );
+        this.settings.skills = config;
+        for (const session of this.sessions.values())
+          session.agent.state.settings.skills = config;
+        return answer({ effectiveEnabled: p.enabled }, () =>
+          rpc.notify("skills/changed", {}),
+        );
+      }
       case "thread/start":
         return this.#open(p, "start");
       case "thread/fork":

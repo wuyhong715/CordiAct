@@ -43,6 +43,13 @@ function inputItems(raw: unknown): UserInput[] {
             ? value.text_elements
             : [],
         };
+      case "skill":
+      case "mention":
+        return {
+          type: value.type,
+          name: string(value.name),
+          path: string(value.path),
+        };
       case "localImage":
         return { type: "localImage", path: string(value.path) };
       case "image": {
@@ -273,7 +280,12 @@ export class Session {
     const execute = async () => {
       try {
         const content = await this.#read(input, controller.signal);
-        await this.agent.runContent(content, controller.signal, current.id);
+        await this.agent.runContent(
+          content,
+          controller.signal,
+          current.id,
+          input.filter((i) => i.type === "skill"),
+        );
       } catch (e) {
         if (this.ui.active)
           this.ui.finish(errorText(e), controller.signal.aborted);

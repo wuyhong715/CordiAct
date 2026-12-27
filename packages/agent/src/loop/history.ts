@@ -275,12 +275,14 @@ export interface SavedTurn {
 }
 function transcript(rows: Dict[]) {
   const turns = new Map<string, SavedTurn>();
+  const contextual = new Set<string>();
   let current: SavedTurn | undefined;
   let input: InputItem | undefined;
   for (const row of rows) {
     const p = row.payload;
     if (!record(p)) continue;
     if (row.type === "response_item" && p.type === "message") {
+      if (typeof p.id === "string" && contextual.has(p.id)) continue;
       if (current) current.messages.push(p as InputItem);
       else if (p.role === "user") input = p as InputItem;
     }
@@ -300,6 +302,9 @@ function transcript(rows: Dict[]) {
     const at =
       typeof row.timestamp === "string" ? Date.parse(row.timestamp) : undefined;
     if (p.type === "task_started") {
+      if (Array.isArray(p.context_ids))
+        for (const id of p.context_ids)
+          if (typeof id === "string") contextual.add(id);
       if (current) {
         current.error = interrupted;
         // Recovery writes the next input directly after the interrupted turn.
@@ -351,6 +356,10 @@ export class History {
   #saved = 0;
   #new = true;
   #memoryChanged = false;
+  #contextIds = new Set<string>();
+  isContext(item: InputItem) {
+    return typeof item.id === "string" && this.#contextIds.has(item.id);
+  }
 
   // Once any part of a thread opted out or received external content, do
   // not silently opt its history back in on resume, fork or provider change.
@@ -450,6 +459,7 @@ export class History {
 
   #restore(rows: Dict[]) {
     this.savedTurns.length = 0;
+    this.#contextIds.clear();
     this.savedTurns.push(...transcript(rows));
     const items: InputItem[] = [];
     this.goal = undefined;
@@ -462,6 +472,13 @@ export class History {
         (p.mode === "disabled" || p.mode === "polluted")
       )
         this.meta.memory_mode = p.mode;
+      if (
+        r.type === "event_msg" &&
+        p.type === "task_started" &&
+        Array.isArray(p.context_ids)
+      )
+        for (const id of p.context_ids)
+          if (typeof id === "string") this.#contextIds.add(id);
       if (r.type === "event_msg" && p.type === "thread_goal_updated")
         this.goal =
           record(p.goal) && p.goal.threadId === this.id
@@ -649,7 +666,12 @@ export class History {
   async saveGoal() {
     await this.flush({ type: "thread_goal_updated", goal: this.goal ?? null });
   }
-  async start(input: InputItem, turn: string, reviewHint?: string) {
+  async start(
+    input: InputItem,
+    turn: string,
+    reviewHint?: string,
+    injections: InputItem[] = [],
+  ) {
     const refreshTitle = !!this.#file && !this.meta.title;
     if (!this.meta.title)
       this.meta.title =
@@ -668,7 +690,13 @@ export class History {
       type: "task_started",
       turn_id: turn,
       review_hint: reviewHint,
+      context_ids: injections.length ? injections.map((i) => i.id) : undefined,
     });
+    if (injections.length) {
+      for (const item of injections) if (item.id) this.#contextIds.add(item.id);
+      this.items.push(...injections);
+      await this.flush();
+    }
   }
   async complete(turn: string, last: string, usage: Usage) {
     await this.flush({

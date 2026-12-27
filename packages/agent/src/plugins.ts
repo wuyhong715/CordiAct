@@ -15,6 +15,7 @@ import type { Definition } from "./tools/router.ts";
 
 export interface Services {
   context: typeof initialContext;
+  skills: typeof import("./loop/skills.ts").skillBodies;
   sample: typeof sample;
   loop: typeof runTurn;
   guardian: typeof autoReview;

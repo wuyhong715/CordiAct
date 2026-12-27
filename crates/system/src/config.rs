@@ -290,6 +290,8 @@ impl Settings {
         let trusted = c["projects"][root.to_string_lossy().as_ref()]["trust_level"].as_str()
             == Some("trusted");
         let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
+        let skills: Option<codex_config::types::SkillsConfig> =
+            serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;
         let public = json!({
             "root":root, "home":home, "trusted":trusted,
             "model":c["model"], "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],
@@ -297,7 +299,7 @@ impl Settings {
             "personality":c["personality"], "reasoning_summary":c["model_reasoning_summary"],
             "reviewer":reviewer, "auto_review":{"policy":review_policy,"timeout_ms":review_timeout.unwrap_or(90000)},
             "sandbox":permissions.mode, "approval":approval, "permissions":permissions.summary,
-            "instructions":c["developer_instructions"], "compact_prompt":c["compact_prompt"],
+            "skills":skills, "instructions":c["developer_instructions"], "compact_prompt":c["compact_prompt"],
             "model_context_window":c["model_context_window"], "model_auto_compact_token_limit":c["model_auto_compact_token_limit"],
             "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
             "stream_retries":p["stream_max_retries"].as_u64().unwrap_or(5).min(10),

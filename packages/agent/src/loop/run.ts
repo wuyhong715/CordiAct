@@ -14,7 +14,7 @@ import { accountGoal } from "../tools/control.ts";
 import { closeSessions } from "../tools/agents.ts";
 import { namespaceDescription } from "../tools/search.ts";
 import { Router } from "../tools/router.ts";
-import { message, text } from "./context.ts";
+import { message, projectPath, text } from "./context.ts";
 import { interrupted, normalize } from "./history.ts";
 
 function display(turn: Turn, item: InputItem) {
@@ -76,7 +76,7 @@ export async function compact(turn: Turn, keepCurrent = false) {
   turn.ui.notice("正在压缩会话上下文…");
   const prefix = prompt("compact/summary_prefix");
   const source = history.items.slice();
-  const tail = keepCurrent ? source.splice(-1, 1) : [];
+  const tail = keepCurrent ? source.splice(-turn.currentInputs) : [];
   if (!source.length) return;
   const instruction = message(
     "user",
@@ -108,6 +108,7 @@ export async function compact(turn: Turn, keepCurrent = false) {
     if (
       item.type !== "message" ||
       item.role !== "user" ||
+      history.isContext(item) ||
       textOf(item).startsWith(prefix)
     )
       continue;
@@ -170,7 +171,29 @@ export async function runTurn(turn: Turn, input: Content[]) {
   try {
     await prepare(turn);
     history.items.push(...turn.state.group.drain(history.id));
-    await history.start(turn.initial ?? message("user", ...input), turn.id);
+    const injections =
+      !turn.initial &&
+      !turn.options.codeReviewFor &&
+      !turn.options.reviewerFor &&
+      !turn.options.memoryFor &&
+      turn.state.path === "/root"
+        ? (
+            await turn.state.plugins.get("skills")(
+              turn.settings,
+              input,
+              turn.explicitSkills,
+              async () =>
+                turn.settings.trusted ? projectPath(turn.settings.root) : [],
+            )
+          ).map((v) => message("user", text(v)))
+        : [];
+    turn.currentInputs = 1 + injections.length;
+    await history.start(
+      turn.initial ?? message("user", ...input),
+      turn.id,
+      undefined,
+      injections,
+    );
     started = true;
     let compacted = false;
     let empty = 0;

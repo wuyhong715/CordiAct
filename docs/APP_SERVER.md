@@ -50,7 +50,7 @@
 |---|---|
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
-| 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list` |
+| 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |
 | 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout` |
 | 独立命令 | `command/exec`、`command/exec/write`、`command/exec/resize`、`command/exec/terminate` |
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
@@ -64,7 +64,8 @@
 - `review/start` 传入 `threadId` 和 `target`，后者的 `type` 可取 `uncommittedChanges`、`baseBranch`（附 `branch`）、`commit`（附 `sha` 和可选 `title`）或 `custom`（附 `instructions`）。在原线程接收 `enteredReviewMode`、`exitedReviewMode` 和已格式化的 `agentMessage`。可通过 `turn/interrupt` 中断。审查不会自动执行修复。
 - `thread/revert` 传入 `threadId` 和 `beforeTurnId`。中断正在执行的回合，将持久化历史替换成指定回合之前的内容，清空临时授权和代码单元。工作区文件保持原样。返回的 `thread.turns` 为空，使用返回的游标按降序读取保留的回合和条目。临时线程不支持回退。
 - `thread/turns/list` 默认倒序，`thread/items/list` 默认正序，均支持 `limit`、`cursor`、`sortDirection`。按回合读取条目时可以提供 `turnId` 和排除指定条目的 `{"type":"item","itemId":"..."}` 游标。已归档的会话需要在 `thread/list` 指定 `archived: true` 后才会列出。
-- `turn/start` 接受文本、本地图片和内嵌图片。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
+- `skills/list` 返回已启用和已禁用的本地技能。设置 `enabled` 和 `name` 或 `path` 中的一项，调用 `skills/config/write` 更新用户设置。收到 `skills/changed` 后刷新目录。启用会移除指定选择器的禁用项，仍可能受其他选择器约束。
+- `turn/start` 接受文本、本地图片、内嵌图片和技能选择。`{"type":"skill","name":"testing","path":"/绝对路径/SKILL.md"}` 只接受目录中已启用的名称和路径组合。通用 `mention` 不会读取文件。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
 - 日志按 CordiAct 私有目录隔离。CLI 会话可恢复用户及助手消息，编辑器会话还保留工具条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。
 - 支持 v2 的这部分字段与事件。原版的账户工作区信息、远程 WebSocket 监听、部分订阅通知、实验性参数和批量管理接口仍未移植。变更工作目录需要创建新会话。未知请求方法返回 `-32601`。
 - 可运行示例见 [tests/app_server.py](../tests/app_server.py)。测试使用同一发布版的 [协议定义](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/app-server-protocol/schema) 和独立的原版进程，仅连接回环地址。

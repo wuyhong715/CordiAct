@@ -177,7 +177,16 @@ export type Access = Pick<
   "approval" | "reviewer" | "permissions" | "sandbox"
 >;
 
+export interface SkillSelection {
+  name: string;
+  path: string;
+}
 export interface Settings {
+  skills?: {
+    include_instructions?: boolean;
+    max_context_tokens?: number;
+    config?: { path?: string; name?: string; enabled: boolean }[];
+  } | null;
   memories?: Memories | null;
   root: string;
   home: string;
