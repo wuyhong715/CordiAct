@@ -1,0 +1,185 @@
+import { randomUUIDv7 } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { assets, defaultModel, prompt } from "./assets.ts";
+import { initialContext, skills, projectPath, text } from "./loop/context.ts";
+import { History, type Resume } from "./loop/history.ts";
+import { sample } from "./loop/model.ts";
+import { compact, prepare, runTurn } from "./loop/run.ts";
+import { Plugins } from "./plugins.ts";
+import { System } from "./system.ts";
+import { codeTools } from "./tools/code.ts";
+import { editTools, planTools } from "./tools/edit.ts";
+import { shellTools } from "./tools/shell.ts";
+import { Turn, type SessionState } from "./turn.ts";
+import {
+  type Interaction,
+  type Content,
+  type Settings,
+  type SessionOptions,
+} from "./types.ts";
+export * from "./types.ts";
+export { System, appHome } from "./system.ts";
+export { assets, defaultModel, modelInfo } from "./assets.ts";
+export { listSessions, type Resume } from "./loop/history.ts";
+export { text } from "./loop/context.ts";
+
+export function defaults() {
+  const plugins = new Plugins();
+  plugins.provide("context", initialContext);
+  plugins.provide("sample", sample);
+  plugins.provide("loop", runTurn);
+  plugins.tools("codex-shell", shellTools);
+  plugins.tools("codex-edit", editTools);
+  plugins.tools("codex-plan", planTools);
+  plugins.tools("codex-code-mode", codeTools);
+  return plugins;
+}
+async function installation(home: string, ephemeral: boolean) {
+  const id = randomUUIDv7();
+  if (ephemeral) return id;
+  const path = join(home, "installation-id");
+  try {
+    await writeFile(path, id, { flag: "wx", mode: 0o600 });
+    return id;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  const old = (await readFile(path, "utf8")).trim();
+  return /^[a-f0-9-]{36}$/.test(old) ? old : id;
+}
+interface OpenSession {
+  system: System;
+  settings: Settings;
+  options: SessionOptions;
+  interaction: Interaction;
+  plugins?: string[];
+  resume?: Resume;
+}
+
+export class Agent {
+  readonly state: SessionState;
+  #busy = false;
+  private constructor(state: SessionState) {
+    this.state = state;
+  }
+  static async open(input: OpenSession) {
+    const { system, settings, interaction, options } = input;
+    const plugins = defaults();
+    let history: History | undefined;
+    try {
+      for (const path of input.plugins ?? []) await plugins.load(path);
+      history = await History.create(
+        settings,
+        options.model,
+        options.ephemeral,
+        input.resume,
+      );
+      if (!options.model)
+        options.model = history.meta.model || settings.model || defaultModel;
+      history.meta.model = options.model;
+      const identity = await installation(settings.home, options.ephemeral);
+      let count = 0;
+      const agent = new Agent({
+        system,
+        settings,
+        history,
+        options,
+        interaction,
+        plugins,
+        storage: new Map(),
+        processes: new Map(),
+        installation: identity,
+        nextItem: () => "item_" + count++,
+      });
+      const event = { type: "thread.started" as const, thread_id: history.id };
+      plugins.emit(event);
+      interaction.event(event);
+      return agent;
+    } catch (e) {
+      await history?.close();
+      await plugins.close();
+      throw e;
+    }
+  }
+  static version() {
+    return "cordiact " + assets.version + " (Codex " + assets.codex + " port)";
+  }
+  get id() {
+    return this.state.history.id;
+  }
+  async #run<T>(signal: AbortSignal, fn: (turn: Turn) => Promise<T>) {
+    if (this.#busy) throw Error("a turn is already active");
+    this.#busy = true;
+    try {
+      return await fn(new Turn(this.state, signal));
+    } finally {
+      this.#busy = false;
+    }
+  }
+  async run(prompt: string, images: string[], signal: AbortSignal) {
+    const content: Content[] = [];
+    for (const path of images) {
+      const image = await this.state.system.call<{ url: string }>(
+        "image/read",
+        { path },
+        signal,
+      );
+      content.push({ type: "input_image", image_url: image.url });
+    }
+    if (prompt) content.push(text(prompt));
+    if (!content.length) throw Error("empty input");
+    return this.#run(signal, (turn) =>
+      turn.state.plugins.get("loop")(turn, content),
+    );
+  }
+  async compact(signal: AbortSignal) {
+    return this.#run(signal, async (turn) => {
+      await prepare(turn);
+      try {
+        await compact(turn);
+      } finally {
+        await turn.router.close();
+      }
+    });
+  }
+  async skills() {
+    return skills(
+      this.state.settings,
+      this.state.settings.trusted
+        ? await projectPath(this.state.settings.root)
+        : [],
+    );
+  }
+  async close() {
+    await this.state.system.call("process/close", {}).catch(() => {});
+    try {
+      await this.state.plugins.close();
+    } finally {
+      await this.state.history.close();
+    }
+  }
+}
+export function reviewContext(c: Settings) {
+  return {
+    ...c,
+    instructions: [c.instructions, prompt("review/rubric")]
+      .filter(Boolean)
+      .join("\n\n"),
+  };
+}
+export function reviewRequest(target?: {
+  base?: string;
+  commit?: string;
+  title?: string;
+  prompt?: string;
+}) {
+  if (target?.base)
+    return `Review the code changes against the base branch '${target.base}'. Find the merge base with HEAD and run git diff against it. Provide prioritized, actionable findings.`;
+  if (target?.commit)
+    return `Review the changes introduced in commit ${target.commit}${target.title ? " (" + target.title + ")" : ""}. Provide prioritized, actionable findings.`;
+  return (
+    target?.prompt ||
+    "Review the current code changes (staged, unstaged, and untracked files) and provide prioritized findings."
+  );
+}

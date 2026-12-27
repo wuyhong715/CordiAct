@@ -1,31 +1,28 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/launcher", "crates/system"]
+exclude = [".upstream"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0-alpha.3"
+version = "0.3.0-alpha.1"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.99"
 license = "Apache-2.0"
 repository = "https://github.com/wuyhong715/CordiAct"
 publish = false
 
-[workspace.dependencies]
-anyhow = "1"
-clap = { version = "4", features = ["derive"] }
-cordiact-protocol = { path = "crates/protocol" }
-rustix = { version = "1.1", features = ["fs", "process"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10.9"
-tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "process", "io-util", "macros", "signal"] }
-uuid = { version = "1", features = ["v4"] }
+# Keep the release's transport patches, including the versions with
+# Codex-specific receipt and websocket support. No V8 or upstream agent.
+[patch.crates-io]
+tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
+tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
 
 [profile.dev]
 debug = 0
 incremental = false
 
 [profile.release]
+debug = 0
+opt-level = 1
 strip = "symbols"
-opt-level = 2
+codegen-units = 32

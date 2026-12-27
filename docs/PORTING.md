@@ -1,0 +1,46 @@
+# Codex 0.180.0 移植记录
+
+基线为 [OpenAI Codex rust-v0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)，提交 [cc8ab2ea](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3)。版本号、发布日期、发布归档和代表性文件的摘要见 [release.json](../upstream/codex/release.json)。所有上游路径均相对于 `codex-rs/`。
+
+## 分层
+
+```text
+cordiact (Rust 启动器)
+  └─ Node 26 / TypeScript
+       ├─ 终端交互 · JSONL · 插件 · 回合 · 会话 · 工具与审批
+       ├─ 独立 Worker / QuickJS WASM，每个 Code Mode 单元一个实例
+       └─ 私有 stdin/stdout
+            └─ cordiactd (Rust)
+                 ├─ 登录与凭据 · Responses HTTP/SSE
+                 └─ 执行策略 · 沙盒 · PTY · 补丁 · 图片
+```
+
+`cordiactd` 与客户端具有相同的用户权限。客户端用管道创建专属进程，关闭输入端即回收该进程及其子任务。它没有公共监听地址。单条请求包含递增的 `id`、`method` 和 `params`。模型流在同一 ID 下产生多个 `event`，最终仅返回一次 `result` 或 `error`。`cancel` 复用请求 ID。用户决定和工具参数分开传输。模型没有直接调用系统管道的接口。
+
+| 上游实现 | CordiAct 对应位置 | 处理方式 |
+|---|---|---|
+| `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
+| `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
+| `core/src/session/turn.rs`、`stream_events_utils.rs`、`model_request.rs` | [loop](../packages/agent/src/loop) | TS 管理重试、请求、工具回执、追问、用量与中断 |
+| `core/src/context_manager`、`compact.rs`、`agents_md.rs` | [history.ts](../packages/agent/src/loop/history.ts)、[context.ts](../packages/agent/src/loop/context.ts) | TS 配对调用、恢复、分叉、压缩和项目指令 |
+| `core/src/tools/{router,parallel,orchestrator}.rs` | [router.ts](../packages/agent/src/tools/router.ts) | TS 注册、分发、按写入顺序调度并保持结果顺序 |
+| `core/src/tools/handlers` | [shell.ts](../packages/agent/src/tools/shell.ts)、[edit.ts](../packages/agent/src/tools/edit.ts) | 指令、长进程、输入、补丁、图片和计划 |
+| `code-mode-runtime/src/runtime` | [code.ts](../packages/agent/src/tools/code.ts)、[worker.ts](../packages/agent/src/tools/worker.ts) | TS 管理单元与生命周期。QuickJS WASM 解释模型脚本，复用上游 JS 辅助函数 |
+| `models-manager`、`prompts/templates`、`core/assets/tools/apply_patch.lark` | [build.mjs](../scripts/build.mjs) | 从已校验的发布树直接提取，离线包内置 |
+| `exec/src/exec_events.rs`、`event_processor_with_jsonl_output.rs`、`tui/src` | [cli](../packages/cli/src) | TS 实现交互、流式输出、消息和工具事件 |
+
+## 如何验证
+
+1. `python3 scripts/upstream.py` 拉取固定提交。已有归档可用 `--archive 文件`。每次构建都会用 `--check` 检查完整目录、版本和许可。构建目录中的 `.upstream` 保持原文。
+2. `Cargo.lock` 和 CI 实际依赖树同时检查 Rust 边界。禁止引入上游 `codex-core`、`codex-cli`、`codex-exec`、`codex-tui`、`codex-app-server`。`codex-exec-server` 在这里提供本地文件与执行接口。
+3. `tests/parity.py` 将两个客户端接到同样的回环 Responses 流，分别启动全新的 HOME 和 Git 仓库。对比 JSONL、请求字段、回执类型、调用 ID、权限拒绝与文件内容。忽略随机线程 ID、临时根路径、计时和分块 ID。`tools.json` 来自此版本在相同环境下发出的静态工具规格。它只包含工具声明。
+4. `tests/integration.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
+5. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+
+## 已知差异与后续顺序
+
+- 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、完整全屏 TUI、VS Code 通信、远程环境和后台任务。
+- HTTP Responses 流已接入。WebSocket、Responses Lite 专有优化、Hosted Tools 全集和所有商业账户策略仍需逐项验证。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
+- Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。
+- 只在完整响应后分派工具。断流不会执行待确认的文件改动。恢复时给未完成的调用补中断回执。自定义会话元数据保存在自己的日志目录，不原地升级原版或历史版本的会话库。
+- 现有的 CordiHost 专用 SiWC、图形工作台、自研长期记忆、独立模型审批和团队插件保存在 [历史分支](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。这些功能的迁移须排在官方行为兼容工作之后。

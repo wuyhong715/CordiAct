@@ -1,0 +1,211 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/session/turn.rs,
+// core/src/stream_events_utils.rs and core/src/compact.rs (Apache-2.0).
+import { prompt } from "../assets.ts";
+import type { Turn } from "../turn.ts";
+import {
+  errorText,
+  isCall,
+  record,
+  textOf,
+  type InputItem,
+  type Content,
+} from "../types.ts";
+import { Router } from "../tools/router.ts";
+import { message, text } from "./context.ts";
+import { interrupted, normalize } from "./history.ts";
+
+function display(turn: Turn, item: InputItem) {
+  if (item.type === "message" && item.role === "assistant") {
+    const value = textOf(item);
+    if (!value) return;
+    turn.last = value;
+    turn.item("item.completed", {
+      id: turn.next(),
+      type: "agent_message",
+      text: value,
+      ...(item.phase ? { phase: item.phase } : {}),
+    });
+  } else if (item.type === "reasoning" && Array.isArray(item.summary)) {
+    const summary = item.summary
+      .flatMap((part) =>
+        record(part) && typeof part.text === "string" ? [part.text] : [],
+      )
+      .join("\n");
+    if (summary)
+      turn.item("item.completed", {
+        id: turn.next(),
+        type: "reasoning",
+        text: summary,
+      });
+  } else if (item.type === "web_search_call") {
+    const action = record(item.action) ? item.action : { type: "other" };
+    const web = {
+      id: turn.next(),
+      type: "web_search",
+      call_id: item.id,
+      query: action.query ?? "",
+      action,
+    };
+    turn.item("item.started", web);
+    turn.item("item.completed", web);
+  }
+}
+function estimate(items: InputItem[]) {
+  return Math.ceil(Buffer.byteLength(JSON.stringify(items)) / 4);
+}
+function threshold(turn: Turn) {
+  return (
+    turn.settings.model_auto_compact_token_limit ??
+    turn.model.auto_compact_token_limit ??
+    Math.floor(
+      (turn.settings.model_context_window ?? turn.model.context_window) * 0.9,
+    )
+  );
+}
+
+export async function compact(turn: Turn, keepCurrent = false) {
+  const { history, settings } = turn;
+  if (!history.items.length) return;
+  turn.ui.notice("正在压缩会话上下文…");
+  const prefix = prompt("compact/summary_prefix");
+  const source = history.items.slice();
+  const tail = keepCurrent ? source.splice(-1, 1) : [];
+  if (!source.length) return;
+  const instruction = message(
+    "user",
+    text(settings.compact_prompt || prompt("compact/prompt")),
+  );
+  const sample = turn.state.plugins.get("sample");
+  let summary = "";
+  for (;;) {
+    try {
+      const answer = await sample(turn, [...source, instruction], true);
+      if (answer.items.some(isCall))
+        throw Error("compaction attempted to use a tool");
+      summary = answer.items
+        .filter((i) => i.type === "message" && i.role === "assistant")
+        .map(textOf)
+        .join("\n")
+        .trim();
+      break;
+    } catch (e) {
+      if (errorText(e) !== "context window exceeded" || source.length <= 1)
+        throw e;
+      source.splice(0, Math.max(1, Math.floor(source.length / 4)));
+    }
+  }
+  if (!summary) throw Error("empty compaction summary");
+  const keep: InputItem[] = [];
+  let room = Math.min(20000, Math.floor(threshold(turn) / 4));
+  for (const item of source.toReversed()) {
+    if (
+      item.type !== "message" ||
+      item.role !== "user" ||
+      textOf(item).startsWith(prefix)
+    )
+      continue;
+    const size = estimate([item]);
+    if (size > room) break;
+    keep.unshift(item);
+    room -= size;
+  }
+  await history.compact(summary, prefix, tail, keep);
+  turn.lastTokens = 0;
+}
+
+export async function prepare(turn: Turn) {
+  turn.context = await turn.state.plugins.get("context")(
+    turn.settings,
+    turn.options,
+    turn.model,
+  );
+  turn.router = new Router(turn);
+}
+export async function runTurn(turn: Turn, input: Content[]) {
+  const { history, options } = turn;
+  turn.emit({ type: "turn.started" });
+  let started = false;
+  try {
+    await prepare(turn);
+    await history.start(message("user", ...input), turn.id);
+    started = true;
+    let compacted = false;
+    let empty = 0;
+    for (let step = 0; ; step++) {
+      turn.signal.throwIfAborted();
+      if (options.maxSteps !== undefined && step >= options.maxSteps)
+        throw Error("turn reached --max-steps");
+      if (
+        !compacted &&
+        history.items.length > 1 &&
+        Math.max(turn.lastTokens, estimate(history.items)) >= threshold(turn)
+      ) {
+        await compact(turn, step === 0);
+        compacted = true;
+      }
+      const sample = turn.state.plugins.get("sample");
+      let batch;
+      try {
+        batch = await sample(turn, history.items);
+      } catch (err) {
+        if (
+          errorText(err) !== "context window exceeded" ||
+          compacted ||
+          history.items.length < 2
+        )
+          throw err;
+        await compact(turn, step === 0);
+        compacted = true;
+        batch = await sample(turn, history.items);
+      }
+      turn.signal.throwIfAborted();
+      const { items, complete } = batch;
+      const calls = items.filter(isCall);
+      // Persist the completed sampling result before doing any work. A crash
+      // after dispatch cannot re-execute an unpaired call during resume.
+      history.items.push(...items);
+      await history.flush();
+      for (const item of items) display(turn, item);
+      if (calls.length) {
+        const outputs = await turn.router.dispatch(calls);
+        history.items.push(...outputs);
+        await history.flush();
+      }
+      if (!calls.length && complete.end_turn !== false) {
+        if (!turn.last && items.length === 0)
+          throw Error("empty Responses result");
+        break;
+      }
+      empty = items.length ? 0 : empty + 1;
+      if (empty > 2)
+        throw Error("provider returned repeated empty continuations");
+      if (estimate(history.items) < threshold(turn)) compacted = false;
+    }
+    if (turn.planId)
+      turn.item("item.completed", {
+        id: turn.planId,
+        type: "todo_list",
+        items: turn.planItems,
+      });
+    await history.complete(turn.id, turn.last, turn.usage);
+    turn.emit({ type: "turn.completed", usage: turn.usage });
+    return turn.last;
+  } catch (e) {
+    const reason = turn.signal.aborted ? interrupted : errorText(e);
+    if (started) {
+      history.items = normalize(history.items);
+      await history
+        .flush({ type: "turn_aborted", turn_id: turn.id, reason })
+        .catch(() => {});
+    }
+    if (turn.signal.aborted) {
+      await turn.system.call("process/close", {}).catch(() => {});
+      turn.state.processes.clear();
+    }
+    turn.emit({ type: "error", message: reason });
+    turn.emit({ type: "turn.failed", error: { message: reason } });
+    throw e;
+  } finally {
+    await turn.router?.close();
+  }
+}

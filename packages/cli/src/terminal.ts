@@ -1,0 +1,369 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/tui/src/{app,slash_command}.rs
+// and exec/src/event_processor_with_jsonl_output.rs (Apache-2.0).
+import { createInterface } from "node:readline/promises";
+import { stripVTControlCharacters } from "node:util";
+import { relative } from "node:path";
+import {
+  type Agent,
+  type ApprovalRequest,
+  type Interaction,
+  type ThreadEvent,
+  type Item,
+  aborted,
+  assets,
+  modelInfo,
+  listSessions,
+  errorText,
+  reviewRequest,
+} from "@cordiact/agent";
+import type { Args } from "./args.ts";
+
+// Strip untrusted terminal control bytes, OSC, and bidirectional overrides even
+// when an escape sequence has been split across stream deltas.
+export const safe = (value: unknown) =>
+  stripVTControlCharacters(String(value)).replace(
+    /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
+    "",
+  );
+const line = (value: unknown) => safe(value).replace(/\s+/g, " ").trim();
+const slash = [
+  "/help",
+  "/new",
+  "/model",
+  "/status",
+  "/resume",
+  "/fork",
+  "/compact",
+  "/review",
+  "/diff",
+  "/skills",
+  "/plugins",
+  "/permissions",
+  "/exit",
+  "/quit",
+];
+const hints = [
+  ["/model [名称]", "查看或切换模型"],
+  ["/status", "会话、模型与权限"],
+  ["/permissions", "查看沙盒和审批策略"],
+  ["/review", "审查当前改动"],
+  ["/diff", "查看 Git 差异"],
+  ["/compact", "压缩会话上下文"],
+  ["/new", "新对话"],
+  ["/resume [ID]", "列出或恢复会话"],
+  ["/fork", "从当前会话分支"],
+  ["/skills", "查看技能"],
+  ["/plugins", "已加载的插件"],
+  ["/exit", "退出"],
+];
+export class Terminal implements Interaction {
+  readonly args: Args;
+  readonly color: boolean;
+  #partial = false;
+  #streamed = false;
+  #history: string[] = [];
+  #questions = Promise.resolve<void>(undefined);
+  #reported = false;
+  constructor(args: Args) {
+    this.args = args;
+    this.color =
+      args.v.color === "always" ||
+      (!process.env.NO_COLOR &&
+        !!process.stderr.isTTY &&
+        args.v.color !== "never");
+  }
+  get reported() {
+    return this.#reported;
+  }
+  paint(s: string, code: string) {
+    return this.color ? "\x1b[" + code + "m" + s + "\x1b[0m" : s;
+  }
+  muted(s: string) {
+    return this.paint(s, "2");
+  }
+  accent(s: string) {
+    return this.paint(s, "1;36");
+  }
+  #break() {
+    if (this.#partial) process.stderr.write("\n");
+    this.#partial = false;
+  }
+  notice(s: string) {
+    this.#break();
+    process.stderr.write(safe(s) + "\n");
+  }
+  delta(s: string) {
+    if (!this.args.interactive) return;
+    if (!this.#streamed) process.stderr.write("\n" + this.accent("◆ "));
+    process.stderr.write(safe(s));
+    this.#streamed = true;
+    this.#partial = true;
+  }
+  event(event: ThreadEvent) {
+    if (this.args.v.json) {
+      if (event.type === "turn.failed") this.#reported = true;
+      process.stdout.write(JSON.stringify(event) + "\n");
+      return;
+    }
+    switch (event.type) {
+      case "turn.started":
+        this.#reported = false;
+        this.#streamed = false;
+        break;
+      case "turn.completed":
+        this.#break();
+        if (this.args.interactive)
+          process.stderr.write(
+            this.muted(
+              `  ${event.usage.input_tokens.toLocaleString()} 输入 · ${event.usage.output_tokens.toLocaleString()} 输出`,
+            ) + "\n",
+          );
+        break;
+      case "turn.failed":
+        this.#break();
+        this.#reported = true;
+        process.stderr.write(
+          this.paint(safe(event.error.message), "31") + "\n",
+        );
+        break;
+      case "item.updated":
+      case "item.completed":
+      case "item.started":
+        this.#show(event.item, event.type);
+        break;
+    }
+  }
+  #show(item: Item, event: string) {
+    const start = event === "item.started",
+      end = event === "item.completed";
+    if (item.type === "agent_message") {
+      if (this.args.interactive) {
+        if (!this.#streamed) this.notice("\n◆ " + safe(item.text));
+        this.#break();
+        this.#streamed = false;
+      } else if (item.phase === "commentary") this.notice(safe(item.text));
+      return;
+    }
+    this.#break();
+    if (item.type === "command_execution") {
+      if (start)
+        process.stderr.write(this.muted("  $ " + line(item.command)) + "\n");
+      if (end && item.status === "failed")
+        this.notice(
+          "  × " +
+            (item.exit_code ?? "已拒绝") +
+            " " +
+            safe(item.aggregated_output).slice(-640),
+        );
+    } else if (
+      item.type === "file_change" &&
+      end &&
+      Array.isArray(item.changes)
+    ) {
+      for (const change of item.changes)
+        this.notice(
+          "  " +
+            (item.status === "failed"
+              ? "×"
+              : change.kind === "add"
+                ? "+"
+                : change.kind === "delete"
+                  ? "−"
+                  : "~") +
+            " " +
+            relative(this.args.root, change.path),
+        );
+    } else if (item.type === "todo_list" && !end && Array.isArray(item.items)) {
+      for (const step of item.items)
+        this.notice((step.completed ? "  ✓ " : "  ○ ") + step.text);
+    } else if (item.type === "mcp_tool_call" && start)
+      this.notice("  ↳ " + item.server + " · " + item.tool);
+    else if (item.type === "web_search" && start)
+      this.notice("  ⌕ " + item.query);
+    else if (item.type === "reasoning" && end && this.args.interactive)
+      process.stderr.write(this.muted("  " + line(item.text)) + "\n");
+  }
+  async input(
+    prompt: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    this.#break();
+    if (!this.args.interactive) return;
+    signal?.throwIfAborted();
+    const local = new AbortController();
+    const combined = signal
+      ? AbortSignal.any([signal, local.signal])
+      : local.signal;
+    const rl = createInterface({
+      input: process.stdin,
+      output: process.stderr,
+      terminal: true,
+      history: signal ? [] : this.#history,
+      removeHistoryDuplicates: true,
+      historySize: 100,
+      completer: (value) => [slash.filter((s) => s.startsWith(value)), value],
+    });
+    rl.on("SIGINT", () => local.abort());
+    rl.on("close", () => local.abort());
+    try {
+      const answer = await rl.question(prompt, { signal: combined });
+      if (!signal && answer.trim() && this.#history[0] !== answer)
+        this.#history.unshift(answer);
+      return answer;
+    } catch (e) {
+      if (signal?.aborted) throw aborted();
+      if (local.signal.aborted) return;
+      throw e;
+    } finally {
+      rl.close();
+      process.stdin.pause();
+    }
+  }
+  async ask(
+    question: string,
+    options: string[],
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    if (!this.args.interactive) return;
+    const task = this.#questions.then(async () => {
+      signal.throwIfAborted();
+      this.notice("\n" + question);
+      options.forEach((o, i) => this.notice("  " + (i + 1) + ". " + line(o)));
+      const answer = await this.input(this.accent("  › "), signal);
+      const choice = Number(answer) - 1;
+      return options[choice] ?? answer;
+    });
+    this.#questions = task.then(
+      () => {},
+      () => {},
+    );
+    return task;
+  }
+  async approve(req: ApprovalRequest, signal: AbortSignal) {
+    if (!this.args.interactive) return false;
+    const label = req.unsandboxed ? "将允许访问沙盒外的文件与网络" : "操作确认";
+    const detail = safe(req.detail);
+    const explanation = req.explanation
+      ? "\n请求理由  " + line(req.explanation)
+      : "";
+    // A fresh prompt owns stdin. Approval never derives from piped prompts,
+    // model text, the previous input history, or a default selected answer.
+    const answer = await this.ask(
+      "◇ " +
+        label +
+        " · " +
+        req.title +
+        "\n" +
+        detail +
+        explanation +
+        "\n输入 yes 仅允许本次，直接回车拒绝",
+      [],
+      signal,
+    );
+    return answer?.trim() === "yes";
+  }
+  header(agent: Agent) {
+    const { settings: c, options } = agent.state;
+    process.stderr.write(
+      "\n  " +
+        this.accent("◆ CordiAct") +
+        "   " +
+        this.muted("Codex " + assets.codex) +
+        "\n",
+    );
+    process.stderr.write(
+      "  " +
+        line(options.model) +
+        "   " +
+        this.muted(line(c.sandbox) + "  ·  " + line(c.approval)) +
+        "\n",
+    );
+    process.stderr.write(
+      "  " +
+        this.muted(line(c.root)) +
+        "\n\n  " +
+        this.muted("/help 命令    /model 模型    Ctrl+C 中断") +
+        "\n",
+    );
+  }
+  async command(
+    agent: Agent,
+    value: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    const { settings: c, options } = agent.state;
+    const [key, ...parts] = value.trim().split(/\s+/);
+    const rest = parts.join(" ");
+    switch (key) {
+      case "/help":
+        for (const [key, hint] of hints)
+          this.notice("  " + key!.padEnd(20) + hint);
+        break;
+      case "/model":
+        if (rest) {
+          if (!/^[\w./-]+$/.test(rest)) throw Error("无效模型名称");
+          options.model = rest;
+          options.effort = undefined;
+          this.notice("当前模型  " + modelInfo(rest).display_name);
+        } else
+          for (const m of assets.models.filter((m) => m.visibility === "list"))
+            this.notice(
+              (m.slug === options.model ? "  ● " : "    ") +
+                m.slug +
+                "   " +
+                m.default_reasoning_level,
+            );
+        break;
+      case "/permissions":
+      case "/status":
+        this.notice(
+          `  ${agent.id}\n  ${options.model} · ${c.provider}\n  ${c.sandbox} · ${c.approval}\n  ${c.root}`,
+        );
+        break;
+      case "/plugins":
+        this.notice(agent.state.plugins.ids().join("  "));
+        break;
+      case "/skills":
+        this.notice(
+          (await agent.skills())
+            .map((s) => s.name + "  " + s.description)
+            .join("\n") || "当前未加载技能",
+        );
+        break;
+      case "/resume":
+        for (const r of await listSessions(c))
+          this.notice(r.id + "  " + line(r.title ?? ""));
+        break;
+      case "/diff": {
+        const diff = await agent.state.system.call<{ output: string }>(
+          "process/exec",
+          {
+            argv: [
+              "/usr/bin/git",
+              "--no-pager",
+              "diff",
+              "--no-ext-diff",
+              "--no-textconv",
+              "HEAD",
+            ],
+            yield_time_ms: 10000,
+          },
+          signal,
+        );
+        this.notice(diff.output || "暂无已跟踪文件的改动");
+        break;
+      }
+      case "/compact":
+        await agent.compact(signal);
+        this.notice("上下文已压缩");
+        break;
+      case "/review":
+        return reviewRequest({ prompt: rest });
+      default:
+        this.notice("未知命令。输入 /help 查看可用命令。");
+    }
+  }
+  failure(e: unknown) {
+    if (!this.#reported) this.notice(errorText(e));
+  }
+}

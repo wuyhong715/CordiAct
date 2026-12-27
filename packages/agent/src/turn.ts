@@ -1,0 +1,98 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/session/turn.rs
+// and codex-rs/exec/src/event_processor_with_jsonl_output.rs (Apache-2.0).
+import { randomUUIDv7 } from "node:crypto";
+import { modelInfo } from "./assets.ts";
+import type { Requests } from "./system.ts";
+import type { History } from "./loop/history.ts";
+import type { Plugins } from "./plugins.ts";
+import type { Router } from "./tools/router.ts";
+import {
+  zeroUsage,
+  type Interaction,
+  type SessionOptions,
+  type Settings,
+  type ApprovalRequest,
+  type ThreadEvent,
+  type InputItem,
+  type Dict,
+} from "./types.ts";
+
+export interface SessionState {
+  readonly system: Requests;
+  readonly plugins: Plugins;
+  readonly settings: Settings;
+  readonly options: SessionOptions;
+  readonly history: History;
+  readonly interaction: Interaction;
+  readonly storage: Map<string, string>;
+  readonly processes: Map<
+    number,
+    { id: string; command: string; output: string }
+  >;
+  readonly nextItem: () => string;
+  readonly installation: string;
+  readonly fork?: (
+    prompt: string,
+    signal: AbortSignal,
+    opts?: Dict,
+  ) => Promise<string>;
+}
+export class Turn {
+  readonly id = randomUUIDv7();
+  readonly toolsId = "at_" + randomUUIDv7();
+  readonly usage = zeroUsage();
+  readonly state: SessionState;
+  readonly signal: AbortSignal;
+  router!: Router;
+  context: InputItem[] = [];
+  last = "";
+  planId?: string;
+  planItems?: { text: string; completed: boolean }[];
+  lastTokens = 0;
+  constructor(state: SessionState, signal: AbortSignal) {
+    this.state = state;
+    this.signal = signal;
+  }
+  get history() {
+    return this.state.history;
+  }
+  get options() {
+    return this.state.options;
+  }
+  get settings() {
+    return this.state.settings;
+  }
+  get model() {
+    return modelInfo(this.options.model);
+  }
+  get code() {
+    return this.model.tool_mode === "code_mode_only";
+  }
+  get system() {
+    return this.state.system;
+  }
+  get ui() {
+    return this.state.interaction;
+  }
+  next() {
+    return this.state.nextItem();
+  }
+  emit(event: ThreadEvent) {
+    this.state.plugins.emit(event);
+    this.ui.event(event);
+  }
+  item(
+    type: "item.started" | "item.completed" | "item.updated",
+    item: Dict & { type: string; id: string },
+  ) {
+    this.emit({ type, item });
+  }
+  async approve(request: ApprovalRequest, signal = this.signal) {
+    if (this.settings.approval === "never" || !this.options.interactive)
+      return false;
+    signal.throwIfAborted();
+    const answer = await this.ui.approve(request, signal);
+    signal.throwIfAborted();
+    return answer;
+  }
+}

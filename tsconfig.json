@@ -3,11 +3,12 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2023"],
+    "lib": ["ES2025"],
     "types": ["node"],
     "strict": true,
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noUncheckedIndexedAccess": true,
@@ -16,9 +17,9 @@
     "rewriteRelativeImportExtensions": true,
     "paths": {
       "@cordiact/sdk": ["./packages/sdk/src/index.ts"],
-      "@cordiact/testkit": ["./packages/testkit/src/index.ts"]
+      "@cordiact/agent": ["./packages/agent/src/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "examples/test-first/**/*.ts"],
+  "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "examples/**/*.ts"],
   "exclude": ["**/node_modules", "**/dist"]
 }

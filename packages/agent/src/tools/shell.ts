@@ -1,0 +1,284 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/handlers/
+// unified_exec.rs and shell_spec.rs (Apache-2.0).
+import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
+import { directSpec } from "../assets.ts";
+import { integer, object, string, type Dict } from "../types.ts";
+import type { Turn } from "../turn.ts";
+import type { Definition, Outcome } from "./router.ts";
+
+export interface Execution {
+  output: string;
+  bytes: number;
+  wall_time: number;
+  exit_code: number | null;
+  session_id?: number;
+}
+interface Inspection {
+  decision: "allow" | "forbidden" | "prompt" | "prompt-user";
+  matched: boolean;
+  dangerous: boolean;
+  commands: string[][] | null;
+}
+const safePrograms = new Set([
+  "pwd",
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "whoami",
+  "id",
+  "uname",
+  "which",
+  "realpath",
+  "dirname",
+  "basename",
+  "date",
+  "echo",
+  "printf",
+  "true",
+  "false",
+]);
+function trustedRead(check: Inspection) {
+  return (
+    !!check.commands?.length &&
+    check.commands.every(([name, ...args]) => {
+      if (!name) return false;
+      if (name === "git")
+        return (
+          ["status", "log", "diff", "show", "rev-parse", "ls-files"].includes(
+            args[0] ?? "",
+          ) &&
+          args.every(
+            (a) =>
+              !a.startsWith("--exec") &&
+              !a.startsWith("--ext-diff") &&
+              !a.startsWith("--output"),
+          )
+        );
+      if (name === "rg")
+        return args.every(
+          (a) => !a.startsWith("--pre") && !a.startsWith("--hostname-bin"),
+        );
+      return safePrograms.has(name);
+    })
+  );
+}
+function quote(value: string) {
+  if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(value)) return value;
+  if (!value.includes("'")) return "'" + value + "'";
+  if (!/["$`\\]/.test(value)) return '"' + value + '"';
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+export function truncate(value: string, limit: number) {
+  const buf = Buffer.from(value);
+  if (buf.length <= limit * 4) return value;
+  const n = Math.max(0, limit * 2 - 36);
+  return (
+    buf.toString("utf8", 0, n) +
+    "\n… " +
+    Math.ceil((buf.length - 2 * n) / 4) +
+    " tokens truncated …\n" +
+    buf.toString("utf8", buf.length - n)
+  );
+}
+
+function format(exec: Execution, max: number): Outcome {
+  const chunk_id = randomBytes(3).toString("hex");
+  const elapsed = Number(exec.wall_time.toFixed(4));
+  const tokens = Math.ceil(exec.bytes / 4);
+  const output = truncate(exec.output, max);
+  const lines = [
+    "Chunk ID: " + chunk_id,
+    "Wall time: " + elapsed + " seconds",
+    exec.session_id !== undefined
+      ? "Process running with session ID " + exec.session_id
+      : "Process exited with code " + exec.exit_code,
+    "Original token count: " + tokens,
+    "Output:",
+    output,
+  ];
+  return {
+    output: lines.join("\n"),
+    value: {
+      chunk_id,
+      wall_time_seconds: exec.wall_time,
+      ...(exec.session_id !== undefined
+        ? { session_id: exec.session_id }
+        : { exit_code: exec.exit_code }),
+      original_token_count: tokens,
+      output,
+    },
+  };
+}
+function commandEvent(
+  turn: Turn,
+  task: { id: string; command: string; output: string },
+  status: "in_progress" | "completed" | "failed",
+  exit_code: number | null = null,
+) {
+  turn.item(status === "in_progress" ? "item.started" : "item.completed", {
+    id: task.id,
+    type: "command_execution",
+    command: task.command,
+    aggregated_output: task.output,
+    exit_code,
+    status,
+  });
+}
+function collect(
+  turn: Turn,
+  task: { id: string; command: string; output: string },
+  result: Execution,
+  max: number,
+) {
+  task.output = truncate(task.output + result.output, 10000);
+  if (result.session_id !== undefined)
+    turn.state.processes.set(result.session_id, task);
+  else
+    commandEvent(
+      turn,
+      task,
+      result.exit_code === 0 ? "completed" : "failed",
+      result.exit_code,
+    );
+  return format(result, max);
+}
+function argvFor(settings: { shell: string }, input: Dict) {
+  const shell =
+    input.shell == null ? settings.shell : string(input.shell, "shell");
+  if (!/^\/(?:usr\/)?bin\/(?:bash|sh|zsh)$/.test(shell))
+    throw Error("unsupported shell");
+  if (input.login != null && typeof input.login !== "boolean")
+    throw Error("login must be a boolean");
+  if (input.tty != null && typeof input.tty !== "boolean")
+    throw Error("tty must be a boolean");
+  return [
+    shell,
+    input.login === false ? "-c" : "-lc",
+    string(input.cmd, "cmd"),
+  ];
+}
+const denied =
+  'exec_command failed: CreateProcess { message: "Rejected(\\"approval request failed\\")" }';
+
+async function execute(
+  turn: Turn,
+  input: Dict,
+  signal: AbortSignal,
+): Promise<Outcome> {
+  const argv = argvFor(turn.settings, input);
+  const command = argv.map(quote).join(" ");
+  const workdir = resolve(
+    turn.settings.root,
+    input.workdir == null ? "." : string(input.workdir, "workdir"),
+  );
+  const task = { id: turn.next(), command, output: "" };
+  const max = integer(
+    input.max_output_tokens,
+    turn.model.truncation_policy.limit,
+    1,
+    1000000,
+  );
+  const req = {
+    argv,
+    workdir,
+    tty: !!input.tty,
+    yield_time_ms: integer(input.yield_time_ms, 10000, 0, 3600000),
+  };
+  commandEvent(turn, task, "in_progress");
+  try {
+    const check = await turn.system.call<Inspection>(
+      "process/inspect",
+      { argv },
+      signal,
+    );
+    if (check.decision === "forbidden")
+      throw Error("command forbidden by rules");
+    const requested = input.sandbox_permissions ?? "use_default";
+    if (requested !== "require_escalated" && requested !== "use_default")
+      throw Error("invalid sandbox_permissions");
+    const full = turn.settings.sandbox === "danger-full-access";
+    const escalated = !full && requested === "require_escalated";
+    const prompt =
+      check.decision !== "allow" ||
+      escalated ||
+      (!full && check.dangerous && !check.matched) ||
+      (turn.settings.approval === "untrusted" &&
+        !check.matched &&
+        !trustedRead(check));
+    const ask = (unsandboxed: boolean) =>
+      turn.approve(
+        {
+          kind: "command",
+          title: unsandboxed ? "在沙盒外执行命令" : "执行命令",
+          detail: command + "\n" + workdir,
+          unsandboxed,
+          explanation:
+            typeof input.justification === "string"
+              ? input.justification
+              : undefined,
+        },
+        signal,
+      );
+    if (prompt && !(await ask(escalated || full))) throw Error(denied);
+    const run = (escalated: boolean, approved: boolean) =>
+      turn.system.call<Execution>(
+        "process/exec",
+        { ...req, escalated, approved },
+        signal,
+      );
+    let result = await run(escalated, prompt);
+    if (
+      turn.settings.approval === "on-failure" &&
+      !escalated &&
+      !full &&
+      result.exit_code !== null &&
+      result.exit_code !== 0 &&
+      /permission denied|read-only file system|operation not permitted/i.test(
+        result.output,
+      ) &&
+      (await ask(true))
+    ) {
+      result = await run(true, true);
+    }
+    return collect(turn, task, result, max);
+  } catch (err) {
+    commandEvent(turn, task, "failed");
+    throw err;
+  }
+}
+
+export function shellTools(turn: Turn): Definition[] {
+  return [
+    {
+      spec: directSpec("exec_command"),
+      run: (raw, inv) => execute(turn, object(raw), inv.signal),
+    },
+    {
+      spec: directSpec("write_stdin"),
+      run: async (raw, inv) => {
+        const input = object(raw);
+        const session_id = integer(input.session_id, -1, 1);
+        const task = turn.state.processes.get(session_id);
+        if (!task) throw Error("unknown process session " + session_id);
+        const chars = string(input.chars, "chars");
+        const max = integer(
+          input.max_output_tokens,
+          turn.model.truncation_policy.limit,
+          1,
+          1000000,
+        );
+        const yield_time_ms = integer(input.yield_time_ms, 1000, 0, 3600000);
+        const result = await turn.system.call<Execution>(
+          "process/write",
+          { session_id, chars, yield_time_ms },
+          inv.signal,
+        );
+        turn.state.processes.delete(session_id);
+        return collect(turn, task, result, max);
+      },
+    },
+  ];
+}

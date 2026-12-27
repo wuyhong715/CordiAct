@@ -1,0 +1,164 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/protocol/src/models.rs
+// and codex-rs/exec/src/exec_events.rs (Apache-2.0).
+import type { Approval, Sandbox } from "@cordiact/sdk";
+export type { Approval, Sandbox };
+export type Dict = Record<string, unknown>;
+export type Content =
+  | { type: "input_text" | "output_text"; text: string }
+  | { type: "input_image"; image_url: string; detail?: string };
+export type InputItem = Dict & {
+  type: string;
+  role?: string;
+  id?: string;
+  call_id?: string;
+  name?: string;
+  namespace?: string;
+  phase?: string;
+  status?: string;
+  content?: Content[];
+};
+export type Call = InputItem & {
+  type: "function_call" | "custom_tool_call";
+  call_id: string;
+  name: string;
+};
+export type ToolResult = string | Content[];
+export type ToolSpec = Dict & {
+  type: string;
+  name?: string;
+  description?: string;
+  tools?: ToolSpec[];
+};
+export interface Usage {
+  input_tokens: number;
+  cached_input_tokens: number;
+  cache_write_input_tokens: number;
+  output_tokens: number;
+  reasoning_output_tokens: number;
+}
+export const zeroUsage = (): Usage => ({
+  input_tokens: 0,
+  cached_input_tokens: 0,
+  cache_write_input_tokens: 0,
+  output_tokens: 0,
+  reasoning_output_tokens: 0,
+});
+export function addUsage(total: Usage, sample?: Partial<Usage> | null) {
+  for (const k of Object.keys(total) as (keyof Usage)[])
+    total[k] += sample?.[k] ?? 0;
+}
+export type Item = Dict & { type: string; id: string };
+export type ThreadEvent =
+  | { type: "thread.started"; thread_id: string }
+  | { type: "turn.started" }
+  | { type: "turn.completed"; usage: Usage }
+  | { type: "turn.failed"; error: { message: string } }
+  | { type: "error"; message: string }
+  | { type: "item.started" | "item.updated" | "item.completed"; item: Item };
+export interface ApprovalRequest {
+  kind: "command" | "patch" | "mcp" | "plugin";
+  title: string;
+  detail: string;
+  explanation?: string;
+  unsandboxed: boolean;
+}
+export interface Interaction {
+  event(event: ThreadEvent): void;
+  delta(value: string): void;
+  notice(value: string): void;
+  approve(request: ApprovalRequest, signal: AbortSignal): Promise<boolean>;
+  ask(
+    question: string,
+    options: string[],
+    signal: AbortSignal,
+  ): Promise<string | undefined>;
+}
+export interface Settings {
+  root: string;
+  home: string;
+  trusted: boolean;
+  model: string | null;
+  provider: string;
+  effort: string | null;
+  verbosity: string | null;
+  personality: string | null;
+  reasoning_summary: string | null;
+  web_search: "disabled" | "cached" | "live" | null;
+  shell: string;
+  sandbox: Sandbox;
+  approval: Approval;
+  instructions: string | null;
+  compact_prompt: string | null;
+  model_context_window: number | null;
+  model_auto_compact_token_limit: number | null;
+  project_doc_max_bytes: number | null;
+  project_doc_fallback_filenames: string[] | null;
+  stream_retries: number;
+  features: Record<string, boolean> | null;
+  history: string | null;
+  mcp_servers: string[] | null;
+}
+export interface SessionOptions {
+  model: string;
+  effort?: string;
+  search?: "disabled" | "cached" | "live";
+  interactive: boolean;
+  ephemeral: boolean;
+  subagents: boolean;
+  schema?: Dict;
+  maxSteps?: number;
+  serviceTier?: string;
+}
+export type StreamEvent =
+  | { type: "created"; id: string }
+  | { type: "model"; model: string }
+  | { type: "added"; kind: string }
+  | { type: "delta"; text: string }
+  | { type: "item"; item: InputItem };
+export interface Complete {
+  id: string;
+  usage?: Usage;
+  end_turn: boolean | null;
+}
+export function record(value: unknown): value is Dict {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+export function object(value: unknown): Dict {
+  if (!record(value)) throw Error("expected a JSON object");
+  return value;
+}
+export function string(value: unknown, label = "value"): string {
+  if (typeof value !== "string") throw Error(`${label} must be a string`);
+  return value;
+}
+export function integer(
+  value: unknown,
+  fallback: number,
+  min = 0,
+  max = Number.MAX_SAFE_INTEGER,
+): number {
+  if (value == null) return fallback;
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    value > max
+  )
+    throw Error(`expected an integer from ${min} to ${max}`);
+  return value;
+}
+export const errorText = (err: unknown) =>
+  err instanceof Error ? err.message : String(err);
+export function aborted(): Error {
+  return new DOMException("interrupted", "AbortError");
+}
+export function textOf(item: InputItem): string {
+  return (item.content ?? [])
+    .flatMap((c) =>
+      c.type === "output_text" || c.type === "input_text" ? [c.text] : [],
+    )
+    .join("");
+}
+export function isCall(item: InputItem): item is Call {
+  return item.type === "function_call" || item.type === "custom_tool_call";
+}

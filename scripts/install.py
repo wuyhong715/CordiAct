@@ -13,9 +13,10 @@ import tarfile
 import tempfile
 
 SOURCE = Path(__file__).resolve().parent
-PROGRAMS = ("cordiact", "cordiactd", "cordiact-gui")
+PROGRAMS = ("cordiact",)
 REQUIRED = {f"bin/{p}" for p in PROGRAMS} | {
-    "lib/cordiact/node", "lib/cordiact/agent.mjs", "lib/cordiact/catalog.json",
+    "lib/cordiact/node", "lib/cordiact/cordiactd", "lib/cordiact/cli.mjs",
+    "lib/cordiact/codex.json", "lib/cordiact/cell.mjs", "lib/cordiact/codex-resources/bwrap", "NOTICE",
     "LICENSE", "share/cordiact.svg", "share/cordiact.desktop",
 }
 
@@ -34,7 +35,7 @@ def digest(path):
 
 
 def reconstruct(info, output):
-    check(info["format"] == 1, "无法识别安装清单")
+    check(info["format"] == 2, "无法识别安装清单")
     check(platform.system() == "Linux" and platform.machine() == info["machine"], "系统或 CPU 架构不匹配")
     check(0 < len(info["parts"]) <= 16, "分卷数无效")
     with output.open("xb") as archive:
@@ -65,7 +66,7 @@ def extract(info, archive, target):
             with tar.extractfile(item) as source, dest.open("xb") as out:
                 shutil.copyfileobj(source, out)
             check(digest(dest) == info["files"][item.name], f"安装文件校验失败 {item.name}")
-            dest.chmod(0o755 if item.name.startswith("bin/") or item.name == "lib/cordiact/node" else 0o644)
+            dest.chmod(0o755 if item.name.startswith("bin/") or item.name in {"lib/cordiact/node", "lib/cordiact/cordiactd", "lib/cordiact/codex-resources/bwrap"} else 0o644)
     check(seen == set(info["files"]) and REQUIRED <= seen, "安装内容不完整")
 
 
@@ -73,20 +74,23 @@ def probe(target, info):
     # Only run verified, bundled executables. Do not inherit account settings,
     # display or development overrides, and never probe during --check.
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
-    programs = [("bin/" + name, name + " " + info["version"]) for name in PROGRAMS]
-    programs.append(("lib/cordiact/node", info["node"]))
+    programs = [("bin/cordiact", f'cordiact {info["version"]} (Codex {info["codex"]} port)'),
+                ("lib/cordiact/node", info["node"])]
     try:
-        for program, expected in programs:
-            version = subprocess.check_output(
-                [target / program, "--version"], cwd="/", env=env,
-                stdin=subprocess.DEVNULL, timeout=15, text=True)
-            check(version.strip() == expected, f"版本不匹配 {program}，未切换安装版本")
-        # Allow the host's 30-second cold-start deadline and process cleanup.
-        subprocess.run([target / "bin/cordiactd", "--probe"], cwd="/", env=env, timeout=40,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
+        with tempfile.TemporaryDirectory() as home:
+            env["HOME"] = home
+            for program, expected in programs:
+                version = subprocess.check_output(
+                    [target / program, "--version"], cwd=home, env=env,
+                    stdin=subprocess.DEVNULL, timeout=15, text=True)
+                check(version.strip() == expected, f"版本不匹配 {program}，未切换安装版本")
+            plugins = subprocess.check_output(
+                [target / "bin/cordiact", "plugins", "--json"], cwd=home, env=env,
+                stdin=subprocess.DEVNULL, timeout=30, text=True)
+            check("codex-loop" in json.loads(plugins), "无法初始化 Agent 组件")
     except (OSError, subprocess.SubprocessError) as error:
         raise SystemExit(
-            f"启动检查失败，未切换安装版本。请检查 glibc、libstdc++、libatomic 和执行权限。\n{error}"
+            f"启动检查失败，未切换安装版本。请检查 glibc、libstdc++、libatomic、libssl3 和执行权限。\n{error}"
         ) from None
 
 
@@ -164,7 +168,6 @@ def main():
             link(path, source)
     print(f'已安装 CordiAct {info["version"]} · {info["machine"]}')
     print(f'终端  {prefix}/bin/cordiact -C 项目路径')
-    print(f'桌面  {prefix}/bin/cordiact-gui -C 项目路径')
 
 
 if __name__ == "__main__":

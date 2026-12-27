@@ -1,0 +1,267 @@
+//! Read only the user's selected home. Repository files cannot redirect credentials,
+//! select a sandbox, or register executable extensions.
+use anyhow::{Context, Result, bail, ensure};
+use codex_execpolicy::{Policy, PolicyParser};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::{env, fs};
+use url::{Host, Url};
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sandbox {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Init {
+    #[serde(default)]
+    overrides: Vec<String>,
+    profile: Option<String>,
+    sandbox: Option<Sandbox>,
+    approval: Option<String>,
+    provider: Option<String>,
+    interactive: bool,
+}
+
+pub struct Settings {
+    pub public: Value,
+    pub endpoint: Option<String>,
+    pub key_env: Option<String>,
+    pub retries: u64,
+    pub idle_ms: u64,
+    pub sandbox: Sandbox,
+    pub can_prompt: bool,
+    pub policy: Policy,
+    pub http: reqwest::Client,
+}
+
+fn get_config(home: &Path) -> Result<Value> {
+    let text = match fs::read_to_string(home.join("config.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(e.into()),
+    };
+    let table =
+        toml::from_str::<toml::Table>(&text).map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
+    Ok(serde_json::to_value(table)?)
+}
+
+// Dotted key=value overrides with the same TOML-or-unquoted-string convention as -c.
+fn apply_override(config: &mut Value, text: &str) -> Result<()> {
+    let (key, value) = text.split_once('=').context("-c requires key=value")?;
+    let mut cursor = config;
+    for part in key.trim().split('.') {
+        ensure!(
+            !part.is_empty() && (cursor.is_object() || cursor.is_null()),
+            "bad -c path"
+        );
+        cursor = &mut cursor[part];
+    }
+    let value = value.trim();
+    *cursor = toml::from_str::<toml::Table>(&format!("v={value}"))
+        .ok()
+        .filter(|t| t.len() == 1)
+        .and_then(|t| serde_json::to_value(t.get("v")?).ok())
+        .unwrap_or_else(|| json!(value));
+    Ok(())
+}
+
+fn rules(home: &Path) -> Result<Policy> {
+    let mut parser = PolicyParser::new();
+    let dir = home.join("rules");
+    if dir.try_exists()? {
+        let mut paths = fs::read_dir(dir)?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        paths.sort();
+        for path in paths {
+            if path.extension().is_some_and(|ext| ext == "rules") {
+                parser.parse(&path.to_string_lossy(), &fs::read_to_string(&path)?)?;
+            }
+        }
+    }
+    Ok(parser.build())
+}
+
+fn endpoint(url: &str) -> Result<String> {
+    let parsed = Url::parse(url).context("invalid model provider base_url")?;
+    let local = match parsed.host() {
+        Some(Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(Host::Ipv6(addr)) => addr.is_loopback(),
+        Some(Host::Domain("localhost")) => true,
+        _ => false,
+    };
+    ensure!(
+        parsed.scheme() == "https" || (parsed.scheme() == "http" && local),
+        "provider requires https or loopback http"
+    );
+    ensure!(
+        parsed.host().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none(),
+        "invalid provider URL"
+    );
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+impl Settings {
+    pub fn load(home: &Path, root: &Path, params: Value) -> Result<Self> {
+        let init: Init = serde_json::from_value(params)?;
+        let mut c = get_config(home)?;
+        if let Some(profile) = init.profile {
+            let values = c["profiles"][&profile]
+                .as_object()
+                .context("unknown profile")?
+                .clone();
+            c.as_object_mut().context("invalid config")?.extend(values);
+        }
+        for item in init.overrides {
+            apply_override(&mut c, &item)?;
+        }
+        let name = init
+            .provider
+            .as_deref()
+            .or_else(|| c["model_provider"].as_str())
+            .unwrap_or("openai");
+        let p = &c["model_providers"][name];
+        let (base_url, key_env) = if name == "openai" {
+            ensure!(
+                p.is_null() && c["openai_base_url"].is_null(),
+                "use a named model_provider and its own env_key for a custom endpoint"
+            );
+            (None, None)
+        } else {
+            ensure!(
+                p["wire_api"].as_str().unwrap_or("responses") == "responses",
+                "only wire_api=responses is supported"
+            );
+            ensure!(
+                !p["requires_openai_auth"].as_bool().unwrap_or(false),
+                "custom endpoints cannot use ChatGPT credentials"
+            );
+            let url = endpoint(
+                p["base_url"]
+                    .as_str()
+                    .context("missing provider base_url")?,
+            )?;
+            let key = p["env_key"].as_str().map(String::from);
+            if let Some(k) = key.as_deref() {
+                ensure!(
+                    !k.is_empty() && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                    "invalid provider env_key"
+                );
+                ensure!(
+                    k != "CODEX_ACCESS_TOKEN",
+                    "custom endpoints cannot use Codex access tokens"
+                );
+            }
+            (Some(url), key)
+        };
+        let sandbox = match init.sandbox {
+            Some(mode) => mode,
+            None if c["sandbox_mode"].is_null() => Sandbox::ReadOnly,
+            None => {
+                serde_json::from_value(c["sandbox_mode"].clone()).context("invalid sandbox_mode")?
+            }
+        };
+        let approval = init
+            .approval
+            .as_deref()
+            .or_else(|| c["approval_policy"].as_str())
+            .unwrap_or(if init.interactive {
+                "on-request"
+            } else {
+                "never"
+            });
+        ensure!(
+            matches!(
+                approval,
+                "never" | "on-request" | "on-failure" | "untrusted"
+            ),
+            "unsupported approval policy"
+        );
+        if !c["default_permissions"].is_null() && init.sandbox.is_none() {
+            bail!("named permission profiles require an explicit --sandbox in this port");
+        }
+        let trusted = c["projects"][root.to_string_lossy().as_ref()]["trust_level"].as_str()
+            == Some("trusted");
+        let public = json!({
+            "root":root, "home":home, "trusted":trusted,
+            "model":c["model"], "provider":name, "effort":c["model_reasoning_effort"],
+            "verbosity":c["model_verbosity"], "web_search":c["web_search"],
+            "personality":c["personality"], "reasoning_summary":c["model_reasoning_summary"],
+            "sandbox":sandbox, "approval":approval,
+            "instructions":c["developer_instructions"], "compact_prompt":c["compact_prompt"],
+            "model_context_window":c["model_context_window"], "model_auto_compact_token_limit":c["model_auto_compact_token_limit"],
+            "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
+            "stream_retries":p["stream_max_retries"].as_u64().unwrap_or(5).min(10),
+            "features":c["features"], "history":c["history"]["persistence"],
+            "mcp_servers":c["mcp_servers"].as_object().map(|x| x.keys().collect::<Vec<_>>()),
+            "shell":env::var("SHELL").ok().filter(|s| matches!(s.as_str(),"/bin/bash"|"/bin/sh"|"/usr/bin/bash"|"/bin/zsh"|"/usr/bin/zsh")).unwrap_or_else(|| "/bin/bash".into()),
+        });
+        let http = reqwest::Client::builder()
+            .user_agent(concat!(
+                "cordiact/",
+                env!("CARGO_PKG_VERSION"),
+                " (Linux; Codex 0.180.0 port)"
+            ))
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            public,
+            endpoint: base_url,
+            key_env,
+            sandbox,
+            policy: rules(home)?,
+            http,
+            can_prompt: init.interactive && approval != "never",
+            retries: p["request_max_retries"].as_u64().unwrap_or(4).min(10),
+            idle_ms: p["stream_idle_timeout_ms"]
+                .as_u64()
+                .unwrap_or(300_000)
+                .clamp(250, 3_600_000),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn endpoint_validation() {
+        for url in [
+            "http://127.0.0.1:8900/v1",
+            "http://[::1]/v1/",
+            "https://example.com/v1",
+        ] {
+            assert!(endpoint(url).is_ok());
+        }
+        for url in [
+            "http://example.com",
+            "https://key@example.com",
+            "file:///path",
+            "https://example.com?key=bad",
+        ] {
+            assert!(endpoint(url).is_err());
+        }
+    }
+    #[test]
+    fn overrides() -> Result<()> {
+        let mut settings = json!({});
+        apply_override(&mut settings, "features.flag=true")?;
+        apply_override(&mut settings, "model=gpt-5.5")?;
+        assert_eq!(
+            settings,
+            json!({"features":{"flag":true},"model":"gpt-5.5"})
+        );
+        Ok(())
+    }
+}

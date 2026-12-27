@@ -1,0 +1,229 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/cli/src/login.rs and
+// codex-rs/codex-api/src/endpoint/responses.rs (Apache-2.0).
+use crate::{Host, Reply, config::Settings};
+use anyhow::{Context, Result, bail, ensure};
+use codex_api::{
+    ApiError, AuthError, AuthProvider, Compression, Provider, ReqwestTransport, ResponseEvent,
+    ResponsesClient, RetryConfig,
+};
+use codex_http_client::{HttpClientFactory, OutboundProxyPolicy, TransportError};
+use codex_login::{self as login, AuthCredentialsStoreMode, AuthManager, AuthRouteConfig};
+use futures::StreamExt;
+use http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+use serde_json::{Value, json};
+use std::{env, path::Path, sync::Arc, time::Duration};
+
+const FILE: AuthCredentialsStoreMode = AuthCredentialsStoreMode::File;
+
+fn route() -> AuthRouteConfig {
+    AuthRouteConfig::from_http_client_factory(HttpClientFactory::new(
+        OutboundProxyPolicy::ReqwestDefault,
+    ))
+}
+
+async fn manager(home: &Path) -> Arc<AuthManager> {
+    AuthManager::shared(
+        home.into(),
+        true,
+        FILE,
+        None,
+        None,
+        Default::default(),
+        route(),
+    )
+    .await
+}
+
+pub async fn status(home: &Path) -> Result<Value> {
+    let mode = if login::read_openai_api_key_from_env().is_some() {
+        Some("api_key")
+    } else {
+        manager(home).await.auth().await.map(|a| {
+            if a.is_chatgpt_auth() {
+                "chatgpt"
+            } else {
+                "api_key"
+            }
+        })
+    };
+    Ok(json!({"mode":mode}))
+}
+
+pub async fn login(home: &Path, params: Value, reply: &Reply) -> Result<Value> {
+    let options = login::ServerOptions::new(
+        home.into(),
+        login::CLIENT_ID.to_string(),
+        None,
+        FILE,
+        Default::default(),
+        route(),
+    );
+    match params["mode"].as_str() {
+        Some("api_key") => {
+            let key = params["key"].as_str().context("missing key")?.trim();
+            ensure!(
+                !key.is_empty() && !key.chars().any(char::is_whitespace),
+                "invalid API key"
+            );
+            login::login_with_api_key(home, key, FILE, Default::default())?;
+        }
+        Some("browser") => {
+            let server = login::run_login_server(options)?;
+            reply
+                .event(json!({"type":"browser", "url":server.auth_url}))
+                .await?;
+            server.block_until_done().await?;
+        }
+        Some("device") => {
+            let code = login::request_device_code(&options).await?;
+            reply
+                .event(json!({"type":"device", "url":code.verification_url, "code":code.user_code}))
+                .await?;
+            login::complete_device_code_login(options, code).await?;
+        }
+        _ => bail!("invalid login method"),
+    }
+    Ok(Value::Null)
+}
+
+pub async fn logout(home: &Path) -> Result<Value> {
+    Ok(json!({"removed":manager(home).await.logout_with_revoke().await?}))
+}
+
+struct Headers(HeaderMap);
+impl AuthProvider for Headers {
+    fn add_auth_headers(&self, headers: &mut HeaderMap) -> std::result::Result<(), AuthError> {
+        headers.extend(self.0.clone());
+        Ok(())
+    }
+}
+
+fn bearer(headers: &mut HeaderMap, key: &str) -> Result<()> {
+    let mut value =
+        HeaderValue::from_str(&format!("Bearer {key}")).context("invalid bearer credential")?;
+    value.set_sensitive(true);
+    headers.insert(AUTHORIZATION, value);
+    Ok(())
+}
+
+// Only the built-in routes can resolve login state. Never copy a signed request
+// or a ChatGPT account header to a third-party deployment, including redirects.
+async fn authorize(home: &Path, config: &Settings) -> Result<(String, Headers)> {
+    let mut headers = HeaderMap::new();
+    if let Some(url) = &config.endpoint {
+        if let Some(key) = &config.key_env {
+            let value =
+                env::var(key).with_context(|| format!("set {key} for the selected provider"))?;
+            ensure!(!value.is_empty(), "provider key is empty");
+            bearer(&mut headers, &value)?;
+        }
+        return Ok((url.clone(), Headers(headers)));
+    }
+    let mut url = "https://api.openai.com/v1";
+    if let Some(key) = login::read_openai_api_key_from_env() {
+        bearer(&mut headers, &key)?;
+    } else {
+        let auth = manager(home)
+            .await
+            .auth()
+            .await
+            .context("run cordiact login or set OPENAI_API_KEY")?;
+        bearer(&mut headers, &auth.get_token()?)?;
+        if auth.is_chatgpt_auth() {
+            url = "https://chatgpt.com/backend-api/codex";
+            if let Some(id) = auth.get_account_id() {
+                headers.insert("chatgpt-account-id", HeaderValue::from_str(&id)?);
+            }
+        }
+    }
+    headers.insert("originator", HeaderValue::from_static("cordiact"));
+    Ok((url.to_owned(), Headers(headers)))
+}
+
+// Avoid passing HTTP bodies, request metadata and credentials back to the client.
+fn translate(err: ApiError) -> anyhow::Error {
+    match err {
+        ApiError::Transport(TransportError::Http { status, .. }) | ApiError::Api { status, .. } => {
+            anyhow::anyhow!("Responses HTTP {status}")
+        }
+        ApiError::Transport(
+            TransportError::Timeout | TransportError::Connection(_) | TransportError::Network(_),
+        )
+        | ApiError::Stream(_)
+        | ApiError::Retryable { .. } => anyhow::anyhow!("Responses stream disconnected"),
+        ApiError::Transport(_) => anyhow::anyhow!("Responses transport failed"),
+        ApiError::ContextWindowExceeded => anyhow::anyhow!("context window exceeded"),
+        e => anyhow::anyhow!("{}", e.to_string().chars().take(768).collect::<String>()),
+    }
+}
+
+pub async fn stream(host: &Host, config: &Settings, body: Value, reply: &Reply) -> Result<Value> {
+    ensure!(
+        body["stream"] == true && body["store"] == false && body["input"].is_array(),
+        "invalid Responses request"
+    );
+    let (base_url, auth) = authorize(&host.home, config).await?;
+    let provider = Provider {
+        name: config.public["provider"]
+            .as_str()
+            .unwrap_or("openai")
+            .into(),
+        base_url,
+        query_params: None,
+        headers: HeaderMap::new(),
+        retry: RetryConfig {
+            max_attempts: config.retries,
+            base_delay: Duration::from_millis(200),
+            retry_429: false,
+            retry_5xx: true,
+            retry_transport: true,
+        },
+        stream_idle_timeout: Duration::from_millis(config.idle_ms),
+    };
+    let client = ResponsesClient::new(
+        ReqwestTransport::new(config.http.clone()),
+        provider,
+        Arc::new(auth),
+    );
+    let mut headers = HeaderMap::new();
+    if let Some(session) = body["prompt_cache_key"].as_str() {
+        headers.insert("session_id", HeaderValue::from_str(session)?);
+    }
+    let mut stream = client
+        .stream(body, headers, Compression::None, None)
+        .await
+        .map_err(translate)?;
+    while let Some(event) = stream.next().await {
+        let event = match event.map_err(translate)? {
+            ResponseEvent::Created { response_id } => json!({"type":"created", "id":response_id}),
+            ResponseEvent::ServerModel(model) => json!({"type":"model", "model":model}),
+            ResponseEvent::OutputItemAdded(item) => {
+                json!({"type":"added", "kind":serde_json::to_value(item)?["type"]})
+            }
+            ResponseEvent::OutputTextDelta(delta) => json!({"type":"delta", "text":delta}),
+            ResponseEvent::OutputItemDone(item) => {
+                let mut item = serde_json::to_value(item)?;
+                if item["type"] == "reasoning"
+                    && let Some(map) = item.as_object_mut()
+                {
+                    map.remove("content");
+                }
+                json!({"type":"item","item":item})
+            }
+            ResponseEvent::Completed {
+                response_id,
+                token_usage,
+                interrupted,
+                end_turn,
+                ..
+            } => {
+                ensure!(!interrupted, "Responses interrupted by provider");
+                return Ok(json!({"id":response_id, "usage":token_usage, "end_turn":end_turn}));
+            }
+            // The UI renders completed summaries. Raw reasoning is never an event.
+            _ => continue,
+        };
+        reply.event(event).await?;
+    }
+    bail!("Responses stream disconnected")
+}

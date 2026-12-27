@@ -1,0 +1,343 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/exec/src/lib.rs,
+// cli/src/main.rs and tui/src/app.rs (Apache-2.0).
+import { constants } from "node:fs";
+import { open, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  Agent,
+  appHome,
+  assets,
+  errorText,
+  listSessions,
+  object,
+  reviewContext,
+  reviewRequest,
+  System,
+  type Resume,
+  type SessionOptions,
+  type Settings,
+} from "@cordiact/agent";
+import { parse, help, type Args } from "./args.ts";
+import { Terminal, safe } from "./terminal.ts";
+
+const print = (value: unknown) =>
+  process.stdout.write(
+    (typeof value === "string" ? value : JSON.stringify(value)) + "\n",
+  );
+async function stdin(max = 16 * 1024 * 1024) {
+  const parts: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const value = Buffer.from(chunk);
+    total += value.length;
+    if (total > max) throw Error("stdin is too large");
+    parts.push(value);
+  }
+  return Buffer.concat(parts).toString("utf8").trimEnd();
+}
+async function login(
+  system: System,
+  args: Args,
+  terminal: Terminal,
+  signal: AbortSignal,
+) {
+  if (args.command === "logout") {
+    const { removed } = await system.call<{ removed: boolean }>(
+      "logout",
+      {},
+      signal,
+    );
+    print(
+      args.v.json
+        ? { removed }
+        : removed
+          ? "已退出登录"
+          : "没有保存在此目录的登录信息",
+    );
+    return;
+  }
+  if (args.loginStatus) {
+    const { mode } = await system.call<{ mode: string | null }>(
+      "auth/status",
+      {},
+      signal,
+    );
+    print(args.v.json ? { mode } : mode ? "已登录 · " + mode : "未登录");
+    if (!mode) process.exitCode = 1;
+    return;
+  }
+  const mode = args.v["with-api-key"]
+    ? "api_key"
+    : args.v["device-auth"]
+      ? "device"
+      : "browser";
+  if (mode === "api_key" && process.stdin.isTTY)
+    throw Error("请通过标准输入传入 API 密钥");
+  const key = mode === "api_key" ? await stdin(8192) : undefined;
+  await system.call<null, { url: string; code?: string }>(
+    "login",
+    { mode, key },
+    signal,
+    (e) => {
+      terminal.notice(e.url + (e.code ? "\n设备代码  " + e.code : ""));
+    },
+  );
+  print(args.v.json ? { ok: true } : "登录成功");
+}
+async function inRepo(root: string) {
+  for (let d = root; ; d = dirname(d)) {
+    if (await stat(join(d, ".git")).catch(() => null)) return true;
+    if (dirname(d) === d) return false;
+  }
+}
+async function lastMessage(path: string, value: string) {
+  const file = await open(
+    path,
+    constants.O_WRONLY |
+      constants.O_CREAT |
+      constants.O_TRUNC |
+      constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    await file.writeFile(value);
+  } finally {
+    await file.close();
+  }
+}
+
+async function start(
+  args: Args,
+  system: System,
+  terminal: Terminal,
+  signal: AbortSignal,
+) {
+  const { v, command, init } = args;
+  if (command === "login" || command === "logout")
+    return login(system, args, terminal, signal);
+  const c = await system.call<Settings>("initialize", init, signal);
+  if (command === "sessions") {
+    const sessions = (await listSessions(c)).map((s) => ({
+      id: s.id,
+      title: s.title,
+      timestamp: s.timestamp,
+      model: s.model,
+    }));
+    if (v.json) print(sessions);
+    else
+      for (const s of sessions)
+        print(
+          safe(s.id + "  " + s.timestamp.slice(0, 16) + "  " + (s.title ?? "")),
+        );
+    return;
+  }
+  if (command === "doctor") {
+    const test = await system.call<{ exit_code: number; output: string }>(
+      "process/exec",
+      { argv: ["/usr/bin/printf", "ready"], yield_time_ms: 5000 },
+      signal,
+    );
+    const ready = test.exit_code === 0 && test.output === "ready";
+    const result = {
+      cordiact: assets.version,
+      codex: assets.codex,
+      upstream: assets.commit,
+      system: ready,
+      agent: "typescript",
+      sandbox: c.sandbox,
+      provider: c.provider,
+      root: c.root,
+      home: c.home,
+    };
+    if (v.json) print(result);
+    else
+      for (const [name, value] of Object.entries(result))
+        print(safe(name.padEnd(12) + value));
+    if (!ready) {
+      terminal.notice(test.output);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (v["output-schema"] && args.interactive)
+    throw Error("--output-schema 需要非交互模式");
+  const metaCommand = command === "plugins" || command === "skills";
+  if (
+    !args.interactive &&
+    !metaCommand &&
+    !v["skip-git-repo-check"] &&
+    !c.trusted &&
+    !(await inRepo(c.root))
+  ) {
+    throw Error(
+      "当前目录未受信任且不在 Git 仓库内。使用 --skip-git-repo-check 可在此目录执行。",
+    );
+  }
+  const options: SessionOptions = {
+    model: v.model ?? "",
+    effort: v.effort,
+    interactive: args.interactive,
+    ephemeral: metaCommand || !!v.ephemeral,
+    search: v.search ? "live" : undefined,
+    subagents: !v["no-subagents"],
+    maxSteps: args.maxSteps,
+    serviceTier: v["service-tier"],
+    schema: v["output-schema"]
+      ? object(JSON.parse(await readFile(v["output-schema"], "utf8")))
+      : undefined,
+  };
+  const settings = command === "review" ? reviewContext(c) : c;
+  const create = (resume?: Resume) =>
+    Agent.open({
+      system,
+      settings,
+      options,
+      interaction: metaCommand
+        ? {
+            event: () => {},
+            delta: () => {},
+            notice: () => {},
+            approve: async () => false,
+            ask: async () => undefined,
+          }
+        : terminal,
+      plugins: v.plugin,
+      resume,
+    });
+  let current = await create(args.resume);
+  try {
+    if (metaCommand) {
+      const rows =
+        command === "plugins"
+          ? current.state.plugins.ids()
+          : await current.skills();
+      if (v.json) print(rows);
+      else
+        for (const row of rows)
+          print(
+            safe(typeof row === "string" ? row : row.name + "  " + row.path),
+          );
+      return;
+    }
+    let prompt = args.positional;
+    if (prompt === "-" || (!args.interactive && !process.stdin.isTTY)) {
+      const extra = await stdin();
+      prompt =
+        prompt === "-" ? extra : [prompt, extra].filter(Boolean).join("\n\n");
+    }
+    if (command === "review")
+      prompt = reviewRequest({
+        base: v.base,
+        commit: v.commit,
+        title: v.title,
+        prompt,
+      });
+    if (!args.interactive) {
+      const answer = await current.run(prompt, v.image ?? [], signal);
+      if (!v.json) print(process.stdout.isTTY ? safe(answer) : answer);
+      if (v["output-last-message"])
+        await lastMessage(v["output-last-message"], answer);
+      return;
+    }
+    terminal.header(current);
+    let images = v.image ?? [];
+    for (;;) {
+      const input =
+        prompt || (await terminal.input("\n" + terminal.accent("  › ")));
+      prompt = "";
+      if (input === undefined || ["/exit", "/quit"].includes(input.trim()))
+        break;
+      if (!input.trim()) continue;
+      const cancel = new AbortController();
+      const stop = () => cancel.abort();
+      process.on("SIGINT", stop);
+      const active = AbortSignal.any([signal, cancel.signal]);
+      try {
+        if (
+          input.trim() === "/new" ||
+          input.trim() === "/fork" ||
+          input.startsWith("/resume ")
+        ) {
+          const fork = input.trim() === "/fork";
+          const resume =
+            input.trim() === "/new"
+              ? undefined
+              : { id: fork ? current.id : input.slice(8).trim(), fork };
+          const prev = current;
+          current = await create(resume);
+          await prev.close();
+          terminal.header(current);
+          continue;
+        }
+        const request = input.startsWith("/")
+          ? await terminal.command(current, input, active)
+          : input;
+        if (!request) continue;
+        const answer = await current.run(request, images, active);
+        if (v["output-last-message"])
+          await lastMessage(v["output-last-message"], answer);
+      } catch (e) {
+        if (!cancel.signal.aborted) terminal.failure(e);
+      } finally {
+        process.off("SIGINT", stop);
+        images = [];
+      }
+      if (signal.aborted) break;
+    }
+    if (!options.ephemeral)
+      terminal.notice("继续此会话  cordiact resume " + current.id);
+  } finally {
+    await current.close();
+  }
+}
+
+async function main() {
+  const args = parse(process.argv.slice(2));
+  if (args.v.help || args.command === "help") {
+    print(help);
+    return;
+  }
+  if (args.v.version) {
+    print(Agent.version());
+    return;
+  }
+  if (args.command === "models") {
+    const rows = assets.models
+      .filter((m) => m.visibility === "list")
+      .map((m) => ({
+        id: m.slug,
+        name: m.display_name,
+        effort: m.default_reasoning_level,
+        context_window: m.context_window,
+        tool_mode: m.tool_mode ?? "direct",
+      }));
+    if (args.v.json) print(rows);
+    else
+      for (const m of rows)
+        print(m.id.padEnd(24) + m.effort.padEnd(10) + m.context_window);
+    return;
+  }
+  const binary = process.env.CORDIACT_SYSTEM;
+  if (!binary) throw Error("请通过 cordiact 启动程序运行");
+  args.root = await realpath(args.root);
+  const terminal = new Terminal(args);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (!args.interactive) process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+  const system = new System(binary, args.root, appHome());
+  try {
+    await start(args, system, terminal, controller.signal);
+  } catch (e) {
+    if (!terminal.reported) throw e;
+    process.exitCode = controller.signal.aborted ? 130 : 1;
+  } finally {
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
+    await system.close();
+  }
+}
+main().catch((e) => {
+  process.stderr.write("cordiact: " + safe(errorText(e)) + "\n");
+  process.exitCode = e?.name === "AbortError" ? 130 : 1;
+});

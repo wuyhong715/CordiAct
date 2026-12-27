@@ -1,0 +1,33 @@
+[package]
+name = "cordiactd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+codex-arg0 = { path = "../../.upstream/codex-rs/arg0" }
+codex-apply-patch = { path = "../../.upstream/codex-rs/apply-patch" }
+codex-sandboxing = { path = "../../.upstream/codex-rs/sandboxing" }
+codex-protocol = { path = "../../.upstream/codex-rs/protocol" }
+codex-login = { path = "../../.upstream/codex-rs/login" }
+codex-utils-absolute-path = { path = "../../.upstream/codex-rs/utils/absolute-path" }
+codex-utils-path-uri = { path = "../../.upstream/codex-rs/utils/path-uri" }
+codex-utils-pty = { path = "../../.upstream/codex-rs/utils/pty" }
+codex-shell-command = { path = "../../.upstream/codex-rs/shell-command" }
+codex-api = { path = "../../.upstream/codex-rs/codex-api" }
+codex-utils-image = { path = "../../.upstream/codex-rs/utils/image" }
+reqwest = { version = "0.12", default-features = false }
+codex-http-client = { path = "../../.upstream/codex-rs/http-client" }
+codex-execpolicy = { path = "../../.upstream/codex-rs/execpolicy" }
+futures = "0.3"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "io-std", "process", "signal", "sync", "time"] }
+tokio-util = "0.7"
+toml = "0.9"
+url = "2"

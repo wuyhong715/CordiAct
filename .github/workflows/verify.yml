@@ -1,8 +1,8 @@
-name: Verify Linux
+name: Codex port
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'port/**']
   pull_request:
   workflow_dispatch:
 
@@ -25,25 +25,31 @@ jobs:
           - runner: ubuntu-24.04-arm
             machine: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 65
+    timeout-minutes: 110
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_JOBS: 3
       CORDIACT_BIN: ${{ github.workspace }}/target/release
-      CORDIACT_DEV_DIST: ${{ github.workspace }}/dist
       CORDIACT_NODE_DIR: ${{ github.workspace }}/../runtime-node
+      CODEX_ORACLE: ${{ github.workspace }}/../reference/codex
+      CORDIACT_BWRAP: ${{ github.workspace }}/../reference/bwrap
       RUSTUP_TOOLCHAIN: "1.101.0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install X11 test dependencies
+      - name: Verify Codex source and reference executables
         run: |
           test "$(uname -m)" = "${{ matrix.machine }}"
-          sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y bubblewrap xvfb xterm xauth xdotool x11-apps x11-utils icewm fonts-dejavu-core fonts-wqy-microhei libxkbcommon-x11-0 libxi6 libx11-xcb1 libxcursor1 libxrandr2
-      - name: Prepare Node and Rust
+          python3 scripts/upstream.py
+          python3 scripts/reference.py "$(dirname "$CODEX_ORACLE")"
+          echo "CODEX_BWRAP_SHA256=$(sha256sum "$CORDIACT_BWRAP" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "STABLE_GIT_COMMIT=$(python3 -c 'import json;print(json.load(open("upstream/codex/release.json"))["commit"])')" >> "$GITHUB_ENV"
+      - name: Prepare Linux, Node and Rust
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y bubblewrap
           bash scripts/node.sh "$CORDIACT_NODE_DIR"
           export PATH="$CORDIACT_NODE_DIR/bin:$PATH"
           echo "$CORDIACT_NODE_DIR/bin" >> "$GITHUB_PATH"
@@ -51,94 +57,75 @@ jobs:
           npm install --global --ignore-scripts --no-audit --no-fund pnpm@11.28.5
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
           rustc -Vv
-          cargo -V
           pnpm -v
-      - name: Cache locked Rust dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore system dependencies
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
-            target/release
-          key: linux-bookworm-${{ matrix.machine }}-1.101.0-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: linux-bookworm-${{ matrix.machine }}-1.101.0-
-      - name: TypeScript and a repository-external plugin
+            ~/.cargo/git
+            target/release/build
+          key: codex-port-v1-${{ matrix.machine }}-1.101.0-${{ hashFiles('Cargo.lock', 'upstream/codex/release.json', 'tests/bookworm.Dockerfile') }}
+          restore-keys: codex-port-v1-${{ matrix.machine }}-1.101.0-
+      - name: Audit Rust boundaries and format
         run: |
-          pnpm install --frozen-lockfile --ignore-scripts
-          pnpm exec prettier --check 'packages/**/*.ts' 'packages/sdk/starter/*.{mts,mjs}' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore
-          pnpm check
-          pnpm build
-          pnpm test
-          pnpm run pack:example
-      - name: Rust format, lint, tests and release binaries on Debian 12
-        run: |
-          cargo fmt --all --check
+          rustfmt --edition 2024 --check crates/launcher/src/main.rs crates/system/src/main.rs
           cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+          cargo tree --locked -p cordiactd --prefix none > "$RUNNER_TEMP/tree"
+          if grep -E '^(codex-core|codex-tui|codex-app-server|codex-cli|codex-exec|v8) ' "$RUNNER_TEMP/tree"; then exit 1; fi
           docker build -t cordiact-bookworm - < tests/bookworm.Dockerfile
+      - name: Offline Debian 12 build, tests and Clippy
+        run: |
           mkdir -p target
           docker run --rm --init --network none --user "$(id -u):$(id -g)" \
             --cap-drop ALL --security-opt=no-new-privileges \
-            -e CARGO_BUILD_JOBS -e CARGO_TERM_COLOR \
+            -e CARGO_BUILD_JOBS -e CARGO_TERM_COLOR -e STABLE_GIT_COMMIT -e CODEX_BWRAP_SHA256 \
             -v "$(rustc --print sysroot):/opt/rust:ro" \
-            -v "$HOME/.cargo/registry:/registry" \
+            -v "$HOME/.cargo/registry:/registry" -v "$HOME/.cargo/git:/git" \
             -v "$PWD:/suite:ro" -v "$PWD/target:/suite/target" \
             cordiact-bookworm bash -euc '
               mkdir -p "$HOME/.cargo"
               ln -s /registry "$HOME/.cargo/registry"
+              ln -s /git "$HOME/.cargo/git"
               getconf GNU_LIBC_VERSION
-              python3 scripts/xkb.py
               rustc -vV
-              cargo clippy --release --frozen --workspace --all-targets -- -D warnings
-              cargo test --release --frozen --workspace
               cargo build --release --frozen --workspace
+              cargo test --release --frozen --workspace
+              cargo clippy --release --frozen --workspace --all-targets --no-deps -- -D warnings
             '
-      - name: Agent, approvals, interruption, API streaming and local MCP
+          cp "$CORDIACT_BWRAP" "$CORDIACT_BIN/bwrap"
+      - name: Save system dependencies
+        if: always() && steps.cache.outputs.cache-hit != 'true' && hashFiles('target/release/build/**/fingerprint/lib-codex_protocol.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release/build
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: TypeScript client and plugins
         run: |
-          python3 tests/wire.py
-          python3 tests/sessions.py
-          python3 tests/models.py
-      - name: Permission presets, kernel sandbox, independent review and fail-closed behavior
-        run: |
-          "$CORDIACT_BIN/cordiact" doctor --json
-          python3 tests/permissions.py
-      - name: Long-term memory and concurrent agent teams
-        run: python3 tests/collaboration.py
-      - name: Native PTY and X11 clients
-        run: |
-          python3 tests/terminal.py
-          xvfb-run -a -s "-screen 0 1024x640x24" python3 tests/native.py
-          xvfb-run -a -s "-screen 0 640x480x24" python3 tests/compact.py
-          xvfb-run -a -s "-screen 0 1024x640x24" python3 tests/desktop.py
-      - name: Package and validate the offline distribution
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm exec prettier --check 'packages/**/*.ts' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore
+          pnpm check
+          pnpm build
+          pnpm test
+      - name: Compare local Responses, tools and JSONL to the official release
+        run: python3 tests/parity.py
+      - name: Exercise sandbox, authentication, sessions, cancellation and interactive CLI
+        run: python3 tests/integration.py
+      - name: Assemble, verify and test offline installation
         run: |
           python3 scripts/distribute.py
           python3 tests/install.py
-      - name: Install and run the same offline package on Debian 12
-        run: |
-          docker run --rm --init --network none --user "$(id -u):$(id -g)" \
-            --cap-drop ALL --security-opt=no-new-privileges \
-            -v "$PWD/tests:/suite/tests:ro" -v "$PWD/artifacts:/suite/artifacts:ro" \
-            cordiact-bookworm python3 tests/install.py
-      - name: Test installed package and upstream cordi in Debian 13 with no network
+      - name: Run the installed ARM64 client in a network-isolated Debian 13 userland
         if: matrix.machine == 'aarch64'
-        env:
-          CORDIHOST_COMMIT: 82559008aab79d7808d1ab4bc0ef7d8249c8ec5c
         run: |
-          # Only the public upstream CLI is compiled in CI. No Android code
-          # or third-party client is included in the CordiAct distribution.
-          curl --fail --silent --show-error --retry 3 --proto '=https' \
-            "https://raw.githubusercontent.com/wuyhong715/CordiHost/$CORDIHOST_COMMIT/guest/cli/cordi.c" \
-            -o "$RUNNER_TEMP/cordi.c"
-          echo "16f8d36f3de9dcbfd85a6076455ff90ff2aaf8a8c8801b0eedb57f83a8489134  $RUNNER_TEMP/cordi.c" | sha256sum -c -
-          cc -std=c17 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/cordi" "$RUNNER_TEMP/cordi.c"
           docker build -t cordiact-guest - < tests/guest.Dockerfile
-          mkdir -p artifacts/screens/debian13
-          sudo chown 1000:1000 artifacts/screens/debian13
           docker run --rm --init --network none --cap-drop ALL --security-opt=no-new-privileges \
             --memory=1536m --memory-swap=1536m \
-            -v "$RUNNER_TEMP/cordi:/usr/local/bin/cordi:ro" \
-            -v "$PWD/tests:/suite/tests:ro" -v "$PWD/examples/blank-lines:/suite/examples/blank-lines:ro" \
-            -v "$PWD/artifacts/linux-aarch64:/volumes:ro" \
-            -v "$PWD/artifacts/screens/debian13:/evidence" cordiact-guest
+            -v "$PWD/tests:/suite/tests:ro" -v "$PWD/artifacts/linux-aarch64:/volumes:ro" cordiact-guest
       - name: Upload offline Linux volumes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -146,12 +133,3 @@ jobs:
           path: artifacts/linux-${{ matrix.machine }}/
           compression-level: 0
           if-no-files-found: error
-      - name: Upload local test evidence and npm archives
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: SDK-and-native-evidence-${{ matrix.machine }}
-          path: |
-            artifacts/screens/
-            artifacts/*.tgz
-          if-no-files-found: ignore

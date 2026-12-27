@@ -1,15 +1,15 @@
 {
   "name": "cordiact-workspace",
+  "version": "0.3.0-alpha.1",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {"node": ">=26.13.1 <27"},
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "tsc --project packages/sdk && tsc --project packages/testkit && node scripts/build.mjs",
-    "pack:example": "node scripts/external.mjs",
+    "build": "node scripts/build.mjs",
     "test": "vitest run --maxWorkers=1",
-    "format": "prettier --write 'packages/**/*.ts' 'packages/sdk/starter/*.{mts,mjs}' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore"
+    "format": "prettier --write 'packages/**/*.ts' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

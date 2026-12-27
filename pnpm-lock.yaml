@@ -24,15 +24,6 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))
 
-  examples/test-first:
-    devDependencies:
-      '@cordiact/sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk
-      '@cordiact/testkit':
-        specifier: workspace:*
-        version: link:../../packages/testkit
-
   packages/agent:
     dependencies:
       '@cordiact/sdk':
@@ -41,21 +32,26 @@ importers:
       '@deepseek-ai/cordis':
         specifier: 4.3.0
         version: 4.3.0
+      '@jitl/quickjs-singlefile-cjs-release-sync':
+        specifier: 0.32.0
+        version: 0.32.0
+      quickjs-emscripten-core:
+        specifier: 0.32.0
+        version: 0.32.0
       yaml:
         specifier: 2.9.1
         version: 2.9.1
-    devDependencies:
-      '@cordiact/testkit':
+
+  packages/cli:
+    dependencies:
+      '@cordiact/agent':
         specifier: workspace:*
-        version: link:../testkit
-
-  packages/sdk: {}
-
-  packages/testkit:
-    devDependencies:
+        version: link:../agent
       '@cordiact/sdk':
         specifier: workspace:*
         version: link:../sdk
+
+  packages/sdk: {}
 
 packages:
 
@@ -229,6 +225,12 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@jitl/quickjs-ffi-types@0.32.0':
+    resolution: {integrity: sha512-v9T+GQpmk43VDJ7d72sf0Nexhk+ArvtUihW27dy7lqAl0zBObFKtSBBIm5RBjwIhE8VwsPPm9PNuvPvNqLWUEg==}
+
+  '@jitl/quickjs-singlefile-cjs-release-sync@0.32.0':
+    resolution: {integrity: sha512-NjUUcw26PoeJHND6nmflAH8nIvAJvxJ2qkSPi95wfiBqPim80GtcdWommroiWb8hh1/7fVettEwodAsGt2Mrsg==}
 
   '@jridgewell/resolve-uri@3.1.3':
     resolution: {integrity: sha512-lhTtjtoEArWBjismtfS761S9Hlyn+nIZqOZVYoZ1Xn82PMNMVnk+jj/NhC4fAXGTs7ydONcJiR5vyQBTMDu27g==}
@@ -651,6 +653,9 @@ packages:
     engines: {node: '>=14'}
     hasBin: true
 
+  quickjs-emscripten-core@0.32.0:
+    resolution: {integrity: sha512-QFnPfjFey8EqknSrSxe1hZrf1/8z7/6s1QzGOmKo6++02r7QRRX7ZoyNaZh7JuVjWsVW87KnQrbZqnHkOAzUyg==}
+
   rolldown@1.6.0:
     resolution: {integrity: sha512-H0C5vEUKNnSf+RE2ZAx4VHMOX8taWVXwTaQTXVvluKxJyew/IBeyK+WzAIobk4CkV7RGkxb43SVnggpsk4O3MQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -863,6 +868,12 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@jitl/quickjs-ffi-types@0.32.0': {}
+
+  '@jitl/quickjs-singlefile-cjs-release-sync@0.32.0':
+    dependencies:
+      '@jitl/quickjs-ffi-types': 0.32.0
 
   '@jridgewell/resolve-uri@3.1.3': {}
 
@@ -1137,6 +1148,10 @@ snapshots:
       source-map-js: 1.3.0
 
   prettier@3.10.3: {}
+
+  quickjs-emscripten-core@0.32.0:
+    dependencies:
+      '@jitl/quickjs-ffi-types': 0.32.0
 
   rolldown@1.6.0:
     dependencies:

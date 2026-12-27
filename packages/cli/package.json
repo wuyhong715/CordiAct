@@ -1,0 +1,9 @@
+{
+  "name": "@cordiact/cli",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cordiact/agent": "workspace:*",
+    "@cordiact/sdk": "workspace:*"
+  }
+}

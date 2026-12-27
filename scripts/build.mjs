@@ -1,47 +1,85 @@
+// Assemble the release catalog directly from the pinned source. No installed
+// Codex binary, user configuration or local credentials enter the distribution.
 import { build } from "esbuild";
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
-import { Registry } from "../packages/agent/src/registry.ts";
-import { defaults } from "../packages/agent/src/builtin.ts";
-
-const options = {
-  bundle: true,
-  format: "esm",
-  target: "node26",
-  platform: "node",
-  legalComments: "linked",
-  metafile: true,
-};
-// The YAML distribution uses Node's built-in process and buffer modules from CJS.
-const banner = {
-  js: "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);",
-};
-const result = await build({
-  ...options,
-  banner,
-  entryPoints: ["packages/agent/src/main.ts"],
-  outfile: "dist/agent.mjs",
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+const root = fileURLToPath(new URL("../", import.meta.url));
+process.chdir(root);
+execFileSync("python3", ["scripts/upstream.py", "--check"], {
+  stdio: "inherit",
 });
-await writeFile(
-  "dist/agent.meta.json",
-  JSON.stringify(result.metafile, null, 2),
-);
-await build({
-  ...options,
-  entryPoints: ["examples/test-first/index.ts"],
-  outfile: "examples/test-first/plugin.mjs",
-});
-const registry = await Registry.assemble(defaults);
-await writeFile(
-  "dist/catalog.json",
-  JSON.stringify(registry.catalog(), null, 2),
-);
-await registry.dispose();
-for (const folder of [
-  "packages/sdk",
-  "packages/sdk/starter",
-  "packages/testkit",
-  "examples/test-first",
+const read = (path) => readFile(path, "utf8");
+const upstream = (path) => read(join(".upstream/codex-rs", path));
+const lock = JSON.parse(await read("upstream/codex/release.json"));
+const tools = JSON.parse(await read("upstream/codex/tools.json"));
+const grammar = await upstream("core/assets/tools/apply_patch.lark");
+if (
+  tools.direct.find((t) => t.name === "apply_patch").format.definition !==
+  grammar
+)
+  throw Error("apply_patch grammar differs from the pinned revision");
+const prompts = {};
+for (const name of [
+  "compact/prompt",
+  "compact/summary_prefix",
+  "review/rubric",
+  ..."read_only workspace_write danger_full_access"
+    .split(" ")
+    .map((x) => "permissions/sandbox_mode/" + x),
+  ..."never never_full_access on_request unless_trusted"
+    .split(" ")
+    .map((x) => "permissions/approval_policy/" + x),
 ]) {
-  await mkdir(folder, { recursive: true });
-  await copyFile("LICENSE", folder + "/LICENSE");
+  prompts[name] = await upstream("prompts/templates/" + name + ".md");
 }
+prompts.default = await upstream("models-manager/prompt.md");
+const { models } = JSON.parse(await upstream("models-manager/models.json"));
+const client = JSON.parse(await read("package.json"));
+const data = {
+  version: client.version,
+  codex: lock.version,
+  commit: lock.commit,
+  tools,
+  prompts,
+  models,
+};
+await mkdir("dist", { recursive: true });
+const assets = JSON.stringify(data);
+await writeFile("dist/codex.json", assets);
+const helpers = await Promise.all(
+  ["settled", "content"].map((name) =>
+    upstream("code-mode-runtime/src/runtime/" + name + ".js"),
+  ),
+);
+const result = await build({
+  define: { CODEX_CELL_HELPERS: JSON.stringify(helpers.join("\n")) },
+  entryPoints: {
+    cli: "packages/cli/src/main.ts",
+    cell: "packages/agent/src/tools/worker.ts",
+  },
+  outdir: "dist",
+  outExtension: { ".js": ".mjs" },
+  bundle: true,
+  platform: "node",
+  target: "node26",
+  format: "esm",
+  metafile: true,
+  legalComments: "linked",
+  charset: "utf8",
+  banner: {
+    js: "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);",
+  },
+});
+await writeFile("dist/bundle.meta.json", JSON.stringify(result.metafile));
+const external = Object.values(result.metafile.outputs).flatMap((o) =>
+  o.imports.filter((i) => i.external && !i.path.startsWith("node:")),
+);
+if (external.some((i) => !createBuiltinSet().has(i.path)))
+  throw Error("runtime npm dependency: " + JSON.stringify(external));
+function createBuiltinSet() {
+  return new Set(process.getBuiltinModule("module").builtinModules);
+}
+console.log("Codex catalog", createHash("sha256").update(assets).digest("hex"));

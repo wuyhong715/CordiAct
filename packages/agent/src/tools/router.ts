@@ -1,0 +1,257 @@
+// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/
+// router.rs, parallel.rs, and orchestrator.rs (Apache-2.0).
+import { assets, directSpec } from "../assets.ts";
+import { receipt } from "../loop/history.ts";
+import type { Turn } from "../turn.ts";
+import {
+  object,
+  string,
+  errorText,
+  type Call,
+  type Dict,
+  type InputItem,
+  type ToolResult,
+  type ToolSpec,
+} from "../types.ts";
+
+export interface Outcome {
+  output: ToolResult;
+  value?: unknown;
+  failed?: boolean;
+}
+export interface Invocation {
+  signal: AbortSignal;
+  callId: string;
+  nested: boolean;
+}
+export interface Definition {
+  spec: ToolSpec;
+  parallel?: boolean;
+  code?: boolean;
+  namespace?: string;
+  hidden?: boolean;
+  run: (input: unknown, invocation: Invocation) => Promise<Outcome>;
+  dispose?: () => void | Promise<void>;
+}
+
+// Consecutive readers may overlap. A queued writer forms a barrier for every
+// later call, including nested calls dispatched from independent code cells.
+export class Lane {
+  #tail: Promise<void> = Promise.resolve();
+  #readers: Promise<void>[] = [];
+  schedule<T>(parallel: boolean, fn: () => Promise<T>): Promise<T> {
+    if (!parallel || this.#readers.length >= 8) {
+      this.#tail = Promise.all([this.#tail, ...this.#readers]).then(() => {});
+      this.#readers = [];
+    }
+    const run = this.#tail.then(fn);
+    const done = run.then(
+      () => {},
+      () => {},
+    );
+    if (parallel) this.#readers.push(done);
+    else this.#tail = done;
+    return run;
+  }
+}
+export function functionSpec(
+  name: string,
+  description: string,
+  properties: Dict,
+  required: string[],
+): ToolSpec {
+  return {
+    type: "function",
+    name,
+    description,
+    strict: false,
+    parameters: {
+      type: "object",
+      properties,
+      required,
+      additionalProperties: false,
+    },
+  };
+}
+export class Router {
+  readonly turn: Turn;
+  readonly #all = new Map<string, Definition>();
+  readonly #lane = new Lane();
+  constructor(turn: Turn) {
+    this.turn = turn;
+    for (const def of turn.state.plugins.definitions(turn)) this.register(def);
+    for (const external of turn.state.plugins.external()) {
+      this.register({
+        spec: {
+          type: "function",
+          name: external.name,
+          description: external.description,
+          parameters: external.parameters,
+          strict: false,
+        },
+        parallel: external.readOnly === true,
+        run: async (input, inv) => {
+          const result = await external.run(object(input), {
+            threadId: turn.history.id,
+            cwd: turn.settings.root,
+            sandbox: turn.settings.sandbox,
+            signal: inv.signal,
+          });
+          return {
+            output:
+              typeof result === "string" ? result : JSON.stringify(result),
+            value: result,
+          };
+        },
+      });
+    }
+  }
+  register(def: Definition) {
+    const name = def.spec.name;
+    const key = def.namespace ? def.namespace + "." + name : name;
+    if (!key || this.#all.has(key)) throw Error("duplicate tool " + key);
+    this.#all.set(key, def);
+  }
+  nestedSpecs() {
+    return [...this.#all.values()]
+      .filter((t) => !t.code && !t.hidden)
+      .map((t) => t.spec);
+  }
+  specs(): ToolSpec[] {
+    if (this.turn.code) {
+      const namespaces = new Map<string, ToolSpec>();
+      for (const def of this.#all.values()) {
+        if (!def.code || !def.namespace || def.hidden) continue;
+        const ns = def.namespace;
+        if (!namespaces.has(ns)) {
+          const desc =
+            assets.tools.code.find((t) => t.name === ns)?.description ?? "";
+          namespaces.set(ns, {
+            type: "namespace",
+            name: ns,
+            description: desc,
+            tools: [],
+          });
+        }
+        const spec = structuredClone(def.spec);
+        if (spec.name === "exec")
+          spec.description = this.#codeDescription(spec.description ?? "");
+        namespaces.get(ns)!.tools!.push(spec);
+      }
+      return [...namespaces.values()];
+    }
+    const tools = this.nestedSpecs();
+    const mode =
+      this.turn.options.search ?? this.turn.settings.web_search ?? "cached";
+    if (mode !== "disabled")
+      tools.push({
+        ...directSpec("web_search"),
+        external_web_access: mode === "live",
+      });
+    return tools;
+  }
+  #codeDescription(original: string) {
+    const specs = this.nestedSpecs();
+    const byName = new Map(specs.map((s) => [s.name, s]));
+    const parts = original.split(/(?=^### `)/m);
+    const intro = parts
+      .shift()!
+      .replace(
+        "fresh V8 isolate",
+        "fresh, isolated QuickJS WebAssembly runtime",
+      )
+      .replace(/^.*(?:audio\(|generatedImage\().*\n/gm, "");
+    const blocks: string[] = [];
+    for (const part of parts) {
+      const name = part.match(/^### `([^`]+)`/)?.[1];
+      if (name && byName.delete(name)) blocks.push(part);
+    }
+    for (const [name, spec] of byName)
+      blocks.push(
+        "### `" +
+          name +
+          "`\n" +
+          spec.description +
+          "\nInput schema: " +
+          JSON.stringify(spec.parameters) +
+          "\n",
+      );
+    return intro + blocks.join("\n");
+  }
+  async nested(
+    name: string,
+    input: unknown,
+    callId: string,
+    signal: AbortSignal,
+  ) {
+    const def = this.#all.get(name);
+    if (!def || def.code || def.hidden)
+      throw Error("unsupported call: " + name);
+    const result = await this.#invoke(def, input, {
+      signal,
+      callId,
+      nested: true,
+    });
+    if (result.failed)
+      throw Error(
+        typeof result.output === "string" ? result.output : "tool failed",
+      );
+    return result.value ?? result.output;
+  }
+  #invoke(def: Definition, input: unknown, inv: Invocation): Promise<Outcome> {
+    const fn = () => {
+      inv.signal.throwIfAborted();
+      return def.run(input, inv);
+    };
+    // An orchestration cell awaits its own nested calls. It must not hold the lane.
+    if (def.code) return fn();
+    return this.#lane.schedule(def.parallel === true, fn);
+  }
+  async #one(call: Call): Promise<InputItem> {
+    const name = call.namespace ? call.namespace + "." + call.name : call.name;
+    const def = this.#all.get(name);
+    let output: ToolResult;
+    try {
+      if (
+        !def ||
+        !!def.code !== this.turn.code ||
+        def.hidden ||
+        (call.type === "custom_tool_call") !== (def.spec.type === "custom")
+      ) {
+        this.turn.item("item.completed", {
+          id: this.turn.next(),
+          type: "tool_call",
+          tool: call.name,
+        });
+        throw Error("unsupported call: " + name);
+      }
+      const raw =
+        call.type === "custom_tool_call"
+          ? string(call.input)
+          : object(JSON.parse(string(call.arguments)));
+      output = (
+        await this.#invoke(def, raw, {
+          signal: this.turn.signal,
+          callId: call.call_id,
+          nested: false,
+        })
+      ).output;
+    } catch (e) {
+      this.turn.signal.throwIfAborted();
+      output = errorText(e).slice(0, 16_384);
+    }
+    return receipt(call.type, call.call_id, output);
+  }
+  async dispatch(calls: Call[]): Promise<InputItem[]> {
+    // Preserve model order even if parallel readers finish out of order.
+    if (this.turn.code || !this.turn.model.supports_parallel_tool_calls) {
+      const result = [];
+      for (const call of calls) result.push(await this.#one(call));
+      return result;
+    }
+    return Promise.all(calls.map((call) => this.#one(call)));
+  }
+  async close() {
+    for (const def of this.#all.values()) await def.dispose?.();
+  }
+}

@@ -1,0 +1,147 @@
+//! Private, one-client stdio adapter for the Codex system crates.
+//! A request performs one primitive. There is no sampling or tool loop here.
+mod api;
+mod config;
+mod process;
+
+use anyhow::{Context, Result, bail, ensure};
+use codex_arg0::Arg0DispatchPaths;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{OnceCell, mpsc};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    id: u64,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+struct Host {
+    paths: Arg0DispatchPaths,
+    root: PathBuf,
+    home: PathBuf,
+    settings: OnceCell<config::Settings>,
+    processes: process::Processes,
+}
+
+#[derive(Clone)]
+struct Reply {
+    id: u64,
+    tx: mpsc::Sender<Value>,
+}
+
+impl Reply {
+    async fn event(&self, event: Value) -> Result<()> {
+        self.tx.send(json!({"id":self.id, "event":event})).await?;
+        Ok(())
+    }
+}
+
+impl Host {
+    async fn handle(&self, req: Request, reply: &Reply) -> Result<Value> {
+        let params = req.params;
+        match req.method.as_str() {
+            "initialize" => {
+                let settings = config::Settings::load(&self.home, &self.root, params)?;
+                let res = settings.public.clone();
+                self.settings
+                    .set(settings)
+                    .map_err(|_| anyhow::anyhow!("already initialized"))?;
+                return Ok(res);
+            }
+            "login" => return api::login(&self.home, params, reply).await,
+            "logout" => return api::logout(&self.home).await,
+            "auth/status" => return api::status(&self.home).await,
+            _ => {}
+        }
+        let config = self.settings.get().context("initialize must run first")?;
+        match req.method.as_str() {
+            "responses/stream" => api::stream(self, config, params, reply).await,
+            "process/inspect" => process::inspect(params, config),
+            "process/exec" => self.processes.start(self, config, params).await,
+            "process/write" => self.processes.write(params).await,
+            "process/close" => self.processes.close(params).await,
+            "patch/parse" => process::changes(self, params),
+            "patch/apply" => process::apply(self, config, params).await,
+            "image/read" => process::image(self, params).await,
+            _ => bail!("unknown system method"),
+        }
+    }
+}
+
+async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
+    let home = std::env::var_os("CODEX_HOME").context("missing private home")?;
+    let host = Arc::new(Host {
+        paths,
+        root: std::env::current_dir()?.canonicalize()?,
+        home: PathBuf::from(home).canonicalize()?,
+        settings: OnceCell::new(),
+        processes: process::Processes::default(),
+    });
+    let (tx, mut rx) = mpsc::channel::<Value>(64);
+    let mut writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(value) = rx.recv().await {
+            let mut line = serde_json::to_vec(&value)?;
+            line.push(b'\n');
+            stdout.write_all(&line).await?;
+            stdout.flush().await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut jobs = JoinSet::new();
+    let mut pending = HashMap::<u64, CancellationToken>::new();
+    let mut last = 0;
+    loop {
+        tokio::select! {
+            result = &mut writer => return result?,
+            Some(done) = jobs.join_next(), if !jobs.is_empty() => { pending.remove(&done?); }
+            line = lines.next_line() => {
+                let Some(line) = line? else { break };
+                ensure!(line.len() < 128 * 1024 * 1024, "request too large");
+                let req: Request = serde_json::from_str(&line).context("invalid stdio frame")?;
+                let id = req.id;
+                if req.method == "cancel" {
+                    if let Some(token) = pending.get(&id) { token.cancel(); }
+                    continue;
+                }
+                ensure!(id > last && pending.len() < 128, "invalid request sequence");
+                last = id;
+                let token = CancellationToken::new();
+                pending.insert(id, token.clone());
+                let host = host.clone();
+                let reply = Reply {id,tx:tx.clone()};
+                jobs.spawn(async move {
+                    let envelope = tokio::select! {
+                        biased;
+                        _ = token.cancelled() => json!({"id":id,"error":"interrupted"}),
+                        result = host.handle(req, &reply) => match result {
+                            Ok(result) => json!({"id":id, "result":result}),
+                            Err(err) => json!({"id":id, "error":format!("{err:#}")}),
+                        }
+                    };
+                    let _ = reply.tx.send(envelope).await;
+                    id
+                });
+            }
+        }
+    }
+    jobs.shutdown().await;
+    drop(host);
+    drop(tx);
+    writer.await?
+}
+
+fn main() -> Result<()> {
+    codex_arg0::arg0_dispatch_or_else(serve)
+}
