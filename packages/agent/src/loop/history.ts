@@ -24,6 +24,7 @@ import {
   type Usage,
   type Goal,
 } from "../types.ts";
+import type { Injection, Retention } from "./injection.ts";
 import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
 
@@ -74,13 +75,8 @@ export function normalize(items: readonly InputItem[]): InputItem[] {
       if (!item.call_id || seen.has(item.call_id)) continue;
       seen.add(item.call_id);
       pending.set(item.call_id, item.type);
-    } else if (
-      item.type === "function_call_output" &&
-      item.namespace === "agent" &&
-      (item.name === "goal_objective" || item.name === "proposed_plan") &&
-      !item.call_id
-    ) {
-      // Goal objectives and approved plans are unpaired context items.
+    } else if (item.type === "function_call_output" && item.call_id == null) {
+      // Named and anonymous unpaired context supplied by the host or client.
     } else if (results.has(item.type)) {
       if (!item.call_id || item.type !== outputType(pending.get(item.call_id)))
         continue;
@@ -365,6 +361,58 @@ export class History {
   #new = true;
   #memoryChanged = false;
   #contextIds = new Set<string>();
+  #retention = new Map<string, Retention>();
+  retained(item: InputItem) {
+    const policy = item.id && this.#retention.get(item.id);
+    return policy === "always" || policy === "alwaysInThread";
+  }
+  inherit(parent: History, fork: boolean) {
+    const items = parent.items.filter((i) => {
+      const policy = i.id && parent.#retention.get(i.id);
+      return (
+        policy === "always" ||
+        policy === "alwaysInChildren" ||
+        (fork && policy !== "alwaysInThread")
+      );
+    });
+    while (items.at(-1)?.type.endsWith("_call")) items.pop();
+    this.items = normalize(items);
+    for (const i of this.items) {
+      if (!i.id) continue;
+      const policy = parent.#retention.get(i.id);
+      if (policy) this.#retention.set(i.id, policy);
+      if (parent.#contextIds.has(i.id)) this.#contextIds.add(i.id);
+    }
+  }
+  async inject(batch: Injection[], external = false) {
+    const ids = new Set(this.items.map((i) => i.id));
+    const calls = new Set(this.items.filter(isCall).map((i) => i.call_id));
+    const retained: { id: string; retention: Retention }[] = [];
+    for (const { item, retention } of batch) {
+      if (!item.id || ids.has(item.id))
+        throw Error("duplicate or missing response item id");
+      ids.add(item.id);
+      if (isCall(item)) {
+        if (calls.has(item.call_id)) throw Error("duplicate tool call id");
+        calls.add(item.call_id);
+      }
+      if (retention !== "default") retained.push({ id: item.id, retention });
+    }
+    const at = this.items.length;
+    if (external) this.excludeMemory();
+    for (const { item } of batch) this.items.push(item);
+    try {
+      await this.flush(
+        retained.length ? { type: "client_injected", retained } : undefined,
+      );
+    } catch (e) {
+      this.items.splice(at);
+      throw e;
+    }
+    for (const { id, retention } of retained)
+      this.#retention.set(id, retention);
+    await this.#file?.sync();
+  }
   isContext(item: InputItem) {
     return typeof item.id === "string" && this.#contextIds.has(item.id);
   }
@@ -470,6 +518,7 @@ export class History {
   #restore(rows: Dict[]) {
     this.savedTurns.length = 0;
     this.#contextIds.clear();
+    this.#retention.clear();
     this.savedTurns.push(...transcript(rows));
     const items: InputItem[] = [];
     this.goal = undefined;
@@ -489,6 +538,21 @@ export class History {
       )
         for (const id of p.context_ids)
           if (typeof id === "string") this.#contextIds.add(id);
+      if (
+        r.type === "event_msg" &&
+        p.type === "client_injected" &&
+        Array.isArray(p.retained)
+      )
+        for (const entry of p.retained) {
+          if (!record(entry) || typeof entry.id !== "string") continue;
+          const policy = entry.retention;
+          if (
+            policy === "always" ||
+            policy === "alwaysInThread" ||
+            policy === "alwaysInChildren"
+          )
+            this.#retention.set(entry.id, policy);
+        }
       if (r.type === "event_msg" && p.type === "thread_goal_updated")
         this.goal =
           record(p.goal) && p.goal.threadId === this.id
@@ -502,7 +566,7 @@ export class History {
       }
     }
     this.items = normalize(items);
-    this.#saved = items.length;
+    this.#saved = Math.min(items.length, this.items.length);
   }
 
   async #open(fresh: boolean) {

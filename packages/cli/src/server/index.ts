@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
   collaborationModes,
+  injections,
   projectPath,
   skills,
   readTranscript,
@@ -467,6 +468,7 @@ class Server {
         "thread/settings/update",
         "thread/compact/start",
         "thread/prepareApprovedPlan",
+        "thread/inject_items",
         "thread/revert",
         "thread/goal/get",
         "thread/goal/set",
@@ -476,6 +478,19 @@ class Server {
       throw new RpcError(-32601, "Unknown method " + method);
     const s = this.sessions.get(string(p.threadId, "threadId"));
     if (!s) throw Error("thread is not loaded");
+    if (method === "thread/inject_items") {
+      await s.ready();
+      const { history, settings } = s.agent.state;
+      try {
+        await history.inject(
+          injections(p.items),
+          settings.memories?.disable_on_external_context,
+        );
+      } catch (e) {
+        throw new RpcError(-32600, errorText(e));
+      }
+      return answer({});
+    }
     if (method === "thread/prepareApprovedPlan") {
       if (!rpc.experimental)
         throw new RpcError(

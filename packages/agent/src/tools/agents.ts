@@ -2,7 +2,7 @@
 // multi_agents and multi_agents_v2, and exec/src/exec_events.rs (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
 import { assets } from "../assets.ts";
-import { History, normalize } from "../loop/history.ts";
+import { History } from "../loop/history.ts";
 import { message, text } from "../loop/context.ts";
 import { Turn, type SessionState } from "../turn.ts";
 import {
@@ -235,11 +235,7 @@ export class AgentGroup {
       model,
       true,
     );
-    if (fork) {
-      const items = parent.history.items.slice();
-      while (items.at(-1)?.type.endsWith("_call")) items.pop();
-      history.items = normalize(items);
-    }
+    history.inherit(parent.history, fork);
     parent.signal.throwIfAborted();
     if (this.#closed) throw aborted();
     let sequence = 0;

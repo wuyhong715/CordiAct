@@ -36,6 +36,7 @@ cordiact (Rust 启动器)
 | `rmcp-client`、`core/src/mcp_tool_call.rs` | [mcp.rs](../crates/system/src/mcp.rs)、[mcp.ts](../packages/agent/src/tools/mcp.ts) | 官方 stdio 和 Streamable HTTP 传输，TS 处理发现、过滤、资源、审批、标准表单与回执 |
 | `core/src/tools/handlers`、`ext/goal` | [agents.ts](../packages/agent/src/tools/agents.ts)、[control.ts](../packages/agent/src/tools/control.ts) | 子线程、消息、等待、状态、目标、预算、自动续跑与规划提问 |
 | `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
+| `protocol/src/turn_input.rs`、`core/src/session/inject.rs` | [injection.ts](../packages/agent/src/loop/injection.ts)、[history.ts](../packages/agent/src/loop/history.ts) | TS 按批校验并持久化客户端历史，压缩和代理继承按条目选择内容 |
 | `core/src/session/approved_plan.rs`、`app-server/src/request_processors/turn_processor.rs` | [approved-plan.ts](../packages/cli/src/server/approved-plan.ts)、[process.rs](../crates/system/src/process.rs) | 在目标线程沙盒内比对附件。TS 按模型预算和 UTF-8 边界加入已批准正文 |
 | `core/src/session/turn.rs`、`stream_events_utils.rs`、`model_request.rs` | [loop](../packages/agent/src/loop) | TS 管理重试、请求、工具回执、追问、用量与中断 |
 | `core/src/context_manager`、`compact.rs`、`agents_md.rs` | [history.ts](../packages/agent/src/loop/history.ts)、[context.ts](../packages/agent/src/loop/context.ts) | TS 配对调用、恢复、分叉、压缩和项目指令 |
@@ -72,7 +73,8 @@ cordiact (Rust 启动器)
 20. `tests/mcp_editor.py` 对照服务状态、分页、工具过滤、资源与直接调用，覆盖隔离线程、会话内目录复用和独立表单。
 21. `tests/models.py` 对照模型排序、升级信息、命名空间、回退模型请求、清单开关和协作模式提示词。
 22. `tests/proposals.py` 对照规划消息与草案的增量顺序、替换、缺少闭合标记、终端回放和编辑器恢复。验证附件交接、无环境回退、正文分片和超长输入错误。
-23. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+23. `tests/injections.py` 对照历史注入内容与顺序，覆盖错误批次、重启、压缩、派生线程和工具隔离。
+24. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

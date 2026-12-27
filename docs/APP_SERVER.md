@@ -75,6 +75,22 @@
 
 默认在新线程使用新配置。批量写入时 `reloadUserConfig: true` 会刷新已有线程的技能、压缩提示词、审查模型和项目指令文件选项。账号、模型服务、信任和权限的修改请在新会话使用，服务级账号状态在重启编辑器服务后更新。
 
+## 补充模型历史
+
+调用 `thread/inject_items` 为已加载的空闲线程补充历史。请求成功后可开始新回合或进行独立审核。支持明文的用户、开发者和助手消息、代理消息、函数及自定义工具调用、输出和内嵌图片。工具调用只作为历史内容保留。客户端应先核对来源，禁止将不可信文本提升为开发者指令。含远程图片、工具声明、配置更新、加密字段或其他暂不支持内容的批次会整体拒绝。
+
+```jsonl
+{"id":7,"method":"thread/inject_items","params":{"threadId":"THREAD_ID","items":[{"item":{"type":"message","role":"user","content":[{"type":"input_text","text":"请保留原始文件。"}]},"retention":"always"}]}}
+```
+
+直接传 Responses 条目或用 `item` 和 `retention` 包装。默认 `default` 采用普通历史规则。需要明确保留时使用下表的值。带保留策略的工具调用和回执必须在同批请求里相邻、调用在前，并使用相同策略。原始条目的保留控制不负责清除模型摘要中已提及的信息。
+
+| 策略 | 压缩后保留原文 | 新建子代理继承 |
+|---|---|---|
+| `always` | 是 | 是 |
+| `alwaysInThread` | 是 | 否 |
+| `alwaysInChildren` | 按普通历史规则处理 | 仍在上下文中时继承 |
+
 ## 规划和方案交接
 
 规划模式下，模型用独占一行的 `<proposed_plan>` 和 `</proposed_plan>` 标记方案。编辑器会收到类型为 `plan` 的条目，按 `item/plan/delta` 流式展示。最终以 `item/completed` 的 `text` 为准，可能只保留最后一版。普通文本仍走消息事件。任务清单的 `turn/plan/updated` 是另一类通知。
@@ -132,6 +148,7 @@
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
+| 上下文 | `thread/inject_items`，支持明文条目与保留策略 |
 | 方案交接 | 实验接口 `thread/prepareApprovedPlan`，`item/plan/delta` 与 `plan` 条目 |
 | 协作模式 | 实验接口 `collaborationMode/list`，`turn/start` 与 `thread/settings/update` 的 `collaborationMode` |
 | 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |

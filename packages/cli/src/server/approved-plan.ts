@@ -77,13 +77,6 @@ export async function prepareApprovedPlan(agent: Agent, p: Dict) {
       };
   }
   const items = fallback(agent, markdown);
-  const at = history.items.length;
-  history.items.push(...items);
-  try {
-    await history.flush();
-  } catch (e) {
-    history.items.splice(at);
-    throw e;
-  }
+  await history.inject(items.map((item) => ({ item, retention: "default" })));
   return { prompt: "Implement the plan." };
 }

@@ -85,6 +85,7 @@ export async function compact(turn: Turn, keepCurrent = false) {
   const source = history.items.slice();
   const tail = keepCurrent ? source.splice(-turn.currentInputs) : [];
   if (!source.length) return;
+  const original = source.slice();
   const instruction = message(
     "user",
     text(settings.compact_prompt || prompt("compact/prompt")),
@@ -109,21 +110,23 @@ export async function compact(turn: Turn, keepCurrent = false) {
     }
   }
   if (!summary) throw Error("empty compaction summary");
-  const keep: InputItem[] = [];
+  const recent = new Set<InputItem>();
   let room = Math.min(20000, Math.floor(threshold(turn) / 4));
   for (const item of source.toReversed()) {
     if (
       item.type !== "message" ||
       item.role !== "user" ||
       history.isContext(item) ||
+      history.retained(item) ||
       textOf(item).startsWith(prefix)
     )
       continue;
     const size = estimate([item]);
     if (size > room) break;
-    keep.unshift(item);
+    recent.add(item);
     room -= size;
   }
+  const keep = original.filter((i) => history.retained(i) || recent.has(i));
   await history.compact(summary, prefix, tail, keep);
   turn.lastTokens = 0;
 }

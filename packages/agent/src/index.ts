@@ -25,6 +25,7 @@ import { controlTools, continuation, userGoal } from "./tools/control.ts";
 import { codeTools } from "./tools/code.ts";
 import { dynamicCatalog, dynamicTools } from "./tools/dynamic.ts";
 export { dynamicCatalog };
+export { injections } from "./loop/injection.ts";
 export { proposalParts } from "./loop/proposal.ts";
 export { collaborationModes } from "./loop/collaboration.ts";
 export { mcpPages, mcpCatalog, mcpAllowed } from "./tools/mcp-catalog.ts";

@@ -26,6 +26,7 @@ SPECIAL = {
     "fuzzyFileSearch/sessionUpdated": "FuzzyFileSearchSessionUpdatedNotification",
     "fuzzyFileSearch/sessionCompleted": "FuzzyFileSearchSessionCompletedNotification",
     "thread/name/set":"v2/ThreadSetNameResponse",
+    "thread/inject_items":"v2/ThreadInjectItemsResponse",
     "item/autoApprovalReview/started": "v2/ItemGuardianApprovalReviewStartedNotification",
     "item/autoApprovalReview/completed": "v2/ItemGuardianApprovalReviewCompletedNotification",
     "account/read": "v2/GetAccountResponse",
