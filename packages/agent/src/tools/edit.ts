@@ -54,6 +54,9 @@ export function editTools(turn: Turn): Definition[] {
             !(await turn.approve(
               {
                 kind: "patch",
+                files: changes.flatMap((c) =>
+                  c.move_path ? [c.path, c.move_path] : [c.path],
+                ),
                 sourceId: inv.callId,
                 title: escalated ? "在沙盒外应用补丁" : "应用补丁",
                 detail: patch,
@@ -96,7 +99,12 @@ export function editTools(turn: Turn): Definition[] {
         const path = string(input.path, "path");
         const image = await turn.system.call<{ url: string }>(
           "image/read",
-          { path, detail: input.detail, grants: turn.permissions },
+          {
+            path,
+            detail: input.detail,
+            grants: turn.permissions,
+            review_only: !!turn.options.reviewerFor,
+          },
           inv.signal,
         );
         const [header, data] = image.url.split(",", 2);

@@ -61,6 +61,8 @@ export class Turn {
   steps = 0;
   goalTimestamp = performance.now();
   goalChanges: InputItem[] = [];
+  readonly reviewOutcomes: boolean[] = [];
+  reviewBlock?: string;
   constructor(
     state: SessionState,
     signal: AbortSignal,
@@ -83,7 +85,9 @@ export class Turn {
     return modelInfo(this.options.model);
   }
   get code() {
-    return this.model.tool_mode === "code_mode_only";
+    return (
+      !this.options.reviewerFor && this.model.tool_mode === "code_mode_only"
+    );
   }
   get system() {
     return this.state.system;
@@ -111,10 +115,20 @@ export class Turn {
   ) {
     this.emit({ type, item }, sourceId, details);
   }
+  get automatic() {
+    return (
+      this.settings.reviewer === "auto_review" &&
+      this.settings.approval !== "never" &&
+      !this.options.reviewerFor
+    );
+  }
   async approve(request: ApprovalRequest, signal = this.signal) {
-    if (this.settings.approval === "never" || !this.options.interactive)
+    if (this.settings.approval === "never" || this.options.reviewerFor)
       return false;
     signal.throwIfAborted();
+    if (this.automatic && !request.userOnly)
+      return this.state.plugins.get("guardian")(this, request, signal);
+    if (!this.options.interactive) return false;
     const answer = await this.ui.approve(request, signal);
     signal.throwIfAborted();
     return answer;

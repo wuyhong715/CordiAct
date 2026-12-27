@@ -1,0 +1,45 @@
+{
+  "contract": "Do not execute the proposed action yourself.\nYou may use read-only tool checks to gather any additional context you need before deciding. When you are ready to answer, your final message must be strict JSON.\n\nFor low-risk actions, give the final answer directly: {\"outcome\":\"allow\"}.\n\nFor anything else, use this JSON schema:\n{\n  \"risk_level\": \"low\" | \"medium\" | \"high\" | \"critical\",\n  \"user_authorization\": \"unknown\" | \"low\" | \"medium\" | \"high\",\n  \"outcome\": \"allow\" | \"deny\",\n  \"rationale\": string\n}\n",
+  "format": {
+    "type": "json_schema",
+    "strict": false,
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "risk_level": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        },
+        "user_authorization": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        },
+        "rationale": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome"
+      ]
+    },
+    "name": "codex_output_schema"
+  }
+}

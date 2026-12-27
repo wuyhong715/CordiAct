@@ -311,6 +311,19 @@ pub fn effective(
         }
         profile = effective_permission_profile(&profile, all.as_ref());
     }
+    protect(host, profile)
+}
+
+// OpenAI Codex ext/guardian-reviewer/src/settings.rs. A review receives
+// the parent's read restrictions with no write, grant, or network rights.
+pub fn reviewer(host: &Host, config: &Settings) -> Result<PermissionProfile> {
+    let profile = config
+        .profile
+        .intersect_with_read_only()
+        .context("no managed read-only sandbox")?;
+    protect(host, profile)
+}
+fn protect(host: &Host, mut profile: PermissionProfile) -> Result<PermissionProfile> {
     if let PermissionProfile::Managed { file_system, .. } = &mut profile {
         let ManagedFileSystemPermissions::Restricted { entries, .. } = file_system else {
             bail!("unrestricted custom filesystems cannot protect the private home");

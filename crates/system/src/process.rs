@@ -154,6 +154,8 @@ struct Exec {
     #[serde(default)]
     approved: bool,
     #[serde(default)]
+    review_only: bool,
+    #[serde(default)]
     grants: Vec<AdditionalPermissionProfile>,
     #[serde(default)]
     yield_time_ms: u64,
@@ -282,7 +284,15 @@ impl Processes {
             self.sessions.lock().await.len() < MAX_PROCESSES,
             "too many active terminal sessions"
         );
-        let profile = effective(host, config, req.escalated, &req.grants)?;
+        let profile = if req.review_only {
+            ensure!(
+                !req.approved && !req.escalated && req.grants.is_empty(),
+                "reviewer cannot request permissions"
+            );
+            crate::permissions::reviewer(host, config)?
+        } else {
+            effective(host, config, req.escalated, &req.grants)?
+        };
         let cwd = req
             .workdir
             .as_ref()
@@ -403,7 +413,11 @@ pub async fn image(host: &Host, config: &Settings, params: Value) -> Result<Valu
         .join(params["path"].as_str().context("missing image path")?)
         .canonicalize()?;
     let original = params["detail"] == "original";
-    let profile = effective(host, config, false, &patch_grants(&params)?)?;
+    let profile = if params["review_only"] == true {
+        crate::permissions::reviewer(host, config)?
+    } else {
+        effective(host, config, false, &patch_grants(&params)?)?
+    };
     let fs = profile.file_system_sandbox_policy();
     if !fs.can_read_local_path_with_cwd(&path, &host.root) {
         bail!("image path is outside permitted read roots");

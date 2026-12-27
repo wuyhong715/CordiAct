@@ -124,15 +124,37 @@ export function permissionTools(turn: Turn): Definition[] {
           permissions: emptyPermissions(),
         };
         if (
-          turn.options.interactive &&
-          turn.settings.approval !== "never" &&
-          turn.ui.permissions
+          turn.automatic ||
+          (turn.options.interactive &&
+            turn.settings.approval !== "never" &&
+            turn.ui.permissions)
         ) {
           const request = await preparePermissions(turn, req, signal);
-          const decision = await turn.ui.permissions(
-            { callId, reason, cwd: turn.settings.root, permissions: request },
-            signal,
-          );
+          const decision = turn.automatic
+            ? (await turn.approve(
+                {
+                  kind: "permissions",
+                  title: "请求额外权限",
+                  sourceId: callId,
+                  cwd: turn.settings.root,
+                  permissions: request,
+                  explanation: reason,
+                  detail: describePermissions(request),
+                  unsandboxed: false,
+                },
+                signal,
+              ))
+              ? { scope: "turn", permissions: request }
+              : undefined
+            : await turn.ui.permissions!(
+                {
+                  callId,
+                  reason,
+                  cwd: turn.settings.root,
+                  permissions: request,
+                },
+                signal,
+              );
           signal.throwIfAborted();
           if (decision && hasPermissions(decision.permissions)) {
             const allowed = await intersect(

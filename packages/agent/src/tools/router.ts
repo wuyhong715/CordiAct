@@ -206,6 +206,7 @@ export class Router {
   #invoke(def: Definition, input: unknown, inv: Invocation): Promise<Outcome> {
     const fn = () => {
       inv.signal.throwIfAborted();
+      if (this.turn.reviewBlock) throw Error(this.turn.reviewBlock);
       return def.run(input, inv);
     };
     // An orchestration cell awaits its own nested calls. It must not hold the lane.

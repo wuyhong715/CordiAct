@@ -3,6 +3,7 @@ import type { ToolSpec } from "./types.ts";
 
 export interface Model {
   slug: string;
+  auto_review_model_override?: string | null;
   display_name: string;
   description: string;
   input_modalities: ("text" | "image" | "audio")[];
@@ -35,6 +36,7 @@ interface Assets {
   models: Model[];
   prompts: Record<string, string>;
   permissions: { request: ToolSpec; exec: Record<string, unknown> };
+  guardian: { contract: string; format: Record<string, unknown> };
   resources: ToolSpec[];
   auxiliary: { list: ToolSpec; collaboration: ToolSpec; deferred: ToolSpec[] };
   tools: { direct: ToolSpec[]; code: ToolSpec[] };

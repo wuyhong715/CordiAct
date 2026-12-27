@@ -2,6 +2,7 @@
 //! select a sandbox, or register executable extensions.
 use anyhow::{Context, Result, ensure};
 use codex_execpolicy::{Policy, PolicyParser};
+use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::PermissionProfile;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ struct Init {
     sandbox: Option<Sandbox>,
     permission_profile: Option<String>,
     approval: Option<String>,
+    reviewer: Option<ApprovalsReviewer>,
     provider: Option<String>,
     interactive: bool,
 }
@@ -169,11 +171,24 @@ impl Settings {
         };
         let permissions =
             crate::permissions::load(&c, root, init.sandbox, init.permission_profile.as_deref())?;
+        let reviewer = match init.reviewer {
+            Some(r) => r,
+            None if c["approvals_reviewer"].is_null() => ApprovalsReviewer::User,
+            None => serde_json::from_value(c["approvals_reviewer"].clone())
+                .context("invalid approvals_reviewer")?,
+        };
+        let automatic = reviewer == ApprovalsReviewer::AutoReview;
+        let review_timeout: Option<u32> =
+            serde_json::from_value(c["auto_review"]["timeout_ms"].clone())
+                .context("invalid auto_review.timeout_ms")?;
+        let review_policy: Option<String> =
+            serde_json::from_value(c["auto_review"]["policy"].clone())
+                .context("invalid auto_review.policy")?;
         let approval = init
             .approval
             .as_deref()
             .or_else(|| c["approval_policy"].as_str())
-            .unwrap_or(if init.interactive {
+            .unwrap_or(if init.interactive || automatic {
                 "on-request"
             } else {
                 "never"
@@ -193,6 +208,7 @@ impl Settings {
             "model":c["model"], "provider":name, "effort":c["model_reasoning_effort"],
             "verbosity":c["model_verbosity"], "web_search":c["web_search"],
             "personality":c["personality"], "reasoning_summary":c["model_reasoning_summary"],
+            "reviewer":reviewer, "auto_review":{"policy":review_policy,"timeout_ms":review_timeout.unwrap_or(90000)},
             "sandbox":permissions.mode, "approval":approval, "permissions":permissions.summary,
             "instructions":c["developer_instructions"], "compact_prompt":c["compact_prompt"],
             "model_context_window":c["model_context_window"], "model_auto_compact_token_limit":c["model_auto_compact_token_limit"],
@@ -220,7 +236,7 @@ impl Settings {
             profile: permissions.profile,
             policy: rules(home)?,
             http,
-            can_prompt: init.interactive && approval != "never",
+            can_prompt: (init.interactive || automatic) && approval != "never",
             retries: p["request_max_retries"].as_u64().unwrap_or(4).min(10),
             idle_ms: p["stream_idle_timeout_ms"]
                 .as_u64()

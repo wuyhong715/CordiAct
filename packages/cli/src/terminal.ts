@@ -7,6 +7,7 @@ import {
   type Agent,
   type ApprovalRequest,
   type PermissionRequest,
+  type ReviewEvent,
   describePermissions,
   type Interaction,
   type ThreadEvent,
@@ -251,6 +252,16 @@ export class Terminal implements Interaction {
     );
     return task;
   }
+  review({ request, review }: ReviewEvent) {
+    if (review.status === "inProgress")
+      this.notice("◇ 正在独立审核  " + line(request.title));
+    else
+      this.notice(
+        (review.status === "approved" ? "  ✓ 已批准" : "  × 未批准") +
+          "  " +
+          line(review.rationale ?? review.status),
+      );
+  }
   async permissions(req: PermissionRequest, signal: AbortSignal) {
     const reply = await this.ask(
       [
@@ -347,7 +358,7 @@ export class Terminal implements Interaction {
         this.notice(
           [
             c.permissions?.active?.id ?? c.sandbox,
-            "审批  " + c.approval,
+            "审批  " + c.approval + " · " + (c.reviewer ?? "user"),
             "网络  " + (c.permissions?.network_access ? "允许" : "受限"),
             ...(c.permissions?.writable_roots ?? []).map((p) => "可写  " + p),
             ...agent.state.grants.map(describePermissions),

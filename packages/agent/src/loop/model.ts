@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/model_request.rs
 // and core/src/session/turn.rs::try_run_sampling_request (Apache-2.0).
+import { assets } from "../assets.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Turn } from "../turn.ts";
 import {
@@ -40,6 +41,10 @@ export function modelRequest(
       strict: true,
       schema: options.schema,
     };
+  if (options.reviewerFor) {
+    text.format = assets.guardian.format;
+    if (model.support_verbosity) text.verbosity = "low";
+  }
   const preamble =
     turn.code && tools.length
       ? [
@@ -62,10 +67,19 @@ export function modelRequest(
     reasoning,
     store: false,
     include: ["reasoning.encrypted_content"],
-    prompt_cache_key: turn.state.group.root,
+    prompt_cache_key: options.reviewerFor
+      ? "guardian:" + options.reviewerFor.threadId
+      : turn.state.group.root,
     ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
     ...(Object.keys(text).length ? { text } : {}),
     client_metadata: {
+      ...(options.reviewerFor
+        ? {
+            "x-openai-subagent": "guardian",
+            "x-codex-parent-thread-id": options.reviewerFor.threadId,
+            parent_turn_id: options.reviewerFor.turnId,
+          }
+        : {}),
       thread_id: history.id,
       originator: "cordiact",
       session_id: turn.state.group.root,

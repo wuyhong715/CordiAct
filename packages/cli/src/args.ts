@@ -25,6 +25,7 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
       --provider 名称          config.toml 中的 model_provider
       --effort 等级            模型思考强度
   -s, --sandbox 档位           read-only / workspace-write / danger-full-access
+      --approve-for-me         由独立只读模型审核请求，启用工作区写入
   -a, --ask-for-approval 策略  untrusted / on-request / on-failure / never
   -c, --config 键=值           临时覆盖配置，可重复
   -p, --profile 名称           使用配置档案
@@ -68,6 +69,8 @@ export function parse(argv: string[]) {
       plugin: { ...str, multiple: true },
       "dangerously-bypass-approvals-and-sandbox": bool,
       "full-auto": bool,
+      "approve-for-me": bool,
+      "not-so-yolo": bool,
       "no-subagents": bool,
       "output-last-message": { ...str, short: "o" },
       "output-schema": str,
@@ -132,6 +135,18 @@ export function parse(argv: string[]) {
   const loginStatus = command === "login" && words[0] === "status";
   if (loginStatus) words.shift();
   const bypass = v["dangerously-bypass-approvals-and-sandbox"];
+  const auto = v["approve-for-me"] || v["not-so-yolo"];
+  if (
+    auto &&
+    (bypass ||
+      v.sandbox ||
+      v["ask-for-approval"] ||
+      v["full-auto"] ||
+      v["permission-profile"] ||
+      v["permissions-profile"] ||
+      command === "review")
+  )
+    throw Error("自动审批预设不能与其他权限选项或 review 一起使用");
   if (bypass && (v.sandbox || v["ask-for-approval"] || v["full-auto"]))
     throw Error("互斥的权限选项");
   if ([v.uncommitted, v.base, v.commit].filter(Boolean).length > 1)
@@ -147,12 +162,14 @@ export function parse(argv: string[]) {
     : ((v.sandbox as Sandbox | undefined) ??
       (command === "review"
         ? "read-only"
-        : v["full-auto"]
+        : v["full-auto"] || auto
           ? "workspace-write"
           : undefined));
   const approval: Approval | undefined = bypass
     ? "never"
-    : (v["ask-for-approval"] as Approval | undefined);
+    : auto
+      ? "on-request"
+      : (v["ask-for-approval"] as Approval | undefined);
   const maxSteps =
     v["max-steps"] === undefined ? undefined : Number(v["max-steps"]);
   if (
@@ -173,6 +190,7 @@ export function parse(argv: string[]) {
     permission_profile: v["permission-profile"] ?? v["permissions-profile"],
     sandbox,
     approval,
+    reviewer: auto ? "auto_review" : undefined,
     provider: v.provider,
     interactive,
   };

@@ -72,6 +72,17 @@ trust_level = "trusted"
 
 本地服务不会自动获得 OpenAI 登录凭据。受信任项目会读取从仓库根到工作目录的 `AGENTS.override.md` 或 `AGENTS.md`，以及 `.agents/skills/*/SKILL.md` 的技能目录。用户规则文件放在 `rules/*.rules`。配置项覆盖范围见 [移植记录](docs/PORTING.md)。
 
+### 独立模型审核
+
+默认人工审批。显式指定 `--approve-for-me` 会启用 Codex 的工作区写入、按需审批和独立审核预设。审核模型会看到近期会话证据与拟执行动作，并可调用只读工具。它能代用户批准沙盒外操作，实际执行仍由原会话负责。开启后会增加模型调用及费用，请只对可信模型服务启用。
+
+```bash
+cordiact --approve-for-me
+cordiact exec --approve-for-me "运行测试并分析结果"
+```
+
+如需单独选择审核方式，可在配置顶层设置 `approvals_reviewer = "auto_review"`。设成 `"user"` 返回人工审批。`approval_policy = "never"` 不会进入模型审批。审核超时默认 90 秒，可用 `[auto_review]` 下的 `timeout_ms` 指定。无有效判断、超时或中止均不会放行。
+
 ### 权限档案
 
 内置档案有 `:read-only`、`:workspace` 和 `:danger-full-access`。可以在用户配置里为不同项目任务定义权限，使用 `--permission-profile 名称` 或顶层的 `default_permissions` 选中。不能同时指定 `-s` 和 `--permission-profile`。

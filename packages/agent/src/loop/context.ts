@@ -154,7 +154,7 @@ function catalog(entries: Skill[]): string {
   ].join("\n");
 }
 
-function permissionText(c: Settings, options: SessionOptions) {
+export function permissionText(c: Settings, options: SessionOptions) {
   const full = c.sandbox === "danger-full-access";
   const mode = prompt(
     "permissions/sandbox_mode/" + c.sandbox.replaceAll("-", "_"),
@@ -163,7 +163,8 @@ function permissionText(c: Settings, options: SessionOptions) {
     full || c.permissions?.network_access ? "enabled" : "restricted",
   );
   const policy =
-    !options.interactive || c.approval === "never"
+    (!options.interactive && c.reviewer !== "auto_review") ||
+    c.approval === "never"
       ? full
         ? "never_full_access"
         : "never"
@@ -186,7 +187,7 @@ function permissionText(c: Settings, options: SessionOptions) {
   ].join("\n");
 }
 
-function environment(c: Settings): string {
+export function environment(c: Settings): string {
   const root = xml(c.root);
   const write = c.sandbox === "workspace-write";
   const full = c.sandbox === "danger-full-access";

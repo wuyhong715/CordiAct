@@ -19,6 +19,7 @@ cordiact (Rust 启动器)
 
 | 上游实现 | CordiAct 对应位置 | 处理方式 |
 |---|---|---|
+| `ext/guardian-reviewer/src`、`core/src/guardian`、`prompts/templates/guardian` | [guardian.ts](../packages/agent/src/loop/guardian.ts) | 同步独立审核，使用官方策略、结构化输出、只读工具和拒绝计数。Rust 对权限取只读交集 |
 | `core/src/config/{permissions,permission_path}.rs`、`sandboxing/src/policy_transforms.rs`、`core/src/tools/handlers/request_permissions.rs` | [permissions](../crates/system/src/permissions)、[permissions.ts](../packages/agent/src/tools/permissions.ts) | Linux 权限编译和授权交集复用上游逻辑。TS 独立处理审批、单命令、回合与会话期限 |
 | `cli/src/debug_sandbox.rs`、`app-server/src/command_exec.rs` | [command.rs](../crates/system/src/command.rs)、[command.ts](../packages/cli/src/command.ts) | 沙盒命令、二进制输入、独立输出流、PTY 和超时控制 |
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
@@ -46,13 +47,15 @@ cordiact (Rust 启动器)
 6. `tests/app_server.py` 使用 Python `jsonschema` 对照官方 stdio 服务，检查请求与通知结构、命令、拒绝、提问、中断、插话、分页、跨工作区恢复和并发线程。
 7. `tests/permissions.py` 对照权限工具声明与拒绝回执，验证受限路径、命名档案、网络策略、授权交集与过期。
 8. `tests/commands.py` 直接对照原版沙盒与编辑器命令的输出和退出状态。额外覆盖字节流、终端缩放、中止与超时。
-9. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+9. `tests/guardian.py` 比较原版审核指令、工具、判断及 v2 通知。验证沙盒只读、历史隔离、超时、非法回复、连续拒绝和显式人工覆盖。
+10. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、完整全屏 TUI、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
 - 支持 HTTP Responses 和 WebSocket。WebSocket 发送完整上下文，尚未实现增量帧、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
 - MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
+- 自动审核默认关闭，需要明确启用。实现本地同步审核，尚未接入托管策略、影子评估、历史检索、异步 Guardian v2/v3 与在线可用性目录。ChatGPT 使用发布版的审核模型目录，其他提供方使用当前模型开启独立会话。审核证据限制在近期的文本记录，读取工具最多连续采样八次，严格解析单个 JSON 判断。审批和用户请求的输入可能分别产生用量。
 - Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。
 - 只在完整响应后分派工具。断流不会执行待确认的文件改动。恢复时给未完成的调用补中断回执。自定义会话元数据保存在自己的日志目录，不原地升级原版或历史版本的会话库。
 - 现有的 CordiHost 专用 SiWC、图形工作台、自研长期记忆、独立模型审批和团队插件保存在 [历史分支](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。这些功能的迁移须排在官方行为兼容工作之后。

@@ -98,8 +98,6 @@ export class Session {
     this.#ephemeral = ephemeral;
   }
   static async open(host: Host, p: Dict, resume?: Resume) {
-    if (p.approvalsReviewer != null && p.approvalsReviewer !== "user")
-      throw Error("this transport supports the user reviewer");
     const root = await realpath(optional(p.cwd) ?? host.args.root);
     const system = new System(host.binary, root, host.home);
     let agent: Agent | undefined;
@@ -111,6 +109,7 @@ export class Session {
         overrides: [...defaults.overrides, ...configEdits(p)],
         provider: optional(p.modelProvider) ?? defaults.provider,
         approval: optional(p.approvalPolicy) ?? defaults.approval,
+        reviewer: optional(p.approvalsReviewer) ?? defaults.reviewer,
         sandbox:
           optional(p.sandbox) ??
           (p.permissions == null ? defaults.sandbox : undefined),
@@ -220,8 +219,13 @@ export class Session {
       throw Error("permission changes require a new thread");
     if (p.approvalPolicy != null && p.approvalPolicy !== c.approval)
       throw Error("approval changes require a new thread");
-    if (p.approvalsReviewer != null && p.approvalsReviewer !== "user")
-      throw Error("unsupported approval reviewer");
+    if (
+      p.approvalsReviewer != null &&
+      (p.approvalsReviewer === "guardian_subagent"
+        ? "auto_review"
+        : p.approvalsReviewer) !== c.reviewer
+    )
+      throw Error("reviewer changes require a new thread");
     if (p.sandboxPolicy != null) {
       const policy = object(p.sandboxPolicy);
       const active = started(this.agent, this.ui.describe(false)).sandbox;

@@ -212,6 +212,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
       if (calls.length) {
         const outputs = await turn.router.dispatch(calls);
         history.items.push(...outputs);
+        if (turn.reviewBlock) throw Error(turn.reviewBlock);
       }
       const changed = turn.goalChanges.splice(0);
       history.items.push(...changed);

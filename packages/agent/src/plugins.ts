@@ -9,6 +9,7 @@ import type { Turn } from "./turn.ts";
 import type { ThreadEvent } from "./types.ts";
 import type { initialContext } from "./loop/context.ts";
 import type { sample } from "./loop/model.ts";
+import type { autoReview } from "./loop/guardian.ts";
 import type { runTurn } from "./loop/run.ts";
 import type { Definition } from "./tools/router.ts";
 
@@ -16,6 +17,7 @@ export interface Services {
   context: typeof initialContext;
   sample: typeof sample;
   loop: typeof runTurn;
+  guardian: typeof autoReview;
 }
 type ToolFactory = (turn: Turn) => Definition[] | Promise<Definition[]>;
 type Listener = (event: Readonly<Record<string, unknown>>) => void;

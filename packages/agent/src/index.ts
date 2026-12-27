@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { assets, defaultModel, prompt } from "./assets.ts";
 import { initialContext, skills, projectPath, text } from "./loop/context.ts";
 import { History, type Resume } from "./loop/history.ts";
+import { autoReview } from "./loop/guardian.ts";
 import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
@@ -40,6 +41,7 @@ export function defaults() {
   plugins.provide("context", initialContext);
   plugins.provide("sample", sample);
   plugins.provide("loop", runTurn);
+  plugins.provide("guardian", autoReview);
   plugins.tools("codex-shell", shellTools);
   plugins.tools("codex-permissions", permissionTools);
   plugins.tools("codex-mcp", mcpTools);

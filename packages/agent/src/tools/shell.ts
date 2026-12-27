@@ -222,7 +222,8 @@ async function execute(
       );
     if (
       scoped &&
-      (turn.settings.approval === "never" || !turn.options.interactive)
+      (turn.settings.approval === "never" ||
+        (!turn.options.interactive && !turn.automatic))
     )
       throw Error(denied);
     const extra = scoped
@@ -242,6 +243,9 @@ async function execute(
       turn.approve(
         {
           kind: "command",
+          argv,
+          tty: req.tty,
+          userOnly: check.decision === "prompt-user",
           sourceId,
           title: unsandboxed ? "在沙盒外执行命令" : "执行命令",
           command,
@@ -268,6 +272,7 @@ async function execute(
           ...req,
           escalated,
           approved,
+          review_only: !!turn.options.reviewerFor,
           grants: extra ? [...turn.permissions, extra] : turn.permissions,
         },
         signal,

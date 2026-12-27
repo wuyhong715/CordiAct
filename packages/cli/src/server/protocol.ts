@@ -171,7 +171,7 @@ export function started(agent: Agent, thread: Thread) {
     cwd: c.root,
     instructionSources: [],
     approvalPolicy: c.approval === "on-failure" ? "on-request" : c.approval,
-    approvalsReviewer: "user",
+    approvalsReviewer: c.reviewer ?? "user",
     reasoningEffort: options.effort ?? c.effort,
     sandbox:
       c.sandbox === "read-only"

@@ -1,6 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0 app-server/src/bespoke_event_handling.rs
 // and app-server-protocol/src/protocol/v2 (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
+import type { GuardianApprovalReviewAction } from "@codex-v2/GuardianApprovalReviewAction";
 import type { Thread } from "@codex-v2/Thread";
 import type { Turn } from "@codex-v2/Turn";
 import type { ThreadItem } from "@codex-v2/ThreadItem";
@@ -17,6 +18,7 @@ import {
   type Interaction,
   type ApprovalRequest,
   type Permissions,
+  type ReviewEvent,
   type PermissionRequest,
   type PermissionDecision,
   parsePermissions,
@@ -281,6 +283,52 @@ export class ThreadUI implements Interaction {
       this.waiting.delete(flag);
       this.changed();
     }
+  }
+  review({ request, review, id, startedAtMs }: ReviewEvent) {
+    const cwd = request.cwd ?? this.agent.state.settings.root;
+    let action: GuardianApprovalReviewAction;
+    if (request.kind === "command")
+      action = {
+        type: "command",
+        source: "unifiedExec",
+        command: request.command ?? request.detail,
+        cwd,
+      };
+    else if (request.kind === "patch")
+      action = { type: "applyPatch", cwd, files: request.files ?? [] };
+    else if (request.kind === "permissions" && request.permissions)
+      action = {
+        type: "requestPermissions",
+        reason: request.explanation ?? null,
+        permissions: toProfile(request.permissions),
+      };
+    else {
+      const [server = "", toolName = ""] = request.title.split(" · ");
+      action = {
+        type: "mcpToolCall",
+        server,
+        toolName,
+        connectorId: null,
+        connectorName: null,
+        toolTitle: null,
+      };
+    }
+    const base = {
+      ...this.ids,
+      startedAtMs,
+      reviewId: id,
+      targetItemId: request.sourceId ?? null,
+      review,
+      action,
+    };
+    if (review.status === "inProgress")
+      this.rpc.notify("item/autoApprovalReview/started", base);
+    else
+      this.rpc.notify("item/autoApprovalReview/completed", {
+        ...base,
+        completedAtMs: Date.now(),
+        decisionSource: "agent",
+      });
   }
   async permissions(
     req: PermissionRequest,

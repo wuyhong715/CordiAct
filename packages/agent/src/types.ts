@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/protocol/src/models.rs
 // and codex-rs/exec/src/exec_events.rs (Apache-2.0).
+import type { GuardianApprovalReview } from "@codex-v2/GuardianApprovalReview";
 import type { Approval, Sandbox } from "@cordiact/sdk";
 export type { Approval, Sandbox };
 export type Dict = Record<string, unknown>;
@@ -68,12 +69,22 @@ export interface PermissionDecision {
   scope: "turn" | "session";
   permissions: Permissions;
 }
+export interface ReviewEvent {
+  id: string;
+  startedAtMs: number;
+  request: ApprovalRequest;
+  review: GuardianApprovalReview;
+}
 export interface ApprovalRequest {
+  userOnly?: boolean;
+  argv?: string[];
+  tty?: boolean;
+  files?: string[];
   permissions?: Permissions;
   cwd?: string;
   command?: string;
   sourceId?: string;
-  kind: "command" | "patch" | "mcp" | "plugin";
+  kind: "command" | "patch" | "mcp" | "plugin" | "permissions";
   title: string;
   detail: string;
   explanation?: string;
@@ -91,6 +102,7 @@ export interface DisplayDetails {
   cwd?: string;
 }
 export interface Interaction {
+  review?(event: ReviewEvent): void;
   event(
     event: ThreadEvent,
     info?: {
@@ -163,6 +175,8 @@ export interface Settings {
       | null;
   };
   approval: Approval;
+  reviewer?: "auto_review" | "user";
+  auto_review?: { policy: string | null; timeout_ms: number };
   instructions: string | null;
   compact_prompt: string | null;
   model_context_window: number | null;
@@ -193,6 +207,7 @@ export interface Goal {
 }
 export interface SessionOptions {
   planMode?: boolean;
+  reviewerFor?: { threadId: string; turnId: string };
   baseInstructions?: string;
   model: string;
   effort?: string;

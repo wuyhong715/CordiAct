@@ -103,6 +103,10 @@ class Server {
       const { settings: c } = active.agent.state;
       if (
         (p.approvalPolicy != null && p.approvalPolicy !== c.approval) ||
+        (p.approvalsReviewer != null &&
+          (p.approvalsReviewer === "guardian_subagent"
+            ? "auto_review"
+            : p.approvalsReviewer) !== c.reviewer) ||
         (p.permissions != null &&
           p.permissions !== c.permissions?.active?.id) ||
         (p.sandbox != null && p.sandbox !== c.sandbox)

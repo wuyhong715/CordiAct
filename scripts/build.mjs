@@ -26,6 +26,8 @@ for (const name of [
   "compact/prompt",
   "compact/summary_prefix",
   "review/rubric",
+  "guardian/policy",
+  "guardian/policy_template",
   ..."read_only workspace_write danger_full_access"
     .split(" ")
     .map((x) => "permissions/sandbox_mode/" + x),
@@ -44,6 +46,7 @@ prompts.default = await upstream("models-manager/prompt.md");
 const { models } = JSON.parse(await upstream("models-manager/models.json"));
 const client = JSON.parse(await read("package.json"));
 const data = {
+  guardian: JSON.parse(await read("upstream/codex/guardian.json")),
   permissions: JSON.parse(await read("upstream/codex/permissions.json")),
   resources: JSON.parse(await read("upstream/codex/resources.json")),
   auxiliary: JSON.parse(await read("upstream/codex/deferred.json")),
