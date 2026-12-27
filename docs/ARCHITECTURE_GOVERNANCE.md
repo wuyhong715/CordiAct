@@ -28,6 +28,9 @@ cordiact launcher
                  ├─ MCP 传输、文件搜索和受限系统调用
                  ├─ 配置原子写入与跨进程锁
                  └─ SQLite、WAL/NFS 和 rollout 迁移原语
+  └─ Web 工作台（packages/web）
+       ├─ 会话、消息、计划、审批和任务记录视图
+       └─ 插件管理视图（仅通过 app-server bridge 发起请求）
 ```
 
 ### Rust 系统底座
@@ -73,6 +76,10 @@ TypeScript 不得直接执行模型命令、绕过 Rust 权限或读取用户凭
 - 插件收到当前线程、工作目录、取消信号和权限说明，但不能伪造审批结果、线程 ID 或系统事件
 - 插件异常必须隔离到当前注册项。清理函数按逆序执行，并保留后续清理
 - 插件不得把秘密、原始响应、私有推理或未脱敏文件内容写入事件观察器
+
+### Web 工作台
+
+Web 工作台只负责图形呈现和用户输入，不复制 Agent 循环或权限实现。它通过宿主注入的 `window.cordiact.request` 调用 app-server，所有命令、文件、模型和插件副作用仍经过 TypeScript Agent 与 Rust 系统底座。插件管理页可以展示和请求启停状态，但不能自行 import 插件、修改凭据、伪造审批或改变默认提示词。Web 的消息和审批状态必须由 app-server 通知恢复，演示数据只能在没有 bridge 时使用，不能进入生产日志。
 
 ## 依赖与边界规则
 
@@ -164,5 +171,6 @@ TypeScript 不得直接执行模型命令、绕过 Rust 权限或读取用户凭
 | 官方资产 | `scripts/build.mjs`、`upstream/codex` | 版本、摘要、许可和提示词来源 |
 | 对照测试 | `tests`、`.github/workflows/verify.yml` | 官方等价性、临时环境、双架构和产物 |
 | 文档与差距 | `docs/PORTING.md`、本文件 | 事实准确、迁移状态和用户可验证性 |
+| Web 工作台 | `packages/web`、`docs/WEB_WORKBENCH.md` | 视觉交互、bridge 契约、可访问性和插件状态呈现 |
 
 治理审查发现职责冲突时，安全边界和官方协议优先。产品创新必须通过独立扩展层实现，不能修改官方默认行为来获得短期便利。

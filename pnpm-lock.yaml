@@ -60,6 +60,8 @@ importers:
 
   packages/sdk: {}
 
+  packages/web: {}
+
 packages:
 
   '@deepseek-ai/cordis@4.3.0':

@@ -120,6 +120,10 @@ cordiact review --commit HEAD --title "检查配置变更"
 
 当前仅覆盖常用方法，暂不支持远程连接。启动编辑器服务等同于将当前用户的本地操作权限交给客户端，仅连接可信工具。接入示例和兼容范围见 [本地协议](docs/APP_SERVER.md)。
 
+### Web 工作台
+
+仓库同时提供独立的 Web 工作台。它保留 Codex 风格的会话、对话、计划和审批布局，并增加了类似 DeepSeek Harness 的插件管理页。开发时运行 `corepack pnpm --dir packages/web dev`，发布静态目录运行 `corepack pnpm web:build`。页面通过宿主注入的 `window.cordiact.request` 调用本地 app-server，不直接接触凭据或绕过 Rust 沙盒。详细的桥接契约和职责边界见 [Web 工作台说明](docs/WEB_WORKBENCH.md)。
+
 ## 配置和权限
 
 默认数据目录为 `~/.cordiact/codex`。`CORDIACT_HOME` 可将本版本的认证、配置、技能和会话放到单独位置。旧 CordiAct 的配置、SQLite 数据和 `~/.codex` 不会自动导入。

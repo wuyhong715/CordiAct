@@ -133,6 +133,7 @@ jobs:
           pnpm exec prettier --check 'packages/**/*.ts' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore
           pnpm check
           pnpm build
+          pnpm web:build
           pnpm test
       - name: Compare local Responses, tools and JSONL to the official release
         run: |
