@@ -4,7 +4,8 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { aborted, errorText } from "./types.ts";
+import { aborted, errorText, type Settings } from "./types.ts";
+import { activate } from "./market/activation.ts";
 
 export interface Requests {
   call<T, E = never>(
@@ -87,7 +88,7 @@ export class System implements Requests {
       if (!this.#closed) this.#send(id, "cancel");
     };
     try {
-      return await new Promise<T>((resolve, reject) => {
+      const data = await new Promise<T>((resolve, reject) => {
         this.#pending.set(id, {
           reject,
           handle: (frame) => {
@@ -101,6 +102,9 @@ export class System implements Requests {
         this.#send(id, method, params);
         signal?.addEventListener("abort", cancel, { once: true });
       });
+      if (method === "initialize")
+        await activate(this, data as Settings, signal);
+      return data;
     } finally {
       this.#pending.delete(id);
       signal?.removeEventListener("abort", cancel);

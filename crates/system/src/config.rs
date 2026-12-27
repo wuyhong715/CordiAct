@@ -537,6 +537,8 @@ impl Settings {
             "update_plan":c["tools"]["update_plan"]["enabled"],
             "user_input":c["tools"]["experimental_request_user_input"]["enabled"],
             "memories":memories(home, &c)?, "mcp_servers":mcp.describe(),
+            "extensionConfig":document::extension_config(&c),
+            "hookConfig":c["hooks"],"ignoreUserConfig":init.ignore_user_config,
             "websockets":p["supports_websockets"].as_bool().unwrap_or(name=="openai") && c["features"]["responses_websockets"]!=false,
             "shell":env::var("SHELL").ok().filter(|s| matches!(s.as_str(),"/bin/bash"|"/bin/sh"|"/usr/bin/bash"|"/bin/zsh"|"/usr/bin/zsh")).unwrap_or_else(|| "/bin/bash".into()),
         });

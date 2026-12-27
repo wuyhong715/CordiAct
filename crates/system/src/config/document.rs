@@ -134,9 +134,44 @@ fn layers(home: &Path, user: &Toml, args: &Value) -> Result<(Value, Value)> {
     Ok((flags, effective))
 }
 
+// Internal catalog layer only. Never include plugin credentials, arbitrary
+// environment variables or marketplace URLs in editor config/read.
+pub(super) fn extension_config(data: &Value) -> Value {
+    let plugins = data["plugins"].as_object().map(|entries| {
+        entries
+            .iter()
+            .map(|(id, item)| (id.clone(), json!({"enabled":item["enabled"].as_bool()})))
+            .collect::<serde_json::Map<_, _>>()
+    });
+    let marketplaces = data["marketplaces"].as_object().map(|entries| {
+        entries
+            .iter()
+            .map(|(id, item)| {
+                let source = json!({
+                    "source_type":item["source_type"],
+                    "source":item["source"],
+                    "ref":item["ref"],
+                    "sparse_paths":item["sparse_paths"],
+                    "auto_update":item["auto_update"]
+                });
+                (id.clone(), source)
+            })
+            .collect::<serde_json::Map<_, _>>()
+    });
+    json!({"plugins":plugins, "marketplaces":marketplaces})
+}
+
 pub(crate) fn read(home: &Path, args: &Value) -> Result<Value> {
     let user = super::base_layer(home, &serde_json::from_value(args["init"].clone())?)?;
     let (flags, effective) = layers(home, &user, args)?;
+    if args["hookConfig"] == true {
+        return Ok(effective["hooks"].clone());
+    }
+    if args["extensionConfig"] == true {
+        return Ok(
+            json!({"version":version_for_toml(&user),"config":extension_config(&effective)}),
+        );
+    }
     // Fill the upstream defaults for individual structured fields (for
     // example sandbox_workspace_write) before serving the editor projection.
     let typed = ConfigToml::try_from(serde_json::from_value::<Toml>(effective.clone())?)

@@ -1,5 +1,6 @@
 // Port of Codex rust-v0.180.0 app-server/src/request_processors/mcp_processor.rs
 // and mcp_server_status notifications (Apache-2.0).
+import { effectiveMcp } from "@cordiact/agent";
 import { randomUUIDv7 } from "node:crypto";
 import type { Authorization } from "../mcp-login.ts";
 import type { McpServerOauthLoginCompletedNotification } from "@codex-v2/McpServerOauthLoginCompletedNotification";
@@ -54,7 +55,7 @@ export class McpEditor {
   get servers() {
     return this.agent?.state.options.isolated
       ? []
-      : (this.settings.mcp_servers ?? []);
+      : effectiveMcp(this.settings);
   }
   get signal() {
     return this.#cancel.signal;

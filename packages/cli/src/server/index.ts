@@ -3,6 +3,7 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
+  Catalog,
   collaborationModes,
   injections,
   projectPath,
@@ -37,6 +38,7 @@ import type { Args } from "../args.ts";
 import { answer, Connection, RpcError, type Wire } from "./connection.ts";
 import { listen } from "./listener.ts";
 import { proxy } from "./wire.ts";
+import { pluginRequest } from "./plugins.ts";
 import { websocketOptions } from "../executor.ts";
 import {
   describe,
@@ -264,7 +266,7 @@ class Server {
         const catalog = (await skills(settings, dirs, true)).map(
           ({ explicitOnly: _, ...x }) => ({
             ...x,
-            pluginId: null,
+            pluginId: x.pluginId ?? null,
           }),
         );
         data.push({ cwd, skills: catalog, errors: [] });
@@ -441,6 +443,38 @@ class Server {
         if (!mcp) throw new RpcError(-32600, "unknown thread");
         return mcp.handle(method, p);
       }
+      case "plugin/search":
+        if (!rpc.experimental)
+          throw new RpcError(-32600, "plugin/search requires experimentalApi");
+        return pluginRequest(
+          new Catalog(
+            this.system,
+            this.settings,
+            this.host.args.init,
+            this.mcp.signal,
+          ),
+          method,
+          p,
+        );
+      case "marketplace/add":
+      case "marketplace/remove":
+      case "marketplace/upgrade":
+      case "plugin/list":
+      case "plugin/read":
+      case "plugin/install":
+      case "plugin/installed":
+      case "plugin/reconcile":
+      case "plugin/uninstall":
+        return pluginRequest(
+          new Catalog(
+            this.system,
+            this.settings,
+            this.host.args.init,
+            this.mcp.signal,
+          ),
+          method,
+          p,
+        );
       case "skills/list":
         return this.#skills(p);
       case "skills/config/write": {

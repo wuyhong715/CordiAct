@@ -13,6 +13,7 @@ type Display = { [K in keyof SkillInterface]-?: string | null };
 export interface Skill extends SkillSelection {
   description: string;
   enabled: boolean;
+  pluginId?: string;
   scope: "repo" | "user" | "system";
   shortDescription?: string;
   interface?: Display;
@@ -100,11 +101,16 @@ export async function skills(
   c: Settings,
   dirs: string[],
   includeDisabled = false,
+  onlyPlugin?: string,
 ) {
   const rows: Skill[] = [];
   const seen = new Set<string>();
   const byName = new Set<string>();
-  const roots: Array<{ path: string; scope: Skill["scope"] }> = [
+  const roots: Array<{
+    path: string;
+    scope: Skill["scope"];
+    pluginId?: string;
+  }> = [
     ...dirs.toReversed().map((d) => ({
       path: join(d, ".agents", "skills"),
       scope: "repo" as const,
@@ -119,11 +125,21 @@ export async function skills(
         ]
       : []),
   ];
-  if (c.skills?.bundled?.enabled !== false) {
+  if (onlyPlugin) roots.length = 0;
+  if (!onlyPlugin && c.skills?.bundled?.enabled !== false) {
     const bundled = await installBundled(c.home);
     if (bundled) roots.push({ path: bundled, scope: "system" });
   }
-  for (const { path: root, scope } of roots) {
+  for (const pkg of c.packages ?? []) {
+    if (
+      (onlyPlugin && pkg.id !== onlyPlugin) ||
+      c.disabledPluginIds?.includes(pkg.id)
+    )
+      continue;
+    for (const path of pkg.skills)
+      roots.push({ path, scope: "user", pluginId: pkg.id });
+  }
+  for (const { path: root, scope, pluginId } of roots) {
     if (
       seen.has(root) ||
       !(await lstat(root).catch(() => null))?.isDirectory() ||
@@ -138,7 +154,7 @@ export async function skills(
         () => [],
       );
       if (
-        depth &&
+        (depth || pluginId) &&
         entries.some((entry) => entry.name === "SKILL.md" && entry.isFile())
       ) {
         const path = join(dir, "SKILL.md");
@@ -163,11 +179,15 @@ export async function skills(
             !description.trim()
           )
             continue;
-          const active = enabled(c, { name, path });
-          if (!includeDisabled && (!active || byName.has(name))) continue;
-          byName.add(name);
+          const qualified = pluginId
+            ? pluginId.split("@")[0] + ":" + name
+            : name;
+          const active = enabled(c, { name: qualified, path });
+          if (!includeDisabled && (!active || byName.has(qualified))) continue;
+          byName.add(qualified);
           rows.push({
-            name,
+            name: qualified,
+            pluginId,
             description: description.trim().replace(/\s+/g, " "),
             shortDescription:
               typeof metadata?.["short-description"] === "string"

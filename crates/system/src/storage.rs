@@ -30,6 +30,19 @@ impl Writers {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("session lock unavailable"))?;
+        if method.starts_with("plugins/") {
+            ensure!(path == home.join("plugins"), "invalid plugin root");
+            if method == "plugins/release" {
+                writers.remove(path);
+                return Ok(Value::Null);
+            }
+            let dir = open_private(path)?;
+            ensure!(dir.metadata()?.is_dir(), "invalid plugin directory");
+            dir.try_lock()
+                .context("another plugin edit is in progress")?;
+            writers.insert(path.to_owned(), dir);
+            return Ok(Value::Bool(true));
+        }
         if method.starts_with("memory/") {
             let rel = path.strip_prefix(home)?;
             let scope = path

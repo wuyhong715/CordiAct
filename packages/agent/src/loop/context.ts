@@ -106,7 +106,10 @@ function catalog(list: Skill[], c: Settings, model: Model): string {
     .sort(
       (a, b) => Number(b.scope === "system") - Number(a.scope === "system"),
     );
-  const root = (s: Skill) => dirname(dirname(s.path));
+  const root = (s: Skill) =>
+    s.pluginId
+      ? join(c.home, "plugins", "cache", s.pluginId.split("@")[1]!)
+      : dirname(dirname(s.path));
   const roots = [...new Set(visible.map(root))].sort();
   const compact = visible.map((s) => ({
     ...s,

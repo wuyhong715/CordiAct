@@ -182,6 +182,14 @@ export interface Interaction {
   ): Promise<string | undefined>;
 }
 export type McpApproval = "approve" | "writes" | "prompt" | "auto";
+export function effectiveMcp(c: Settings) {
+  const off = new Set(
+    (c.packages ?? [])
+      .filter((pkg) => c.disabledPluginIds?.includes(pkg.id))
+      .flatMap((pkg) => pkg.servers),
+  );
+  return (c.mcp_servers ?? []).filter((s) => !off.has(s.name));
+}
 export interface McpServer {
   name: string;
   transport: "stdio" | "streamable_http";
@@ -310,6 +318,8 @@ export interface Settings {
   features: Record<string, boolean> | null;
   history: string | null;
   mcp_servers: McpServer[] | null;
+  packages?: import("./market/activation.ts").Package[];
+  disabledPluginIds?: string[];
 }
 export interface Goal {
   threadId: string;

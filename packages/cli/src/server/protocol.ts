@@ -249,7 +249,7 @@ export function started(agent: Pick<Agent, "state">, thread: Thread) {
     model: options.model,
     modelProvider: c.provider,
     serviceTier: options.serviceTier ?? null,
-    disabledPluginIds: [],
+    disabledPluginIds: c.disabledPluginIds ?? [],
     cwd: c.root,
     instructionSources: [],
     approvalPolicy: c.approval === "on-failure" ? "on-request" : c.approval,

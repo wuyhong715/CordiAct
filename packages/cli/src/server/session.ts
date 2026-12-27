@@ -36,6 +36,11 @@ import { McpEditor } from "./mcp.ts";
 import { ThreadUI } from "./interaction.ts";
 import { replay, goal, started, turn } from "./protocol.ts";
 
+function disabledPlugins(v: unknown) {
+  if (!Array.isArray(v) || v.some((id) => typeof id !== "string" || !id.trim()))
+    throw new RpcError(-32600, "invalid disabledPluginIds");
+  return [...new Set<string>(v)];
+}
 const optional = (v: unknown) => (v == null ? undefined : string(v));
 export function inputItems(raw: unknown): UserInput[] {
   if (!Array.isArray(raw) || !raw.length)
@@ -268,7 +273,10 @@ export class Session {
           optional(p.permissions) ??
           (p.sandbox == null ? defaults.permission_profile : undefined),
       });
+      if (p.disabledPluginIds != null)
+        config.disabledPluginIds = disabledPlugins(p.disabledPluginIds);
       if (isolated) {
+        config.packages = [];
         config.instructions = string(p.developerInstructions);
         config.effort = null;
         config.compact_prompt = null;
@@ -446,7 +454,7 @@ export class Session {
     const current = started(this.agent, thread);
     const { options, settings } = this.agent.state;
     return {
-      disabledPluginIds: [],
+      disabledPluginIds: settings.disabledPluginIds ?? [],
       cwd: current.cwd,
       environments: thread.environments,
       approvalPolicy: current.approvalPolicy,
@@ -488,12 +496,17 @@ export class Session {
         -32600,
         "start a new thread to change the working directory",
       );
-    if (p.disabledPluginIds != null || p.runtimeWorkspaceRoots != null)
+    if (p.runtimeWorkspaceRoots != null)
       throw new RpcError(-32600, "unsupported thread setting");
+    const disabled =
+      p.disabledPluginIds != null
+        ? disabledPlugins(p.disabledPluginIds)
+        : undefined;
     const selected = await this.#selection(p);
     const changes = sessionOptions(p);
     const before = this.#settings();
     await this.access(p, false, selected);
+    if (disabled) settings.disabledPluginIds = disabled;
     if (changes.model) options.model = changes.model;
     if (changes.effort) options.effort = changes.effort;
     if (changes.summary) settings.reasoning_summary = changes.summary;

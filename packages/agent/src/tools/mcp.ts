@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/mcp_tool_call.rs,
 // tools/handlers/mcp_resource.rs and codex-mcp (Apache-2.0).
+import { effectiveMcp } from "../types.ts";
 import { mcpPages, mcpCatalog } from "./mcp-catalog.ts";
 import { callMcp } from "./elicitation.ts";
 import { assets } from "../assets.ts";
@@ -310,7 +311,7 @@ function resources(turn: Turn, servers: McpServer[]): Definition[] {
 }
 
 export async function mcpTools(turn: Turn): Promise<Definition[]> {
-  const enabled = (turn.settings.mcp_servers ?? []).filter((s) => s.enabled);
+  const enabled = effectiveMcp(turn.settings).filter((s) => s.enabled);
   if (!enabled.length && !turn.code) return [];
   const groups = await Promise.all(
     enabled.map(async (s) => {

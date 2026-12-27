@@ -162,6 +162,7 @@ jobs:
           /usr/bin/python3 tests/review.py || failed=1
           /usr/bin/python3 tests/file_search.py || failed=1
           /usr/bin/python3 tests/skills.py || failed=1
+          /usr/bin/python3 tests/marketplace.py || failed=1
           /usr/bin/python3 tests/attachments.py || failed=1
           /usr/bin/python3 tests/configuration.py || failed=1
           /usr/bin/python3 tests/features.py || failed=1

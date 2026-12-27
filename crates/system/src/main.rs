@@ -98,6 +98,14 @@ impl Host {
             let mut current = settings
                 .lock()
                 .map_err(|_| anyhow::anyhow!("settings unavailable"))?;
+            if req.method == "mcp/configurePlugins" {
+                // Only during initialization, before the host handles any
+                // client requests. User-defined MCP servers retain priority.
+                let settings = Arc::get_mut(&mut current).context("configuration in use")?;
+                let mcp = Arc::get_mut(&mut settings.mcp).context("MCP in use")?;
+                mcp.add_plugins(params)?;
+                return Ok(mcp.describe());
+            }
             if matches!(
                 req.method.as_str(),
                 "permissions/preview" | "permissions/select"
@@ -134,7 +142,9 @@ impl Host {
                 ))
             }
             method @ ("session/acquire" | "session/release" | "memory/acquire"
-            | "memory/release") => self.writers.request(&self.home, method, params),
+            | "memory/release" | "plugins/acquire" | "plugins/release") => {
+                self.writers.request(&self.home, method, params)
+            }
             method @ ("responses/stream" | "responses/websocket") => {
                 api::stream(self, config, params, reply, method == "responses/websocket").await
             }

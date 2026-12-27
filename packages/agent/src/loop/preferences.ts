@@ -22,6 +22,7 @@ export interface TurnPreferences {
   approval: Settings["approval"];
   reviewer: Settings["reviewer"];
   trusted: boolean;
+  disabledPluginIds?: string[];
 }
 
 export function turnPreferences(
@@ -42,6 +43,7 @@ export function turnPreferences(
     approval: settings.approval,
     reviewer: settings.reviewer,
     trusted: settings.trusted,
+    disabledPluginIds: settings.disabledPluginIds,
   };
 }
 
@@ -63,6 +65,10 @@ export async function restorePreferences(
       settings.reasoning_summary = saved.summary ?? null;
     if (!explicit.has("service_tier")) options.serviceTier = saved.tier;
     options.planMode = saved.plan === true;
+    if (Array.isArray(saved.disabledPluginIds))
+      settings.disabledPluginIds ??= saved.disabledPluginIds.filter(
+        (id) => typeof id === "string",
+      );
   }
   // Recompile the profile under today's policy, only for the same host root
   // and trust choice. Moving a thread never moves filesystem privileges.

@@ -32,6 +32,7 @@ import { exportBindings } from "./server/exports.ts";
 import { sendMessage } from "./server/debug.ts";
 import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
+import { plugin } from "./plugin.ts";
 import { features } from "./features.ts";
 import { parse, type Args } from "./args.ts";
 import { savedCommand } from "./saved.ts";
@@ -156,6 +157,8 @@ async function start(
   if (args.route === "debug models") return void print(modelCatalog());
   if (command === "sandbox") return sandbox(args, system, signal);
   if (command === "mcp") return mcp(args, c, system, signal, print);
+  if (command === "plugin")
+    return void print(await plugin(args, c, system, signal));
   if (command === "features")
     return features(args, c.features, system, signal, print);
   if (["archive", "unarchive", "queue", "delete"].includes(command)) {
@@ -658,6 +661,7 @@ async function main() {
       "sessions",
       "doctor",
       "plugins",
+      "plugin",
       "skills",
     ].includes(args.command) ||
     args.route === "sandbox uninstall"

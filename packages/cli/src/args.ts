@@ -47,6 +47,18 @@ function validate(input: ReturnType<typeof tokens>) {
     )
       throw Error("--worktree 仅适用于可保存的新会话或分支");
   }
+  if (command === "plugin") {
+    if (v.available && !v.json) fail("--available 需要 --json");
+    const list = route.endsWith(" list");
+    if (
+      list
+        ? positional.length > 0
+        : route === "plugin marketplace upgrade"
+          ? positional.length > 1
+          : positional.length !== 1
+    )
+      fail("请检查插件命令的位置参数");
+  }
   if (command === "queue") {
     if (!v.thread || !v.message || positional.length)
       fail("需要 --thread 和 --message");

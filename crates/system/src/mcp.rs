@@ -56,6 +56,22 @@ impl Servers {
         }
         Ok(Self(servers, auth))
     }
+    pub fn add_plugins(&mut self, entries: Value) -> Result<()> {
+        let entries = entries.as_object().context("invalid plugin MCP settings")?;
+        for (name, entry) in entries {
+            if self.0.contains_key(name) {
+                continue;
+            }
+            let Ok(mut parsed) = Self::parse(&json!({"mcp_servers":{(name):entry}})) else {
+                continue;
+            };
+            if let Some(mut server) = parsed.0.remove(name) {
+                server.auth = self.1.clone();
+                self.0.insert(name.clone(), server);
+            }
+        }
+        Ok(())
+    }
     pub fn describe(&self) -> Value {
         Value::Array(self.0.iter().map(|(name,server)|{
             let c=&server.config;

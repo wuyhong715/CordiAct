@@ -1,5 +1,13 @@
 import { resolveContent } from "./loop/user-input.ts";
 export { resolveContent };
+export { Catalog, marketplaceSource } from "./market/catalog.ts";
+export {
+  selection as pluginSelection,
+  type Market,
+  type PluginEntry,
+  type Source as PluginSource,
+} from "./market/manifest.ts";
+export { capabilities as pluginCapabilities } from "./market/activation.ts";
 import { promptItems } from "./loop/prompt-debug.ts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUIDv7 } from "node:crypto";
