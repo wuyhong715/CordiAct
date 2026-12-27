@@ -30,6 +30,7 @@ class Tty:
             os.close(child)
 
     def size(self,x,y):
+        self.width=x
         fcntl.ioctl(self.fd,termios.TIOCSWINSZ,struct.pack("HHHH",y,x,0,0))
         if hasattr(self,"proc"):
             self.proc.send_signal(signal.SIGWINCH)
@@ -55,7 +56,16 @@ class Tty:
                 self.raw+=data
         raise AssertionError((needle,self.raw[-1100:].decode(errors="replace")))
 
+    def idle(self):
+        # A streamed reply can paint before turn completion. Request a fresh
+        # frame and wait for the idle composer, even if the preceding frame
+        # had identical footer text. During a turn Ctrl+D interrupts instead.
+        self.cursor=len(self.raw)
+        self.size(108 if self.width!=108 else 109,24)
+        self.expect("Ctrl+D 退出")
+
     def exit(self):
+        self.idle()
         self.send("\x04")
         self.expect("\x1b[?1049l")
         assert self.proc.wait(timeout=8)==0
@@ -105,6 +115,7 @@ class Terminal(unittest.TestCase):
                 ui.send("第三行\r\r")
                 ui.expect("中文回答2")
                 self.assertEqual(users(api.requests[1])[-1],"中文🔬\n第三行")
+                ui.idle()
                 ui.send("\x1b[Z")
                 ui.expect("规划模式")
                 ui.exit()
