@@ -92,6 +92,21 @@ export interface Host {
   home: string;
   originator: string;
 }
+// A committed delta may include unchanged lines or a deleted file which
+// was never part of the conversation. Keep the live preview out of rollouts.
+function savedView(entry: import("@codex-v2/Turn").Turn) {
+  return {
+    ...entry,
+    items: entry.items.map((item) =>
+      item.type === "fileChange"
+        ? {
+            ...item,
+            changes: item.changes.map((change) => ({ ...change, diff: "" })),
+          }
+        : item,
+    ),
+  };
+}
 export class Session {
   readonly system: System;
   readonly ui: ThreadUI;
@@ -370,7 +385,7 @@ export class Session {
         if (p.serviceTierForTurn != null) options.serviceTier = previousTier;
       }
       for (const entry of this.ui.turns.slice(from)) {
-        await history.flush({ type: "app_turn", turn: entry });
+        await history.flush({ type: "app_turn", turn: savedView(entry) });
       }
     };
     return answer({ turn: current }, () => {
@@ -429,7 +444,7 @@ export class Session {
           for (const entry of this.ui.turns.slice(from))
             await this.agent.state.history.flush({
               type: "app_turn",
-              turn: entry,
+              turn: savedView(entry),
             });
         })
         .catch((e) => this.ui.notice(errorText(e)))
