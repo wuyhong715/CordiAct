@@ -39,7 +39,7 @@ import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
 import { answer, Connection, RpcError, type Wire } from "./connection.ts";
 import { listen } from "./listener.ts";
-import { proxy } from "./wire.ts";
+import { localSocket, proxy } from "./wire.ts";
 import { pluginRequest } from "./plugins.ts";
 import { websocketOptions } from "../executor.ts";
 import {
@@ -258,6 +258,18 @@ class Server {
       session.mcp.start();
       if (kind === "resume") this.queue.dispatch(session);
     });
+  }
+  async recover(id: string) {
+    if (this.sessions.has(id)) return;
+    // A recovered runtime has no subscriber until an actual resume. Loading a
+    // rollout never replays an interrupted tool call or an old approval.
+    const { cwd } = await this.#find(id);
+    const channel = new Channel(this.pool!, this.host.rpc);
+    channel.detach(this.host.rpc);
+    const s = await Session.open(this.host, { cwd }, { id, fork: false }, channel);
+    this.sessions.set(id, s);
+    this.queue.bind(s);
+    s.mcp.start();
   }
   async #read(p: Dict) {
     const id = string(p.threadId, "threadId");
@@ -765,10 +777,19 @@ export async function serve(args: Args, binary: string, signal: AbortSignal) {
   if (args.words.length)
     throw Error("unsupported app-server operation " + args.words.join(" "));
   if (args.v.listen && args.v.listen !== "stdio://") {
-    const pool = new SessionPool();
+    const managed =
+      process.env.CORDIACT_MANAGED_DAEMON === "1" &&
+      args.v.listen === "unix://" + localSocket();
+    delete process.env.CORDIACT_MANAGED_DAEMON;
+    const shutdown = new AbortController();
+    const pool = new SessionPool(managed ? appHome() : undefined);
     try {
-      return await listen(args, binary, signal, (wire, s) =>
-        connected(args, binary, s, wire, pool),
+      return await listen(
+        args,
+        binary,
+        AbortSignal.any([signal, shutdown.signal]),
+        (wire, s) => connected(args, binary, s, wire, pool),
+        managed ? () => shutdown.abort() : undefined,
       );
     } finally {
       await pool.close();
@@ -802,6 +823,7 @@ export async function connected(
       settings,
       pool,
     );
+    await pool?.restore(server.recover.bind(server));
     const receive = server.receive.bind(server);
     await rpc.listen(
       (method, p, notification) =>

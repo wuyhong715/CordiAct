@@ -165,7 +165,12 @@ async function savedId(client: Client, args: Args) {
 
 export async function resumeQueued(client: Client, threadId: string) {
   try {
-    await client.call("thread/resume", { threadId, excludeTurns: true });
+    const { thread } = await client.call<{ thread: Thread }>("thread/read", {
+      threadId,
+      includeTurns: false,
+    });
+    if (thread.status.type === "notLoaded")
+      await client.call("thread/resume", { threadId, excludeTurns: true });
   } catch (e) {
     process.stderr.write(
       "消息已保存，恢复会话失败。" + safe(errorText(e)) + "\n",

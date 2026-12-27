@@ -68,6 +68,7 @@ export async function connect(
   signal: AbortSignal,
   tokenEnv?: string,
   timeout = 10_000,
+  route: "/rpc" | "/daemon/shutdown" = "/rpc",
 ) {
   const unix = endpoint.startsWith("unix://");
   let url: string;
@@ -78,7 +79,7 @@ export async function connect(
     const path = localSocket(endpoint.slice(7));
     // Avoid URL parsing of a filesystem path (spaces, %, # and : are legal).
     socketPath = await socketTarget(path);
-    url = "ws://localhost/rpc";
+    url = "ws://localhost" + route;
   } else {
     const address = new URL(endpoint);
     if (

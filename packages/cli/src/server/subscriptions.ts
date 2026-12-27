@@ -4,6 +4,9 @@
 import { aborted, type Dict } from "@cordiact/agent";
 import { type Connection, type Endpoint } from "./connection.ts";
 import type { Session } from "./session.ts";
+import { join } from "node:path";
+import { rm } from "node:fs/promises";
+import { readState, writeAtomic } from "./managed.ts";
 
 interface Attachment {
   rpc: Connection;
@@ -107,6 +110,25 @@ export class SessionPool {
   readonly clients = new Set<Connection>();
   readonly #tails = new Map<string, Promise<void>>();
   readonly pendingQueue = new Set<string>();
+  readonly #recovery?: string;
+  #restoring?: Promise<void>;
+  constructor(home?: string) {
+    if (home)
+      this.#recovery = join(home, "app-server-daemon", "loaded-threads.json");
+  }
+  restore(resume: (id: string) => Promise<void>) {
+    if (!this.#recovery) return;
+    return (this.#restoring ??= this.#recover(this.#recovery, resume));
+  }
+  async #recover(path: string, resume: (id: string) => Promise<void>) {
+    const saved = await readState(path).catch(() => null);
+    await rm(path, { force: true }).catch(() => {});
+    if (!Array.isArray(saved)) return;
+    for (const id of new Set(saved)) {
+      if (typeof id === "string" && /^[a-f0-9-]{36}$/.test(id))
+        await resume(id).catch(() => {});
+    }
+  }
   broadcast(method: string, p: unknown) {
     for (const rpc of this.clients) rpc.notify(method, p);
   }
@@ -144,6 +166,14 @@ export class SessionPool {
     }
   }
   async close() {
+    if (this.#recovery && this.#restoring) {
+      await this.#restoring;
+      const ids = [...this.sessions.values()]
+        .filter((s) => !s.ephemeral && s.agent.state.history.persisted)
+        .map((s) => s.id)
+        .sort();
+      await writeAtomic(this.#recovery, ids).catch(() => {});
+    }
     await Promise.allSettled([...this.sessions.values()].map((s) => s.close()));
     this.sessions.clear();
     this.clients.clear();

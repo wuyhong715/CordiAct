@@ -24,6 +24,7 @@ export class Client {
   #disconnected = Promise.withResolvers<Error>();
   readonly disconnected = this.#disconnected.promise;
   onMessage: Notification = () => {};
+  info: Dict = {};
   onRequest?: Handler;
   constructor(
     wire: Wire,
@@ -44,7 +45,7 @@ export class Client {
       await connect(endpoint, signal, tokenEnv, timeout),
     );
     try {
-      await client.call(
+      client.info = await client.call(
         "initialize",
         {
           clientInfo: { name, version: assets.version },

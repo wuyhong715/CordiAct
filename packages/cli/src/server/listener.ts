@@ -108,6 +108,7 @@ export async function listen(
   binary: string,
   signal: AbortSignal,
   serve: (w: Wire, s: AbortSignal) => Promise<void>,
+  shutdown?: () => void,
 ) {
   const value = args.v.listen!;
   const path = value.startsWith("unix://")
@@ -145,6 +146,8 @@ export async function listen(
   });
   http.on("upgrade", (req, socket, head) => {
     if (req.headers.origin != null) return deny(socket, 403);
+    const stopping = req.url?.split("?")[0] === "/daemon/shutdown";
+    if (stopping && (!path || !shutdown)) return deny(socket, 403);
     if (signal.aborted || peers.size > 128) return deny(socket, 400);
     void (async () => {
       if (protectedSocket) {
@@ -157,6 +160,24 @@ export async function listen(
       }
       if (signal.aborted || socket.destroyed) return socket.destroy();
       multiplex.handleUpgrade(req, socket, head, (ws) => {
+        if (stopping) {
+          ws.on("error", () => ws.terminate());
+          const limit = setTimeout(() => ws.terminate(), 3000);
+          ws.once("close", () => clearTimeout(limit));
+          ws.once("message", (data, binary) => {
+            if (binary || data.toString() !== String(process.pid))
+              return ws.close(1008);
+            ws.send(String(process.pid), (error) => {
+              if (error) return ws.terminate();
+              const delay = setTimeout(() => shutdown?.(), 2000);
+              ws.once("close", () => {
+                clearTimeout(delay);
+                shutdown?.();
+              });
+            });
+          });
+          return;
+        }
         const transport = wire(ws);
         const child = new AbortController();
         const stop = () => child.abort();

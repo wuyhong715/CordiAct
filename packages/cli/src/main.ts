@@ -1,7 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/exec/src/lib.rs,
 // cli/src/main.rs and tui/src/app.rs (Apache-2.0).
 import { constants } from "node:fs";
-import { open, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, open, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   Agent,
@@ -21,6 +21,8 @@ import {
 } from "@cordiact/agent";
 import { completion, modelCatalog } from "./release.ts";
 import { remote } from "./remote.ts";
+import { daemon } from "./server/daemon.ts";
+import { localSocket } from "./server/wire.ts";
 import {
   launchDirectory,
   resumeSelection,
@@ -685,6 +687,17 @@ async function main() {
     return;
   }
   if (args.command === "app-server") {
+    if (args.route.startsWith("app-server daemon ")) {
+      process.on("SIGINT", cancel);
+      try {
+        const result = await daemon(args, binary, controller.signal);
+        if (result) print(result);
+      } finally {
+        process.off("SIGINT", cancel);
+        process.off("SIGTERM", cancel);
+      }
+      return;
+    }
     if (args.v["print-startup-config"]) {
       const sys = new System(binary, args.root, appHome());
       try {
@@ -713,6 +726,15 @@ async function main() {
   let system: System | undefined;
   let checkout: PendingCheckout | undefined;
   try {
+    if (
+      !args.v.remote &&
+      !args.v["no-daemon"] &&
+      ["queue", "archive", "unarchive", "delete"].includes(args.command)
+    ) {
+      const path = localSocket();
+      if (await lstat(path).catch(() => undefined))
+        args.v.remote = "unix://" + path;
+    }
     if (args.v.remote)
       return await remote(
         args,
