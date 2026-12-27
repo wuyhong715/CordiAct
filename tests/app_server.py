@@ -33,6 +33,8 @@ SPECIAL = {
     "account/login/cancel": "v2/CancelLoginAccountResponse",
     "account/logout": "v2/LogoutAccountResponse",
     "item/agentMessage/delta": "v2/AgentMessageDeltaNotification",
+    "item/reasoning/summaryPartAdded":"v2/ReasoningSummaryPartAddedNotification",
+    "item/reasoning/summaryTextDelta":"v2/ReasoningSummaryTextDeltaNotification",
     "thread/compacted": "v2/ContextCompactedNotification",
     "item/commandExecution/requestApproval": "CommandExecutionRequestApprovalParams",
     "item/fileChange/requestApproval": "FileChangeRequestApprovalParams",

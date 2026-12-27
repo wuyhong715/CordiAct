@@ -134,6 +134,33 @@ export class ThreadUI implements Interaction {
       completedAtMs,
     });
   }
+  summary(event: import("@cordiact/agent").SummaryEvent) {
+    if (!this.active) return;
+    const id = event.id;
+    if (event.type === "complete") {
+      this.#end({ id, type: "reasoning", summary: event.parts, content: [] });
+      return;
+    }
+    if (!this.#pending.has(id))
+      this.#start({ id, type: "reasoning", summary: [], content: [] });
+    if (event.type === "start") return;
+    const ids = {
+      threadId: this.id,
+      turnId: this.active.id,
+      itemId: id,
+      summaryIndex: event.index,
+    };
+    if (event.type === "part")
+      this.rpc.notify(
+        "item/reasoning/summaryPartAdded",
+        ids satisfies import("@codex-v2/ReasoningSummaryPartAddedNotification").ReasoningSummaryPartAddedNotification,
+      );
+    else
+      this.rpc.notify("item/reasoning/summaryTextDelta", {
+        ...ids,
+        delta: event.text,
+      } satisfies import("@codex-v2/ReasoningSummaryTextDeltaNotification").ReasoningSummaryTextDeltaNotification);
+  }
   diff(diff: string) {
     if (!this.active) return;
     this.rpc.notify("turn/diff/updated", {
@@ -220,6 +247,7 @@ export class ThreadUI implements Interaction {
       );
     } else if ("item" in e) {
       const item = e.item;
+      if (item.type === "reasoning" && info?.details?.summaryStreamed) return;
       if (item.type === "todo_list" && Array.isArray(item.items)) {
         if (e.type === "item.completed") return;
         this.rpc.notify("turn/plan/updated", {
@@ -248,6 +276,8 @@ export class ThreadUI implements Interaction {
         info?.details?.cwd ?? this.agent.state.settings.root,
       );
       if (!data) return;
+      if (data.type === "reasoning" && info?.details?.summaryParts)
+        data.summary = info.details.summaryParts;
       if (e.type === "item.started") this.#start(data);
       if (e.type === "item.completed") {
         this.#end(data);

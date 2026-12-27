@@ -20,6 +20,8 @@
 
 按 `threadId`、`turnId` 和 `itemId` 关联事件。将 `item/agentMessage/delta` 的文本增量显示在对应消息中，收到 `item/completed` 时用完整内容校准。在 `turn/completed` 中检查 `turn.status`。如需所有条目，可请求 `thread/read` 并设置 `includeTurns: true`。
 
+模型返回公开摘要时，`item/reasoning/summaryPartAdded` 开启一段，`item/reasoning/summaryTextDelta` 的 `delta` 追加到对应 `summaryIndex`。完成时以 `item/completed` 的 `summary` 数组为准。部分服务只提供最终摘要。客户端不会收到原始推理内容或加密字段。
+
 如果服务发来同时含 `method` 和 `id` 的请求，客户端需按同一个 `id` 回复。命令和文件修改分别使用 `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`。展示命令、工作目录和原因。修改文件时，从相同条目的 `item/started` 取得路径及改动，用户确认后才返回 `accept`。下面是拒绝示例。
 
 ```jsonl

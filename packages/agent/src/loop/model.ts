@@ -1,10 +1,12 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/model_request.rs
 // and core/src/session/turn.rs::try_run_sampling_request (Apache-2.0).
 import { assets } from "../assets.ts";
+import { randomUUIDv7 } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Turn } from "../turn.ts";
 import {
   addUsage,
+  summaryParts,
   errorText,
   isCall,
   type StreamEvent,
@@ -136,6 +138,7 @@ export async function sample(
     if (!ws) forgetResponse(turn.history);
     let streamed = false;
     let messageId: string | undefined;
+    let summaryId: string | undefined;
     try {
       const complete = await turn.system.call<Complete, StreamEvent>(
         ws ? "responses/websocket" : "responses/stream",
@@ -145,6 +148,34 @@ export async function sample(
           switch (event.type) {
             case "added":
               if (event.kind === "message") messageId = event.id ?? undefined;
+              if (!compact && event.kind === "reasoning" && turn.ui.summary) {
+                summaryId = event.id || "rs_" + randomUUIDv7();
+                turn.ui.summary({ type: "start", id: summaryId });
+              }
+              break;
+            case "summary_part":
+            case "summary_delta":
+              if (
+                summaryId &&
+                Number.isSafeInteger(event.index) &&
+                event.index >= 0
+              ) {
+                if (event.type === "summary_part")
+                  turn.ui.summary?.({
+                    type: "part",
+                    id: summaryId,
+                    index: event.index,
+                  });
+                else if (event.text) {
+                  streamed = true;
+                  turn.ui.summary?.({
+                    type: "delta",
+                    id: summaryId,
+                    index: event.index,
+                    text: event.text,
+                  });
+                }
+              }
               break;
             case "delta":
               if (!compact && event.text) {
@@ -154,6 +185,18 @@ export async function sample(
               break;
             case "item":
               items.push(event.item);
+              if (
+                !compact &&
+                event.item.type === "reasoning" &&
+                turn.ui.summary
+              ) {
+                turn.ui.summary({
+                  type: "complete",
+                  id: summaryId || event.item.id || "rs_" + randomUUIDv7(),
+                  parts: summaryParts(event.item),
+                });
+                summaryId = undefined;
+              }
               break;
           }
         },

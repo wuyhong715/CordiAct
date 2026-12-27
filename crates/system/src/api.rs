@@ -311,6 +311,15 @@ pub(super) async fn forward(mut stream: ResponseStream, reply: &Reply) -> Result
                 json!({"type":"added", "kind":item["type"],"id":item["id"]})
             }
             ResponseEvent::OutputTextDelta(delta) => json!({"type":"delta", "text":delta}),
+            ResponseEvent::ReasoningSummaryPartAdded { summary_index } => {
+                json!({"type":"summary_part","index":summary_index})
+            }
+            ResponseEvent::ReasoningSummaryDelta {
+                delta,
+                summary_index,
+            } => {
+                json!({"type":"summary_delta","text":delta,"index":summary_index})
+            }
             ResponseEvent::OutputItemDone(item) => {
                 let mut item = serde_json::to_value(item)?;
                 if item["type"] == "reasoning"
@@ -330,7 +339,8 @@ pub(super) async fn forward(mut stream: ResponseStream, reply: &Reply) -> Result
                 ensure!(!interrupted, "Responses interrupted by provider");
                 return Ok(json!({"id":response_id, "usage":token_usage, "end_turn":end_turn}));
             }
-            // The UI renders completed summaries. Raw reasoning is never an event.
+            // Only public summary events are relayed. The authoritative text
+            // is on OutputItemDone. Raw reasoning is never an event.
             _ => continue,
         };
         reply.event(event).await?;

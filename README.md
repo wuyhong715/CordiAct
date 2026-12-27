@@ -50,7 +50,7 @@ cordiact review --uncommitted
 | 将输入留到下一轮 | 运行中按 Tab |
 | 换行 | Ctrl+J 或 Alt+Enter |
 | 搜索输入历史、切换计划模式 | Ctrl+R、Shift+Tab |
-| 展开工具输出、回看对话 | Ctrl+T、PgUp / PgDn |
+| 展开工具输出和模型公开摘要、回看对话 | Ctrl+T、PgUp / PgDn |
 | 中断当前回合、关闭弹窗 | Esc |
 | 选择较早的一轮对话并重新编辑 | 空输入时连按两次 Esc |
 | 退出 | 空输入时 Ctrl+D 或 `/exit` |

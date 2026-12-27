@@ -90,6 +90,7 @@ export class Screen extends Terminal {
   #failed = false;
   #usage?: Partial<Usage>;
   #stream?: Block;
+  #summary = "";
   #redraw?: NodeJS.Timeout;
   #tick?: NodeJS.Timeout;
   #blocked = false;
@@ -829,6 +830,17 @@ export class Screen extends Terminal {
   override failure(e: unknown) {
     if (!this.#failed) this.#append({ kind: "error", text: errorText(e) });
     this.#failed = false;
+  }
+  summary(event: import("@cordiact/agent").SummaryEvent) {
+    if (event.type === "delta") {
+      this.#summary = (this.#summary + event.text).slice(0, 512);
+      const heading = line(this.#summary.split("\n")[0]).replace(/\*\*/g, "");
+      if (heading) this.#status = heading;
+    } else {
+      this.#summary = "";
+      this.#status = "思考中";
+    }
+    this.#schedule();
   }
   override delta(value: string) {
     this.#status = "输出中";

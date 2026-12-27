@@ -91,7 +91,15 @@ export interface ApprovalRequest {
   explanation?: string;
   unsandboxed: boolean;
 }
+export type SummaryEvent = { id: string } & (
+  | { type: "start" }
+  | { type: "part"; index: number }
+  | { type: "delta"; index: number; text: string }
+  | { type: "complete"; parts: string[] }
+);
 export interface DisplayDetails {
+  summaryStreamed?: boolean;
+  summaryParts?: string[];
   changes?: {
     path: string;
     kind: string;
@@ -104,6 +112,7 @@ export interface DisplayDetails {
 }
 export interface Interaction {
   diff?(value: string): void;
+  summary?(event: SummaryEvent): void;
   dynamic?(
     request: import("@codex-v2/DynamicToolCallParams").DynamicToolCallParams,
     signal: AbortSignal,
@@ -279,7 +288,19 @@ export type StreamEvent =
   | { type: "model"; model: string }
   | { type: "added"; kind: string; id?: string | null }
   | { type: "delta"; text: string }
+  | { type: "summary_part"; index: number }
+  | { type: "summary_delta"; text: string; index: number }
   | { type: "item"; item: InputItem };
+export function summaryParts(item: InputItem) {
+  if (item.type !== "reasoning" || !Array.isArray(item.summary)) return [];
+  return item.summary.flatMap((part) =>
+    record(part) &&
+    part.type === "summary_text" &&
+    typeof part.text === "string"
+      ? [part.text]
+      : [],
+  );
+}
 export interface Complete {
   id: string;
   usage?: Usage;

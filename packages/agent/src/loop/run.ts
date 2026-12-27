@@ -6,6 +6,7 @@ import {
   errorText,
   isCall,
   record,
+  summaryParts,
   textOf,
   type InputItem,
   type Content,
@@ -32,17 +33,19 @@ function display(turn: Turn, item: InputItem) {
       item.id,
     );
   } else if (item.type === "reasoning" && Array.isArray(item.summary)) {
-    const summary = item.summary
-      .flatMap((part) =>
-        record(part) && typeof part.text === "string" ? [part.text] : [],
-      )
-      .join("\n");
+    const parts = summaryParts(item);
+    const summary = parts.join("\n");
     if (summary)
-      turn.item("item.completed", {
-        id: turn.next(),
-        type: "reasoning",
-        text: summary,
-      });
+      turn.item(
+        "item.completed",
+        {
+          id: turn.next(),
+          type: "reasoning",
+          text: summary,
+        },
+        item.id,
+        { summaryParts: parts, summaryStreamed: !!turn.ui.summary },
+      );
   } else if (item.type === "web_search_call") {
     const action = record(item.action) ? item.action : { type: "other" };
     const web = {
