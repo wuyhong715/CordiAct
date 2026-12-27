@@ -507,6 +507,9 @@ export class History {
     this.id = meta.id;
     this.#path = path;
   }
+  get persisted() {
+    return !!this.#file;
+  }
   get path() {
     return this.#path;
   }

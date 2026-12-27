@@ -18,6 +18,7 @@ import {
   type SessionOptions,
   type Settings,
 } from "@cordiact/agent";
+import { changeDirectory } from "./directory.ts";
 import { sandbox } from "./command.ts";
 import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
@@ -143,7 +144,8 @@ async function start(
   const { v, command, init } = args;
   if (command === "login" || command === "logout")
     return login(system, args, terminal, signal);
-  const c = await system.call<Settings>("initialize", init, signal);
+  const originalSystem = system;
+  let c = await system.call<Settings>("initialize", init, signal);
   if (command === "sandbox") return sandbox(args, system, signal);
   if (command === "mcp") return mcp(args, c, system, signal, print);
   if (command === "archive" || command === "unarchive") {
@@ -242,14 +244,13 @@ async function start(
       ? object(JSON.parse(await readFile(v["output-schema"], "utf8")))
       : undefined,
   };
-  const settings = c;
   const create = (
     resume?: Resume,
     plan?: { options: SessionOptions; markdown: string },
   ) =>
     Agent.open({
       system,
-      settings,
+      settings: c,
       options: { ...(plan?.options ?? options) },
       approvedPlan: plan?.markdown,
       interaction: metaCommand
@@ -355,6 +356,30 @@ async function start(
           )
         )
           throw Error("请用 /back 返回主会话后再操作");
+        if (!openSide && /^\/cd(?:\s|$)/.test(input.trim())) {
+          const next = await changeDirectory(
+            current,
+            terminal,
+            args,
+            input.trim().slice(3).trim(),
+            active,
+          );
+          if (next) {
+            const prev = current;
+            const oldSystem = system;
+            current = next.agent;
+            system = next.system;
+            c = next.settings;
+            try {
+              await prev.close();
+            } finally {
+              await oldSystem.close();
+              terminal.header(current);
+              terminal.notice("工作目录已切换  " + c.root);
+            }
+          }
+          continue;
+        }
         if (!openSide && input.trim() === "/archive") {
           if (!current.state.history.path) throw Error("临时会话无法归档");
           await current.state.history.flush();
@@ -447,7 +472,11 @@ async function start(
     try {
       await current.close();
     } finally {
-      await side?.owner.close();
+      try {
+        await side?.owner.close();
+      } finally {
+        if (system !== originalSystem) await system.close();
+      }
     }
   }
 }

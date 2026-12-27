@@ -33,6 +33,8 @@ import { gitDiff } from "./git-diff.ts";
 export { line, safe } from "./sanitize.ts";
 const slash = [
   "/help",
+  "/cd",
+  "/pwd",
   "/init",
   "/agents",
   "/subagents",
@@ -69,6 +71,7 @@ export const hints = [
   ["/effort [等级]", "查看或切换思考强度"],
   ["/memories", "查看当前目录的记忆设置"],
   ["/pwd", "查看当前工作目录"],
+  ["/cd [目录]", "切换工作目录，已保存的对话将在目标目录分叉"],
   ["/usage", "查看本次会话用量"],
   ["/model [名称]", "查看或切换模型"],
   ["/status", "会话、模型与权限"],
@@ -124,6 +127,10 @@ export class Terminal implements Interaction {
   #history: string[] = [];
   #questions = Promise.resolve<void>(undefined);
   #reported = false;
+  #directory?: string;
+  canChangeDirectory() {
+    return true;
+  }
   protected proposal?: string;
   protected inputTokens = 0;
   protected outputTokens = 0;
@@ -298,7 +305,7 @@ export class Terminal implements Interaction {
                   ? "−"
                   : "~") +
             " " +
-            relative(this.args.root, change.path),
+            relative(this.#directory ?? this.args.root, change.path),
         );
     } else if (item.type === "todo_list" && !end && Array.isArray(item.items)) {
       for (const step of item.items)
@@ -452,6 +459,7 @@ export class Terminal implements Interaction {
   }
   header(agent: Agent) {
     const { settings: c, options } = agent.state;
+    this.#directory = c.root;
     process.stderr.write(
       "\n  " +
         this.accent("◆ CordiAct") +

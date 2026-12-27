@@ -494,6 +494,8 @@ export class Screen extends Terminal {
       }
       if (!editor.value.trim()) return;
       if (!this.#nextInput && !busy) return;
+      if (busy && /^\/cd(?:\s|$)/.test(editor.value.trim()))
+        return this.#flash("请等待主会话空闲后再切换目录");
       const value = editor.submit(!sideCommand(editor.value));
       this.#dismissed = false;
       this.#popupIndex = 0;
@@ -883,6 +885,15 @@ export class Screen extends Terminal {
       this.#draft.history = [...new Set(this.#draft.history)].slice(0, 100);
     }
     this.#render();
+  }
+  override canChangeDirectory() {
+    return (
+      !this.#queue.length &&
+      !this.#steer.length &&
+      !this.#running &&
+      !this.#dialog &&
+      !this.#viewer
+    );
   }
   protected override canOfferPlan() {
     return (
