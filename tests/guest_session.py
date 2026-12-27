@@ -63,5 +63,7 @@ if __name__ == "__main__":
     assert Path("/run/user/1000/cordi.sock").is_socket()
     print(subprocess.check_output([BIN, "--version"], text=True).strip(), flush=True)
     check_sandbox()
+    print("Running the installed plugin and Python regression test", flush=True)
     coding(BIN, (Path.home() / ".local/opt/cordiact/current").resolve(), timeout=300, yield_ms=100)
+    print("Waiting for the cordi MCP prompt in the terminal", flush=True)
     check_status()

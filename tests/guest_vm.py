@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -235,5 +236,11 @@ def main():
     print("Snapshot removed, offline CordiHost VM check passed")
 
 
+def interrupted(signum, _frame):
+    # A cancelled job still needs to close QEMU and remove the sparse image.
+    raise SystemExit(f"Guest verification interrupted by signal {signum}")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
     main()
