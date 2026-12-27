@@ -43,7 +43,8 @@ type Choice = Picker["items"][number];
 type Dialog = {
   title: string;
   choices: Choice[];
-  question?: string;
+  // true keeps the scrollable transcript above a confirmation picker.
+  question?: string | true;
   editor: Composer;
   selected: number;
   done: (value?: string) => void;
@@ -81,6 +82,7 @@ export class Screen extends Terminal {
   #popupIndex = 0;
   #dismissed = false;
   #offset = 0;
+  #contentRows = 1;
   #details = false;
   #note = "";
   #hold = 0;
@@ -315,10 +317,12 @@ export class Screen extends Terminal {
             ? "补充当前任务，或按 Tab 排队"
             : "描述要完成的编程任务，或输入 / 查看命令",
         picker,
-        question: dialog?.question,
+        question: dialog?.question === true ? undefined : dialog?.question,
         expanded: this.#details,
         offset: this.#offset,
       });
+    if ("contentRows" in frame && typeof frame.contentRows === "number")
+      this.#contentRows = frame.contentRows;
     let buffer = "";
     for (const [i, value] of frame.output.entries()) {
       if (value !== this.#lastFrames[i])
@@ -358,7 +362,7 @@ export class Screen extends Terminal {
     if (name === "overflow") return this.#flash("粘贴内容过长");
     if (name === "ctrl-l") return this.#resize();
     if (name === "page-up" || name === "page-down") {
-      const step = Math.max(1, (process.stderr.rows || 24) - 9);
+      const step = Math.max(1, this.#contentRows - 1);
       this.#offset = Math.max(
         0,
         this.#offset + (name === "page-up" ? step : -step),
@@ -530,7 +534,7 @@ export class Screen extends Terminal {
     title: string,
     choices: Choice[],
     signal: AbortSignal,
-    question?: string,
+    question?: string | true,
     current?: string,
     onPick?: (value: string) => void,
   ) {
@@ -570,18 +574,23 @@ export class Screen extends Terminal {
       this.#render();
     });
   }
-  override async ask(question: string, options: string[], signal: AbortSignal) {
+  protected override async question(
+    question: string,
+    options: string[],
+    signal: AbortSignal,
+    keepTranscript = false,
+  ) {
     // A live overview must never hide a new approval or question.
     this.#viewer?.done();
     const task = this.#questions.then(() =>
       this.#choose(
-        "选择答案或直接输入",
+        keepTranscript ? line(question) : "选择答案或直接输入",
         options.map((value, i) => ({
           label: i + 1 + ". " + line(value),
           value,
         })),
         signal,
-        safe(question),
+        keepTranscript || safe(question),
       ),
     );
     this.#questions = task.then(
@@ -875,7 +884,17 @@ export class Screen extends Terminal {
     }
     this.#render();
   }
+  protected override canOfferPlan() {
+    return (
+      !this.#queue.length &&
+      !this.#steer.length &&
+      !this.#dialog &&
+      !this.#viewer &&
+      !this.#draft.value
+    );
+  }
   override begin(value: string, cancel: () => void) {
+    super.begin(value, cancel);
     this.#hold = 0;
     this.#start = Date.now();
     this.#status = "思考中";
@@ -930,6 +949,7 @@ export class Screen extends Terminal {
     this.#proposal.cache = undefined;
     if (event.type === "delta") this.#proposal.text += event.text;
     if (event.type === "complete") {
+      this.proposal = event.text;
       this.#proposal.text = "拟议方案\n" + event.text;
       this.#proposal = undefined;
       this.#status = "思考中";

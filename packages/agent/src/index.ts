@@ -23,6 +23,8 @@ import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
 import type { Requests } from "./system.ts";
+import { approvedPlan } from "./loop/approved-plan.ts";
+export { InvalidPlan } from "./loop/approved-plan.ts";
 import { temporarySide } from "./loop/side.ts";
 import { AgentGroup, agentTools, closeSessions } from "./tools/agents.ts";
 import { controlTools, continuation, userGoal } from "./tools/control.ts";
@@ -78,6 +80,7 @@ export function defaults() {
   plugins.provide("recorded-review", recordedReview);
   plugins.provide("review", reviewTask);
   plugins.provide("side", temporarySide);
+  plugins.provide("approved-plan", approvedPlan);
   plugins.provide("memories", startMemories);
   plugins.tools("codex-shell", shellTools);
   plugins.tools("codex-permissions", permissionTools);
@@ -107,6 +110,7 @@ async function installation(home: string, ephemeral: boolean) {
 interface OpenSession {
   system: Requests;
   seed?: (history: History) => Promise<void>;
+  approvedPlan?: string;
   settings: Settings;
   options: SessionOptions;
   interaction: Interaction;
@@ -173,6 +177,9 @@ export class Agent {
         path: "/root",
         nextItem: () => "item_" + count++,
       });
+      // A failed handoff must not replace the original thread or its UI.
+      if (input.approvedPlan !== undefined)
+        await agent.preparePlan(input.approvedPlan);
       const event = { type: "thread.started" as const, thread_id: history.id };
       plugins.emit(event);
       if (!options.side) interaction.event(event);
@@ -183,6 +190,19 @@ export class Agent {
       await history?.close();
       await plugins.close();
       throw e;
+    }
+  }
+  async preparePlan(markdown: string, path?: string) {
+    if (this.#busy) throw Error("a turn is already active");
+    this.#busy = true;
+    try {
+      return await this.state.plugins.get("approved-plan")(
+        this.state,
+        markdown,
+        path,
+      );
+    } finally {
+      this.#busy = false;
     }
   }
   async side(plugins?: string[]) {

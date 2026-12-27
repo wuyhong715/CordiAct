@@ -243,11 +243,15 @@ async function start(
       : undefined,
   };
   const settings = c;
-  const create = (resume?: Resume) =>
+  const create = (
+    resume?: Resume,
+    plan?: { options: SessionOptions; markdown: string },
+  ) =>
     Agent.open({
       system,
       settings,
-      options: { ...options },
+      options: { ...(plan?.options ?? options) },
+      approvedPlan: plan?.markdown,
       interaction: metaCommand
         ? {
             event: () => {},
@@ -408,6 +412,24 @@ async function start(
           : await current.run(request, images, active);
         if (!side && v["output-last-message"])
           await lastMessage(v["output-last-message"], answer);
+        const plan = await terminal.implementation(current, active);
+        if (plan) {
+          const next = {
+            ...current.state.options,
+            planMode: false,
+            collaborationInstructions: undefined,
+          };
+          if (plan.fresh) {
+            const prev = current;
+            current = await create(undefined, {
+              options: next,
+              markdown: plan.markdown,
+            });
+            await prev.close();
+            terminal.header(current);
+          } else Object.assign(current.state.options, next);
+          prompt = assets.prompts["collaboration/implement"]!;
+        }
       } catch (e) {
         if (!cancel.signal.aborted) terminal.failure(e);
       } finally {

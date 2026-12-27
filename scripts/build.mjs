@@ -64,6 +64,10 @@ function stringConstant(source, name) {
     throw Error("invalid release text " + name);
   return value;
 }
+prompts["collaboration/implement"] = stringConstant(
+  await upstream("tui/src/chatwidget/plan_implementation.rs"),
+  "PLAN_IMPLEMENTATION_CODING_MESSAGE",
+);
 const side = await upstream("context-fragments/src/side_conversation.rs");
 const temporary = side.match(/instructions\.push_str\(("[^\n]+")\);/)?.[1];
 if (!temporary) throw Error("missing temporary side policy");

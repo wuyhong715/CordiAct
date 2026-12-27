@@ -44,7 +44,7 @@ cordiact (Rust 启动器)
 | `thread-store/src/local/paginated_fork.rs`、`core/src/thread_rollout_truncation.rs` | [fork.ts](../packages/agent/src/loop/fork.ts) | 按回合定位到原始记录，选择模型和编辑器共同使用的前缀 |
 | `protocol/src/turn_input.rs`、`core/src/session/inject.rs` | [injection.ts](../packages/agent/src/loop/injection.ts)、[history.ts](../packages/agent/src/loop/history.ts) | TS 按批校验并持久化客户端历史，压缩和代理继承按条目选择内容 |
 | `context-fragments/src/side_conversation.rs`、`tui/src/app_server_session.rs` | [side.ts](../packages/agent/src/loop/side.ts)、[screen.ts](../packages/cli/src/tui/screen.ts) | 复用原版指令和历史分界。TS 隔离临时旁聊的上下文、输入队列与工具状态 |
-| `core/src/session/approved_plan.rs`、`app-server/src/request_processors/turn_processor.rs` | [approved-plan.ts](../packages/cli/src/server/approved-plan.ts)、[process.rs](../crates/system/src/process.rs) | 在目标线程沙盒内比对附件。TS 按模型预算和 UTF-8 边界加入已批准正文 |
+| `core/src/session/approved_plan.rs`、`app-server/src/request_processors/turn_processor.rs` | [approved-plan.ts](../packages/agent/src/loop/approved-plan.ts)、[process.rs](../crates/system/src/process.rs) | 在目标线程沙盒内比对附件。TS 按模型预算和 UTF-8 边界加入已批准正文 |
 | `core/src/session/turn.rs`、`stream_events_utils.rs`、`model_request.rs` | [loop](../packages/agent/src/loop) | TS 管理重试、请求、工具回执、追问、用量与中断 |
 | `core/src/context_manager`、`compact.rs`、`agents_md.rs` | [history.ts](../packages/agent/src/loop/history.ts)、[context.ts](../packages/agent/src/loop/context.ts) | TS 配对调用、恢复、分叉、压缩和项目指令 |
 | `core/src/tools/{router,parallel,orchestrator}.rs` | [router.ts](../packages/agent/src/tools/router.ts) | TS 注册、分发、按写入顺序调度并保持结果顺序 |
@@ -79,7 +79,7 @@ cordiact (Rust 启动器)
 19. `tests/elicitation.py` 对照 MCP 表单、网址确认、取消和拒绝，另测非法字段、中断、非交互模式及终端提交流程。
 20. `tests/mcp_editor.py` 对照服务状态、分页、工具过滤、资源与直接调用，覆盖隔离线程、会话内目录复用和独立表单。
 21. `tests/models.py` 对照模型排序、升级信息、命名空间、回退模型请求、清单开关和协作模式提示词。
-22. `tests/proposals.py` 对照规划消息与草案的增量顺序、替换、缺少闭合标记、终端回放和编辑器恢复。验证附件交接、无环境回退、正文分片和超长输入错误。
+22. `tests/proposals.py` 对照规划消息与草案的增量顺序、替换、缺少闭合标记、终端回放和编辑器恢复。验证附件交接、无环境回退、正文分片和超长输入错误，以及终端的当前会话执行、新会话执行、继续规划、取消和排队。
 23. `tests/injections.py` 对照历史注入内容与顺序，覆盖错误批次、重启、压缩、派生线程和工具隔离。
 24. `tests/recorded_reviews.py` 对照独立评估的实际动作、错误和证据范围，验证跨线程取消、只读权限和无授权缓存。
 25. `tests/delegation.py` 对照 v1 和 v2 的角色、协作模式、工具目录、Code Mode 调用、三层任务和父子元数据。验证默认并发量与名额回收。
@@ -92,6 +92,7 @@ cordiact (Rust 启动器)
 
 ## 已知差异与后续顺序
 
+- 终端把已批准方案带到新会话时使用原版的正文分片路径，不另写本机附件。超出预算时保留原会话，不截断方案。编辑器支持传入已有附件路径。
 - `/side` 和 `/btw` 支持临时旁聊，主回合忙时进入队列，完成后切换。尚未支持持久化旁聊和并排运行。旁聊可以调整模型，不能切换权限档案或修改信任状态。
 - `/agents` 和 `/subagents` 展示进程内的实时任务，尚未移植跨项目代理中心、子线程长期存储或恢复。使用固定发布版的代理别名表。
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、Vim 编辑模式、图像粘贴、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。

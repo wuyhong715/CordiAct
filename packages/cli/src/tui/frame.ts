@@ -254,6 +254,7 @@ export function render(s: Frame) {
   });
   return {
     output,
+    contentRows: space,
     x: Math.min(s.columns - 1, 4 + cursor.x),
     y: Math.max(0, Math.min(height - 1, y)),
   };

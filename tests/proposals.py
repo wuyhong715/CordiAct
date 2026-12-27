@@ -1,5 +1,6 @@
 """Proposed plan streams, final text, persistence and terminal rendering."""
 import json
+import threading
 import unittest
 from app_server import Editor, content
 from parity import BIN, REFERENCE
@@ -157,6 +158,76 @@ class Proposals(unittest.TestCase):
                 self.assertEqual((first["type"],first["text"]),("plan","# 方案\n- Do A.\n"))
                 self.assertEqual((second["type"],second["text"]),("agentMessage",BLOCK))
 
+    def test_terminal_implementation_choices(self):
+        def model(req, n):
+            return sse([message(BLOCK if n == 1 else "received", item=f"answer{n}")], n)
+        for key in ("1", "2", "3"):
+            with self.subTest(key=key), Api(model) as api, Tty(api) as ui:
+                ui.expect("开始编程对话")
+                ui.send("/plan private-request\r")
+                ui.expect("是否执行这份方案")
+                if key == "2":
+                    ui.send("\x1b[200~1\x1b[201~")
+                    ui.expect("手动输入答复")
+                    self.assertEqual(len(api.requests), 1)
+                ui.send(key + "\r")
+                if key == "3":
+                    ui.expect("规划模式")
+                    ui.send("next question\r")
+                ui.expect("received")
+                ui.exit()
+                first, second = api.requests
+                self.assertEqual(first["prompt_cache_key"] == second["prompt_cache_key"], key != "2")
+                self.assertEqual(plans(second), ["# 方案\n- Do A.\n"] if key == "2" else [])
+                self.assertEqual("private-request" in json.dumps(second["input"]), key != "2")
+                self.assertEqual(second["input"][-1]["content"][0]["text"],
+                                 "next question" if key == "3" else "Implement the plan.")
+                self.assertEqual("<collaboration_mode># Plan Mode" in json.dumps(second), key == "3")
+                logs = list((api.codex / "sessions").rglob("*.jsonl"))
+                self.assertEqual(len(logs), 2 if key == "2" else 1)
+                if key == "2":
+                    other = next(p for p in logs if second["prompt_cache_key"] in p.name)
+                    self.assertNotIn("private-request", other.read_text())
+
+    def test_queued_followup_precedes_implementation_prompt(self):
+        gate = threading.Event()
+        def model(req, n):
+            if n == 1:
+                gate.wait(10)
+            return sse([message(BLOCK if n == 1 else "still planning", item=f"answer{n}")], n)
+        with Api(model) as api, Tty(api) as ui:
+            ui.expect("开始编程对话")
+            ui.send("/plan choose\r")
+            ui.expect("补充当前任务")
+            try:
+                ui.send("adjust plan\t")
+                ui.expect("已加入下一轮")
+            finally:
+                gate.set()
+            ui.expect("still planning")
+            ui.exit()
+            self.assertNotIn("是否执行这份方案".encode(), ui.raw)
+            self.assertEqual(api.requests[1]["input"][-1]["content"][0]["text"], "adjust plan")
+
+    def test_failed_handoff_keeps_the_original_thread(self):
+        def model(req, n):
+            return sse([message(BLOCK.replace("Do A.", "K" * 600) if n == 1 else "intact",
+                                item=f"answer{n}")], n)
+        with Api(model) as api, Tty(api, "-c", "model_context_window=512") as ui:
+            ui.expect("开始编程对话")
+            ui.send("/plan original\r")
+            ui.expect("是否执行这份方案")
+            ui.send("2\r")
+            ui.expect("too large")
+            ui.idle()
+            self.assertEqual(len(api.requests), 1)
+            ui.send("continue\r")
+            ui.expect("intact")
+            ui.exit()
+            self.assertEqual(api.requests[0]["prompt_cache_key"], api.requests[1]["prompt_cache_key"])
+            self.assertIn("original", json.dumps(api.requests[1]["input"]))
+            self.assertEqual(len(list((api.codex / "sessions").rglob("*.jsonl"))), 1)
+
     def test_terminal_and_replay_keep_prose_separate(self):
         with Api(lambda r,n:sse([message(BLOCK)],n)) as api:
             for args in [[],["resume","--last"]]:
@@ -166,7 +237,10 @@ class Proposals(unittest.TestCase):
                         ui.send("/plan please\r")
                     ui.expect("拟议方案")
                     ui.expect("Do A.")
-                    if not args: ui.expect("规划模式")
+                    if not args:
+                        ui.expect("是否执行这份方案")
+                        ui.send("\x1b")
+                        ui.expect("规划模式")
                     self.assertNotIn(b"<proposed_plan>",ui.raw)
                     ui.exit()
 

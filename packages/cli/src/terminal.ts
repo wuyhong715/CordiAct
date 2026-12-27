@@ -124,6 +124,7 @@ export class Terminal implements Interaction {
   #history: string[] = [];
   #questions = Promise.resolve<void>(undefined);
   #reported = false;
+  protected proposal?: string;
   protected inputTokens = 0;
   protected outputTokens = 0;
   async prompt(_signal: AbortSignal) {
@@ -142,7 +143,9 @@ export class Terminal implements Interaction {
     );
     return sessions.find((s) => answer?.startsWith(s.id))?.id;
   }
-  begin(_input: string, _cancel: () => void) {}
+  begin(_input: string, _cancel: () => void) {
+    this.proposal = undefined;
+  }
   finish() {}
   close() {}
   protected account(event: ThreadEvent) {
@@ -190,8 +193,30 @@ export class Terminal implements Interaction {
     process.stderr.write(safe(s) + "\n");
   }
   plan(event: import("@cordiact/agent").ProposedPlanEvent) {
-    if (event.type === "complete" && this.args.interactive)
+    if (event.type === "complete" && this.args.interactive) {
+      this.proposal = event.text;
       this.notice("\n◇ 拟议方案\n" + event.text);
+    }
+  }
+  protected canOfferPlan() {
+    return true;
+  }
+  async implementation(agent: Agent, signal: AbortSignal) {
+    const markdown = this.proposal;
+    this.proposal = undefined;
+    const { options } = agent.state;
+    if (!options.planMode || !markdown?.trim() || !this.canOfferPlan()) return;
+    const keep = "在当前会话执行";
+    const fresh = "只带方案到新会话执行";
+    const choices = [keep, ...(!options.side ? [fresh] : []), "继续规划"];
+    const answer = await this.question(
+      "是否执行这份方案？",
+      choices,
+      signal,
+      true,
+    );
+    if (answer === keep) return { fresh: false, markdown };
+    if (!options.side && answer === fresh) return { fresh: true, markdown };
   }
   delta(s: string) {
     if (!this.args.interactive) return;
@@ -324,10 +349,14 @@ export class Terminal implements Interaction {
       process.stdin.pause();
     }
   }
-  async ask(
+  ask(question: string, options: string[], signal: AbortSignal) {
+    return this.question(question, options, signal);
+  }
+  protected async question(
     question: string,
     options: string[],
     signal: AbortSignal,
+    _keepTranscript = false,
   ): Promise<string | undefined> {
     if (!this.args.interactive) return;
     const task = this.#questions.then(async () => {
