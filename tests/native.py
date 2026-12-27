@@ -4,6 +4,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 import select
+import signal
 import shutil
 from pathlib import Path
 import subprocess
@@ -426,6 +427,31 @@ class Handoff(unittest.TestCase):
         observer.wait(lambda v: v["plan"] == {"revision": "2", "text": "Fix parser"})
         self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan", "plan"])
 
+    def test_type_while_waiting_for_acknowledgement(self):
+        """A slow acknowledgement must not join a new draft to the previous command."""
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        gui = Window(p)
+        self.addCleanup(gui.close)
+        observer = Client(p, observe=True)
+        observer.wait(lambda v: v["controller"] == "gui")
+        gui.wait_pixel(296, 410, 0xDFF2E8)
+        p.daemon.send_signal(signal.SIGSTOP)
+        try:
+            gui.submit("/code")
+            gui.submit("/set-plan Fix")
+            gui.wait_pixel(655, 63, 0xFFF2DC)  # Second submission held for explicit retry
+        finally:
+            p.daemon.send_signal(signal.SIGCONT)
+        observer.wait(lambda v: v["settings"]["mode"] == "code")
+        x("key", "Escape")
+        gui.wait_pixel(346, 410, 0xDFF2E8)
+        self.assertFalse(observer.snapshot()["events"])
+        gui.submit(" parser")
+        observer.wait(lambda v: v["plan"] == {"revision": "1", "text": "Fix parser"})
+        self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan"])
+
     def case(self, sender, official=False):
         digests = hashes()
         p = Project()
@@ -463,22 +489,30 @@ class Handoff(unittest.TestCase):
         if official:
             shots = shots / "official"
         shots.mkdir(parents=True, exist_ok=True)
+        terminal.output.clear()
         if sender == "gui":
             capture(shots / "workbench.png")
             gui.submit("/code")
         else:
             terminal.send("/code\r")
-        terminal.drain(.45)
+        # The daemon can change mode before the initiating editor has processed
+        # its reply. Wait for the rendered mode on the actual clients.
+        terminal.ready("允许提议修改")
         monitor.wait(lambda v: v["settings"]["mode"] == "code")
+        prompt = "Fix blank lines" if sender == "gui" else "修复空行解析，添加回归测试"
         if sender == "gui":
-            gui.submit("Fix blank lines")
+            gui.wait_pixel(346, 410, 0xDFF2E8)
+            gui.submit(prompt)
         else:
-            terminal.send("修复空行解析，添加回归测试\r")
+            terminal.send(prompt + "\r")
+            terminal.ready("等待审批")
         approvals = []
         for index in range(4):
             gate = monitor.pending()
-            if not index and official:
-                pid = monitor.view["worker"]
+            if not index:
+                self.assertEqual(monitor.view["events"][0]["text"], prompt)
+                if official:
+                    pid = monitor.view["worker"]
             self.assertIsNotNone(pid)
             approvals.append(gate["operation"])
             terminal.drain(.75)

@@ -4,6 +4,7 @@ import os
 import pty
 import re
 import select
+import signal
 import struct
 import subprocess
 import termios
@@ -75,6 +76,47 @@ class Pty(unittest.TestCase):
         t.drain()
         observer.wait(lambda v: v["plan"] == {"revision": "2", "text": "修复解析"})
         self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan", "plan"])
+
+    def test_type_while_waiting_for_acknowledgement(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        t = Terminal(p)
+        self.addCleanup(t.close)
+        t.ready()
+        observer = Client(p, observe=True)
+        p.daemon.send_signal(signal.SIGSTOP)
+        try:
+            t.send("/code\r/set-plan 修复\r")
+            t.ready("未发送")
+        finally:
+            p.daemon.send_signal(signal.SIGCONT)
+        t.ready("允许提议修改")
+        self.assertFalse(observer.snapshot()["events"])
+        t.send("解析\r")
+        t.ready("修复解析")
+        observer.wait(lambda v: v["plan"] == {"revision": "1", "text": "修复解析"})
+        self.assertEqual([e["kind"] for e in observer.view["events"]], ["plan"])
+
+    def test_cleared_and_retyped_prefix_is_a_new_draft(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.run()
+        t = Terminal(p)
+        self.addCleanup(t.close)
+        t.ready()
+        observer = Client(p, observe=True)
+        p.daemon.send_signal(signal.SIGSTOP)
+        try:
+            t.send("/set-plan A\r\x15/set-plan AB\r")  # Ctrl+U before retyping
+            t.ready("未发送")
+        finally:
+            p.daemon.send_signal(signal.SIGCONT)
+        t.ready("#1")
+        self.assertEqual(observer.snapshot()["plan"]["text"], "A")
+        t.send("C\r")
+        t.drain()
+        observer.wait(lambda v: v["plan"] == {"revision": "2", "text": "ABC"})
 
     def test_palette_and_local_appearance(self):
         p = Project()
@@ -187,7 +229,7 @@ class Pty(unittest.TestCase):
         t.drain(.35)
         a.wait(lambda v: any(e["text"] == "中文任务" for e in v["events"]))
         t.send("/code\r")
-        t.drain()
+        t.ready("允许提议修改")
         a.wait(lambda v: v["settings"]["mode"] == "code")
         t.send("/run printf once > reviewed\r")
         t.drain(.55)

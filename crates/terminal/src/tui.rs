@@ -150,6 +150,7 @@ impl App {
         }
     }
     fn poll(&mut self) -> bool {
+        self.link.track_draft(&self.draft.value);
         let mut dirty = false;
         while let Some(msg) = self.link.poll() {
             dirty = true;
@@ -196,8 +197,9 @@ impl App {
                 Notice::Submitted { line, error } => {
                     if let Some(error) = error {
                         self.notice = error;
-                    } else if self.draft.value == line {
-                        self.draft = Draft::default();
+                    } else if self.draft.value.starts_with(line.as_ref()) {
+                        self.draft.value.drain(..line.len());
+                        self.draft.at = self.draft.at.saturating_sub(line.len());
                     }
                 }
                 Notice::Login { opened, .. } => {
@@ -322,6 +324,7 @@ impl App {
                     || draft == &cmd
                     || command_prefix(draft).is_some_and(|prefix| action.id.starts_with(prefix))
                 {
+                    self.link.replace_draft();
                     self.draft = Draft::default();
                     self.draft.insert(&cmd);
                     self.notice.clear();

@@ -5,7 +5,10 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::{net::UnixStream, process::CommandExt},
     process::{Command as Process, Stdio},
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, SyncSender},
+    },
     thread,
     time::Duration,
 };
@@ -105,9 +108,9 @@ impl Client {
 /// The native clients share an I/O thread. Slow repaint never delays socket reads.
 pub enum Notice {
     View(Box<View>),
-    /// A queued prompt stays in its editor until the daemon accepts it.
+    /// Only the acknowledged prefix can be removed. Later input stays editable.
     Submitted {
-        line: String,
+        line: Arc<str>,
         error: Option<String>,
     },
     Info(String),
@@ -118,10 +121,14 @@ pub enum Notice {
     History(Vec<Event>),
     Disconnected(String),
 }
+enum Submission {
+    Tracking(Arc<str>),
+    Revised,
+}
 pub struct Link {
-    tx: SyncSender<(Request, Option<String>)>,
+    tx: SyncSender<(Request, Option<Arc<str>>)>,
     rx: Receiver<Notice>,
-    sending: bool,
+    sending: Option<Submission>,
     login_url: Option<String>,
 }
 impl Link {
@@ -133,7 +140,7 @@ impl Link {
         kind: &'static str,
         mut notify: impl FnMut() + Send + 'static,
     ) -> Self {
-        let (tx, requests) = mpsc::sync_channel::<(Request, Option<String>)>(16);
+        let (tx, requests) = mpsc::sync_channel::<(Request, Option<Arc<str>>)>(16);
         let (updates, rx) = mpsc::sync_channel(8);
         thread::spawn(move || {
             let mut publish = |message| {
@@ -197,7 +204,7 @@ impl Link {
         Self {
             tx,
             rx,
-            sending: false,
+            sending: None,
             login_url: None,
         }
     }
@@ -205,29 +212,57 @@ impl Link {
         self.enqueue(req, None)
     }
     pub fn submit(&mut self, view: &View, line: &str) -> Result<()> {
-        ensure!(!self.sending, "正在等待上一次提交确认");
+        ensure!(self.sending.is_none(), "草稿未发送，请在上条确认后重试");
         ensure!(!view.root.is_empty(), "正在连接底座，请稍后再提交");
-        self.enqueue(input(view, line)?, Some(line.to_owned()))?;
-        self.sending = true;
+        let request = input(view, line)?;
+        let line = Arc::<str>::from(line);
+        self.enqueue(request, Some(line.clone()))?;
+        self.sending = Some(Submission::Tracking(line));
         Ok(())
     }
-    fn enqueue(&self, req: Request, draft: Option<String>) -> Result<()> {
+    /// Once the user edits or clears the submitted prefix, a later reply
+    /// must not erase even an identical replacement draft.
+    pub fn track_draft(&mut self, text: &str) {
+        if let Some(Submission::Tracking(line)) = &self.sending
+            && !text.starts_with(line.as_ref())
+        {
+            self.sending = Some(Submission::Revised);
+        }
+    }
+    pub fn replace_draft(&mut self) {
+        if self.sending.is_some() {
+            self.sending = Some(Submission::Revised);
+        }
+    }
+    pub fn tracking_draft(&self) -> bool {
+        matches!(self.sending, Some(Submission::Tracking(_)))
+    }
+    fn enqueue(&self, req: Request, draft: Option<Arc<str>>) -> Result<()> {
         self.tx
             .try_send((req, draft))
             .map_err(|_| anyhow::anyhow!("连接未就绪或发送队列已满"))
     }
     pub fn poll(&mut self) -> Option<Notice> {
-        let message = self.rx.try_recv().ok()?;
-        match &message {
-            Notice::Login { url, .. } => self.login_url = Some(url.clone()),
-            Notice::View(v) if !v.account.login_pending || !v.owner => self.login_url = None,
-            Notice::Disconnected(_) => self.login_url = None,
-            _ => {}
+        loop {
+            let message = self.rx.try_recv().ok()?;
+            match &message {
+                Notice::Login { url, .. } => self.login_url = Some(url.clone()),
+                Notice::View(v) if !v.account.login_pending || !v.owner => self.login_url = None,
+                Notice::Disconnected(_) => {
+                    self.login_url = None;
+                    self.sending = None;
+                }
+                Notice::Submitted { error, .. } => {
+                    if let Some(Submission::Revised) = self.sending.take()
+                        && error.is_none()
+                    {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            return Some(message);
         }
-        if matches!(message, Notice::Submitted { .. } | Notice::Disconnected(_)) {
-            self.sending = false;
-        }
-        Some(message)
     }
     pub fn login_link(&self) -> Option<&str> {
         self.login_url.as_deref()
@@ -502,13 +537,56 @@ mod tests {
     }
 
     #[test]
+    fn revised_draft_ignores_a_late_success_but_still_receives_errors() {
+        let (tx, requests) = mpsc::sync_channel(1);
+        let (updates, rx) = mpsc::sync_channel(2);
+        let mut link = Link {
+            tx,
+            rx,
+            sending: None,
+            login_url: None,
+        };
+        let view = View {
+            root: "/project".into(),
+            ..View::default()
+        };
+        for rejected in [false, true] {
+            link.submit(&view, "/code").unwrap();
+            let (_, draft) = requests.recv().unwrap();
+            let line = draft.unwrap();
+            link.track_draft("/code你好");
+            assert!(link.tracking_draft());
+            link.track_draft("");
+            link.track_draft("/code");
+            assert!(!link.tracking_draft());
+            assert!(link.submit(&view, "/plan").is_err());
+            updates
+                .send(Notice::Submitted {
+                    line,
+                    error: rejected.then(|| "rejected".into()),
+                })
+                .unwrap();
+            updates.send(Notice::Info("next".into())).unwrap();
+            if rejected {
+                assert!(matches!(
+                    link.poll(),
+                    Some(Notice::Submitted { error: Some(_), .. })
+                ));
+            }
+            assert!(matches!(link.poll(), Some(Notice::Info(_))));
+            assert!(link.sending.is_none());
+            assert!(requests.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn manual_authorization_link_lives_only_on_the_requesting_client() {
         let (tx, _requests) = mpsc::sync_channel(1);
         let (updates, rx) = mpsc::sync_channel(1);
         let mut link = Link {
             tx,
             rx,
-            sending: false,
+            sending: None,
             login_url: None,
         };
         let url = "https://auth.openai.com/api/accounts/authorize?state=fixture";

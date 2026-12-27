@@ -39,6 +39,7 @@ python3 /suite/tests/collaboration.py
 CORDIACT_MEASURE_GUEST=1 xvfb-run -a -s '-screen 0 1024x640x24' \
   python3 /suite/tests/native.py Handoff.test_doctor_finds_display_and_skips_user_state \
   Handoff.test_first_client_keeps_display_until_window_opens \
+  Handoff.test_type_while_waiting_for_acknowledgement \
   Handoff.test_terminal_window_review_and_results Handoff.test_official_terminal_initiates \
   Handoff.test_theme_sidebar_and_command_search Handoff.test_welcome_title_repaints_when_takeover_notice_moves_it \
   Handoff.test_compact_review_requires_last_page_and_allows_denial \

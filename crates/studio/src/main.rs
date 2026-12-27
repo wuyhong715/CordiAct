@@ -303,8 +303,8 @@ impl Studio {
                         if self.pane == Pane::Chat {
                             tasks.push(operation::focus("prompt"));
                         }
-                    } else if self.editor.text() == line {
-                        self.editor = text_editor::Content::new();
+                    } else if let Some(next) = self.editor.text().strip_prefix(line.as_ref()) {
+                        self.set_draft(next);
                     }
                 }
                 Notice::Info(s) => self.notice = s,
@@ -331,6 +331,11 @@ impl Studio {
             }
         }
         Task::batch(tasks)
+    }
+    fn set_draft(&mut self, text: &str) {
+        self.editor = text_editor::Content::with_text(text);
+        self.editor
+            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
     }
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         let v = &self.data;
@@ -415,7 +420,16 @@ impl Studio {
                 }
                 return self.update(Msg::Fill(format!("/{command} ")));
             }
-            Msg::Edit(action) => self.editor.perform(action),
+            Msg::Edit(action) => {
+                let editing = self.link.tracking_draft() && action.is_edit();
+                if editing && self.editor.cursor().selection.is_some() {
+                    self.link.replace_draft();
+                }
+                self.editor.perform(action);
+                if editing {
+                    self.link.track_draft(&self.editor.text());
+                }
+            }
             Msg::Fill(s) => {
                 let draft = self.editor.text();
                 if !matches!(draft.trim(), "" | "/edit-plan") && draft != s {
@@ -423,9 +437,8 @@ impl Studio {
                     self.pane = Pane::Chat;
                     return operation::focus("prompt");
                 }
-                self.editor = text_editor::Content::with_text(&s);
-                self.editor
-                    .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                self.link.replace_draft();
+                self.set_draft(&s);
                 self.pane = Pane::Chat;
                 self.notice.clear();
                 return operation::focus("prompt");
