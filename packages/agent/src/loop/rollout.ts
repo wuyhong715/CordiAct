@@ -376,6 +376,7 @@ export class Rollout {
           let display: InputItem | undefined;
           if (start && next && !start.user_shell_command && userRow(r)) {
             i++;
+            this.#at = time(next!);
             if (Array.isArray(start.context_ids))
               for (const id of start.context_ids)
                 if (typeof id === "string") hidden.add(id);
