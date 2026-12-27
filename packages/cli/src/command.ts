@@ -1,6 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0 cli/src/debug_sandbox.rs and
 // app-server/src/command_exec.rs (Apache-2.0).
 import { randomUUID } from "node:crypto";
+import { forwardInput } from "./command-input.ts";
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { CommandExecResponse } from "@codex-v2/CommandExecResponse";
@@ -218,18 +219,7 @@ export async function sandbox(args: Args, system: System, signal: AbortSignal) {
     system.call("process/control", command, active);
   const resize = () =>
     void control({ type: "resize", size: dimensions() }).catch(() => {});
-  const send = (data: Buffer, close: boolean) => {
-    input.pause();
-    void control({ type: "write", data: data.toString("base64"), close }).then(
-      () => {
-        if (!active.aborted && !close) input.resume();
-      },
-      () => input.pause(),
-    );
-  };
-  const chunk = (b: Buffer) => send(b, false);
-  const end = () => send(Buffer.alloc(0), true);
-  let attached = false;
+  let detach: (() => void) | undefined;
   const raw = input.isRaw;
   try {
     const result = await system.call<Output, Frame>(
@@ -243,21 +233,26 @@ export async function sandbox(args: Args, system: System, signal: AbortSignal) {
       active,
       (event) => {
         if (event.type === "ready") {
-          attached = true;
           if (tty) {
             input.setRawMode(true);
             output.on("resize", resize);
           }
-          if (input.readableEnded) end();
-          else input.on("data", chunk).once("end", end).resume();
+          detach = forwardInput(input, (data, close) =>
+            control({
+              type: "write",
+              data: data.toString("base64"),
+              close,
+              wait: true,
+            }),
+          );
         } else process[event.type].write(Buffer.from(event.data, "base64"));
       },
     );
     process.exitCode = result.exitCode;
   } finally {
     controller.abort();
-    if (attached) {
-      input.off("data", chunk).off("end", end).pause();
+    if (detach) {
+      detach();
       output.off("resize", resize);
       if (tty) input.setRawMode(raw);
     }

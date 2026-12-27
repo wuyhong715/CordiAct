@@ -45,8 +45,15 @@ struct Launch {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Control {
-    Write { data: String, close: bool },
-    Resize { size: Size },
+    Write {
+        data: String,
+        close: bool,
+        #[serde(default)]
+        wait: bool,
+    },
+    Resize {
+        size: Size,
+    },
     Terminate,
 }
 
@@ -64,13 +71,19 @@ impl Terminal {
         match serde_json::from_value::<Control>(params)? {
             Control::Resize { size } => size.resize(&handle)?,
             Control::Terminate => handle.request_terminate(),
-            Control::Write { data, close } => {
+            Control::Write { data, close, wait } => {
                 let bytes = STANDARD.decode(data).context("invalid base64 stdin")?;
                 if !bytes.is_empty() {
-                    handle
-                        .writer_sender()
-                        .try_send(bytes)
-                        .context("stdin closed or full")?;
+                    let sender = handle.writer_sender();
+                    if wait {
+                        // The CLI forwards one chunk at a time. Backpressure must
+                        // not discard piped input when a child reads slowly.
+                        sender.send(bytes).await.context("stdin closed")?;
+                    } else {
+                        // An editor may need to send terminate on this same RPC
+                        // connection, so report a full queue immediately.
+                        sender.try_send(bytes).context("stdin closed or full")?;
+                    }
                 }
                 if close {
                     handle.close_stdin();

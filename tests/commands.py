@@ -33,6 +33,18 @@ class LocalCommands(unittest.TestCase):
         self.assertEqual(result, ("hello\n", 11, {"exitCode":7,"stdout":"value","stderr":"mid"}))
         self.assertEqual(result, probe(REFERENCE))
 
+    def test_cli_forwards_final_chunk_and_waits_for_pipe_capacity(self):
+        with Api(None) as api:
+            # More than 128 input chunks. The child only starts reading once
+            # the forwarding pipeline has had time to fill its bounded queue.
+            payload = "xyz123\n" * 1_500_000
+            result = api.run(BIN, "sandbox", "-P", ":read-only", "--", *SHELL,
+                             "sleep 1; wc -c", input=payload, timeout=30)
+            self.assertEqual(int(result.stdout), len(payload))
+            for data in ("", "a", "末尾没有换行", "a" * 8193, "\0" * 4096):
+                result = api.run(BIN, "sandbox", "--", "cat", input=data, timeout=10)
+                self.assertEqual(result.stdout, data)
+
     def test_sandbox_access(self):
         with Api(None) as api:
             p = api.run(BIN, "sandbox", "-P", ":read-only", "--", *SHELL, "printf nope > a", check=False)
