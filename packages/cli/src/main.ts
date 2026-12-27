@@ -215,7 +215,8 @@ async function start(
       signal,
     );
     const ready = test.exit_code === 0 && test.output === "ready";
-    const checks = [
+
+    const checkRows = [
       {
         id: "system",
         category: "runtime",
@@ -223,7 +224,7 @@ async function start(
         summary: ready
           ? "Rust system bridge is ready"
           : "Rust system bridge failed",
-        details: ready ? [] : [safe(test.output)],
+        details: ready ? {} : { output: safe(test.output) },
         issues: ready ? [] : [{ severity: "fail", cause: safe(test.output) }],
         remediation: ready ? null : "检查 cordiactd、运行时权限和沙盒配置",
         durationMs: Date.now() - started,
@@ -233,7 +234,7 @@ async function start(
         category: "config",
         status: "ok",
         summary: "Configuration loaded",
-        details: [],
+        details: {},
         issues: [],
         remediation: null,
         durationMs: 0,
@@ -245,7 +246,7 @@ async function start(
         summary: endpoint
           ? "Provider endpoint is configured"
           : "Provider endpoint is local or deferred",
-        details: endpoint ? [safe(endpoint)] : [],
+        details: endpoint ? { endpoint: safe(endpoint) } : {},
         issues:
           v["network-only"] && !endpoint
             ? [
@@ -262,9 +263,10 @@ async function start(
         durationMs: 0,
       },
     ];
-    const overall = checks.some((row) => row.status === "fail")
+    const checks = Object.fromEntries(checkRows.map((row) => [row.id, row]));
+    const overall = checkRows.some((row) => row.status === "fail")
       ? "fail"
-      : checks.some((row) => row.status === "warning")
+      : checkRows.some((row) => row.status === "warning")
         ? "warning"
         : "ok";
     const result = {
@@ -287,7 +289,7 @@ async function start(
     };
     if (v.json) print(result);
     else {
-      for (const row of checks) {
+      for (const row of checkRows) {
         const label = row.status === "ok" ? "OK" : row.status.toUpperCase();
         print(
           (v.ascii ? label : label === "OK" ? "✓" : "⚠") +
@@ -297,7 +299,8 @@ async function start(
             row.summary,
         );
         if (v.all || !v.summary)
-          for (const detail of row.details) print("  " + safe(detail));
+          for (const detail of Object.values(row.details))
+            print("  " + safe(detail));
       }
       print((v.summary || v.ascii ? "" : "\n") + "Overall status  " + overall);
     }
