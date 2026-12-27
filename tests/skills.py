@@ -155,6 +155,7 @@ class Skills(unittest.TestCase):
                 self.assertFalse(api.requests)
                 t.send("一次\r")
                 t.expect("response-1")
+                t.expect("默认模式")
                 self.assertEqual(len(documents(api.requests[-1],path)),1)
                 t.exit()
 

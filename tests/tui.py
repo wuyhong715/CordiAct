@@ -256,6 +256,7 @@ class Terminal(unittest.TestCase):
                 self.assertEqual(len(api.requests),0)
                 ui.send("的改动\r")
                 ui.expect("中文回答1")
+                ui.expect("默认模式")
                 self.assertEqual(users(api.requests[0])[-1],"看看 src/中文文件.ts 的改动")
                 self.assertNotIn("must-not-upload-the-file",str(api.requests[0]))
                 ui.send("second @中文")
@@ -264,6 +265,7 @@ class Terminal(unittest.TestCase):
                 ui.expect("Ctrl+D 退出")
                 ui.send("\r")
                 ui.expect("中文回答2")
+                ui.expect("默认模式")
                 self.assertEqual(users(api.requests[1])[-1],"second @中文")
                 ui.exit()
 
