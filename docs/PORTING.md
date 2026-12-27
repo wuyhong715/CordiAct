@@ -128,3 +128,4 @@ cordiact (Rust 启动器)
 - Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。
 - 只在完整响应后分派工具。断流不会执行待确认的文件改动。恢复时给未完成的调用补中断回执。新日志使用官方 paginated JSONL。`migrate-rollouts` 默认只读，`--apply` 在 Rust writer lock 下迁移官方旧格式，旧 CordiAct 日志由受限转换器迁移并保留 `.legacy-*.bak`。`migrate-nfs-db` 复用官方 WAL 备份和权限检查。
 - 现有的 CordiHost 专用 SiWC、图形工作台、自研长期记忆、独立模型审批和团队插件保存在 [历史分支](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。这些功能的迁移须排在官方行为兼容工作之后。
+- `packages/web` 提供 Codex 风格的独立图形工作台和插件管理页，它属于 CordiAct 的交互扩展，不改变官方 Agent 循环、参数或提示词。没有宿主 app-server bridge 时只展示演示状态，真实会话与插件状态必须由现有协议恢复。
