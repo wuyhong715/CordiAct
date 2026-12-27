@@ -549,9 +549,8 @@ impl Settings {
         let mcp = crate::mcp::Servers::parse(&c)?;
         let skills: Option<codex_config::types::SkillsConfig> =
             serde_json::from_value(c["skills"].clone()).context("invalid skills configuration")?;
-        let public = json!({
-            "root":root, "home":home, "trusted":trusted,"modelCatalog":model_catalog,
-            "providerCatalog":catalog_url.is_some(),
+        let mut public = json!({
+            "root":root, "home":home, "trusted":trusted,
             "untrusted":saved_trust == Some(false) || project == Some(false),
             "service_tier":c["service_tier"],"search_options":c["tools"]["web_search"],
             "model":if init.oss {json!(if name=="ollama" {"gpt-oss:20b"} else {"openai/gpt-oss-20b"})} else {c["model"].clone()}, "review_model":c["review_model"], "provider":name, "effort":c["model_reasoning_effort"],
@@ -573,6 +572,8 @@ impl Settings {
             "websockets":p["supports_websockets"].as_bool().unwrap_or(name=="openai") && c["features"]["responses_websockets"]!=false,
             "shell":env::var("SHELL").ok().filter(|s| matches!(s.as_str(),"/bin/bash"|"/bin/sh"|"/usr/bin/bash"|"/bin/zsh"|"/usr/bin/zsh")).unwrap_or_else(|| "/bin/bash".into()),
         });
+        public["modelCatalog"] = serde_json::to_value(model_catalog)?;
+        public["providerCatalog"] = Value::Bool(catalog_url.is_some());
         let http = reqwest::Client::builder()
             .user_agent(concat!(
                 "cordiact/",
