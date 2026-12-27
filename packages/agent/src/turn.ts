@@ -31,10 +31,7 @@ export interface SessionState {
   readonly interaction: Interaction;
   readonly storage: Map<string, string>;
   readonly grants: Permissions[];
-  readonly processes: Map<
-    number,
-    { id: string; command: string; output: string; sourceId: string }
-  >;
+  readonly processes: Map<number, import("./tools/background.ts").ShellTask>;
   readonly nextItem: () => string;
   readonly installation: string;
   group: AgentGroup;

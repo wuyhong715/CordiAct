@@ -113,6 +113,7 @@ for (const name of ["continuation", "budget_limit", "objective_updated"])
   prompts["goals/" + name] = await upstream(
     "ext/goal/templates/goals/" + name + ".md",
   );
+prompts.init = await upstream("tui/assets/prompt_for_init_command.md");
 prompts.default = await upstream("models-manager/prompt.md");
 const { models } = JSON.parse(await upstream("models-manager/models.json"));
 const client = JSON.parse(await read("package.json"));

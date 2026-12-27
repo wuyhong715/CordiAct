@@ -7,6 +7,7 @@ import {
   preparePermissions,
   shellSpec,
 } from "./permissions.ts";
+import { owned, processId, type ShellTask } from "./background.ts";
 import { directSpec } from "../assets.ts";
 import { integer, object, string, type Dict } from "../types.ts";
 import type { Turn } from "../turn.ts";
@@ -119,7 +120,7 @@ function format(exec: Execution, max: number): Outcome {
 }
 function commandEvent(
   turn: Turn,
-  task: { id: string; command: string; output: string; sourceId: string },
+  task: ShellTask,
   status: "in_progress" | "completed" | "failed",
   exit_code: number | null = null,
 ) {
@@ -134,18 +135,16 @@ function commandEvent(
       status,
     },
     task.sourceId,
+    { cwd: task.cwd, processId: String(task.processId) },
   );
 }
-function collect(
-  turn: Turn,
-  task: { id: string; command: string; output: string; sourceId: string },
-  result: Execution,
-  max: number,
-) {
+function collect(turn: Turn, task: ShellTask, result: Execution, max: number) {
   task.output = truncate(task.output + result.output, 10000);
-  if (result.session_id !== undefined)
-    turn.state.processes.set(result.session_id, task);
-  else
+  if (result.session_id !== undefined) {
+    if (turn.state.processes.get(result.session_id) !== task)
+      throw Error("process was stopped");
+    return format({ ...result, session_id: task.processId }, max);
+  } else
     commandEvent(
       turn,
       task,
@@ -253,7 +252,15 @@ async function execute(
 ): Promise<Outcome> {
   const { command, req, max } = parseCommand(turn, input);
   const { argv, workdir } = req;
-  const task = { id: turn.next(), command, output: "", sourceId };
+  const task = {
+    id: turn.next(),
+    processId: processId(),
+    command,
+    raw: argv[2]!,
+    cwd: workdir,
+    output: "",
+    sourceId,
+  };
   commandEvent(turn, task, "in_progress");
   try {
     const { check, prompt, extra, escalated, full } = await inspectCommand(
@@ -288,18 +295,38 @@ async function execute(
         signal,
       );
     if (prompt && !(await ask(escalated || full))) throw Error(denied);
-    const run = (escalated: boolean, approved: boolean) =>
-      turn.system.call<Execution>(
-        "process/exec",
-        {
-          ...req,
-          escalated,
-          approved,
-          review_only: !!turn.options.reviewerFor,
-          grants: extra ? [...turn.permissions, extra] : turn.permissions,
-        },
-        signal,
-      );
+    const run = async (escalated: boolean, approved: boolean) => {
+      let registered: number | undefined;
+      let result: Execution | undefined;
+      try {
+        result = await turn.system.call<Execution, { session_id: number }>(
+          "process/exec",
+          {
+            ...req,
+            notify: true,
+            escalated,
+            approved,
+            review_only: !!turn.options.reviewerFor,
+            grants: extra ? [...turn.permissions, extra] : turn.permissions,
+          },
+          signal,
+          ({ session_id }) => {
+            registered = session_id;
+            turn.state.processes.set(session_id, task);
+          },
+        );
+        return result;
+      } finally {
+        if (registered != null && registered !== result?.session_id) {
+          turn.state.processes.delete(registered);
+          // The system may have yielded just before cancellation arrived.
+          if (!result)
+            await turn.system
+              .call("process/close", { session_id: registered })
+              .catch(() => {});
+        }
+      }
+    };
     let result = await run(escalated, prompt);
     if (
       turn.settings.approval === "on-failure" &&
@@ -333,9 +360,10 @@ export function shellTools(turn: Turn): Definition[] {
       spec: directSpec("write_stdin"),
       run: async (raw, inv) => {
         const input = object(raw);
-        const session_id = integer(input.session_id, -1, 1);
-        const task = turn.state.processes.get(session_id);
-        if (!task) throw Error("unknown process session " + session_id);
+        const id = integer(input.session_id, -1, 1);
+        const pair = owned(turn.state, id);
+        if (!pair) throw Error("unknown process session " + id);
+        const [session_id, task] = pair;
         const chars = string(input.chars, "chars");
         const max = integer(
           input.max_output_tokens,
@@ -352,7 +380,7 @@ export function shellTools(turn: Turn): Definition[] {
           { session_id, chars, yield_time_ms },
           inv.signal,
         );
-        turn.state.processes.delete(session_id);
+        if (result.session_id == null) turn.state.processes.delete(session_id);
         return collect(turn, task, result, max);
       },
     },

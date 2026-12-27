@@ -296,6 +296,8 @@ export class ThreadUI implements Interaction {
         info?.details?.cwd ?? this.agent.state.settings.root,
       );
       if (!data) return;
+      if (data.type === "commandExecution" && info?.details?.processId)
+        data.processId = info.details.processId;
       if (data.type === "mcpToolCall" && info?.details?.mcp) {
         data.readOnlyHint = info.details.mcp.readOnlyHint ?? null;
         if (data.result)

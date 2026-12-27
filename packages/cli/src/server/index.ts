@@ -22,6 +22,7 @@ import {
   type Settings,
 } from "@cordiact/agent";
 import { Searches } from "../search.ts";
+import { terminals } from "./background.ts";
 import { Accounts } from "./accounts.ts";
 import { configuration } from "./configuration.ts";
 import { prepareApprovedPlan } from "./approved-plan.ts";
@@ -470,6 +471,9 @@ class Server {
         "thread/prepareApprovedPlan",
         "thread/inject_items",
         "thread/guardianReview",
+        "thread/backgroundTerminals/list",
+        "thread/backgroundTerminals/terminate",
+        "thread/backgroundTerminals/clean",
         "thread/revert",
         "thread/goal/get",
         "thread/goal/set",
@@ -479,6 +483,14 @@ class Server {
       throw new RpcError(-32601, "Unknown method " + method);
     const s = this.sessions.get(string(p.threadId, "threadId"));
     if (!s) throw Error("thread is not loaded");
+    if (method.startsWith("thread/backgroundTerminals/")) {
+      if (!rpc.experimental)
+        throw new RpcError(
+          -32600,
+          method + " requires experimentalApi capability",
+        );
+      return answer(await terminals(s.agent, method, p));
+    }
     if (method === "thread/guardianReview") return s.guardianReview(p);
     if (method === "thread/inject_items") {
       await s.ready();

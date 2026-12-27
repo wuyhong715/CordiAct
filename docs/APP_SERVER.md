@@ -63,6 +63,12 @@
 
 `thread/settings/update` 还可更新 `model`、`effort`、`summary`、`serviceTier`、协作模式和权限。当前实现要求没有活动回合，拒绝并发更改。生效后使用 `thread/settings/updated` 读取设置快照。
 
+## 后台终端
+
+开启 `experimentalApi` 后可在回合进行中或完成后管理指定 `threadId` 的后台终端。`thread/backgroundTerminals/list` 按数字编号递增返回 `data`，支持 `limit` 与 `cursor`。取下一页时原样传入 `nextCursor`。列表中的 `itemId` 指向命令事件，`processId` 与模型看到的终端编号相同。列表只包含仍在运行的命令，查询不会消费输出。
+
+`thread/backgroundTerminals/terminate` 接受字符串 `processId`，返回 `terminated`。重复停止或传入其他会话的编号会得到 `false`。`thread/backgroundTerminals/clean` 清理本线程全部终端。它们不操作独立的 `command/exec` 实例或子代理终端。
+
 ## 文件差异
 
 `item/started` 的 `fileChange` 展示提议的改动。应用补丁后，`item/completed` 按文件报告状态与改动。编辑器可用 `turn/diff/updated` 接收当前回合的完整统一差异，按 `threadId` 和 `turnId` **替换**上一次显示的文本。收到空字符串时清除预览。成功回合结束前可能再次收到最后一份非空差异。
@@ -166,6 +172,7 @@
 | 协作模式 | 实验接口 `collaborationMode/list`，`turn/start` 与 `thread/settings/update` 的 `collaborationMode` |
 | 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |
 | 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout` |
+| 后台终端 | `thread/backgroundTerminals/list`、`thread/backgroundTerminals/terminate`、`thread/backgroundTerminals/clean`（实验） |
 | 独立命令 | `command/exec`、`command/exec/write`、`command/exec/resize`、`command/exec/terminate` |
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
 | 历史与归档 | `thread/items/list`、`thread/name/set`、`thread/revert`、`thread/archive`、`thread/unarchive` |

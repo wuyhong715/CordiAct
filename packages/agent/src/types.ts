@@ -101,6 +101,7 @@ export type SummaryEvent = { id: string } & (
   | { type: "complete"; parts: string[] }
 );
 export interface DisplayDetails {
+  processId?: string;
   mcp?: { readOnlyHint?: boolean; meta?: unknown };
   summaryStreamed?: boolean;
   summaryParts?: string[];

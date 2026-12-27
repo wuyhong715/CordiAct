@@ -1,7 +1,7 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/cli/src/debug_sandbox.rs,
 // codex-rs/core/src/unified_exec and codex-rs/apply-patch (Apache-2.0).
 use crate::{
-    Host,
+    Host, Reply,
     config::Settings,
     permissions::{effective, uri},
 };
@@ -21,16 +21,19 @@ use codex_shell_command::{
 };
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_image::{PromptImageMode, load_for_prompt_bytes};
-use codex_utils_pty::{ChildFds, SpawnedProcess};
+use codex_utils_pty::{ChildFds, ProcessHandle, SpawnedProcess};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     env,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc, Mutex as Registry,
+        atomic::{AtomicU32, Ordering},
+    },
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::{Duration, Instant, sleep_until};
 
 const MAX_OUTPUT: usize = 1024 * 1024;
@@ -159,6 +162,8 @@ struct Exec {
     grants: Vec<AdditionalPermissionProfile>,
     #[serde(default)]
     yield_time_ms: u64,
+    #[serde(default)]
+    notify: bool,
 }
 
 pub(super) fn evaluate(command: &[String], config: &Settings) -> Result<Value> {
@@ -183,28 +188,46 @@ pub fn inspect(params: Value, config: &Settings) -> Result<Value> {
 #[derive(Default)]
 pub struct Processes {
     next: AtomicU32,
-    sessions: Mutex<HashMap<u32, Running>>,
+    sessions: Registry<Sessions>,
 }
 
-struct Running {
-    child: SpawnedProcess,
+type Sessions = HashMap<u32, Option<Arc<Terminal>>>;
+
+// Polling stdout must never hide a process from a second request (notably
+// list/terminate while exec_command or write_stdin is still waiting).
+struct Terminal {
+    session: ProcessHandle,
     tty: bool,
+    output: Mutex<Output>,
+}
+
+struct Output {
+    stdout_rx: mpsc::Receiver<Vec<u8>>,
+    stderr_rx: mpsc::Receiver<Vec<u8>>,
+    exit_rx: oneshot::Receiver<i32>,
     stdout_open: bool,
     stderr_open: bool,
     code: Option<i32>,
 }
 
-impl Running {
+impl Terminal {
     fn new(child: SpawnedProcess, tty: bool) -> Self {
         Self {
-            child,
+            session: child.session,
             tty,
-            stdout_open: true,
-            stderr_open: true,
-            code: None,
+            output: Mutex::new(Output {
+                stdout_rx: child.stdout_rx,
+                stderr_rx: child.stderr_rx,
+                exit_rx: child.exit_rx,
+                stdout_open: true,
+                stderr_open: true,
+                code: None,
+            }),
         }
     }
+}
 
+impl Output {
     async fn poll(&mut self, ms: u64) -> Result<Value> {
         self.poll_with_limit(ms, MAX_OUTPUT).await
     }
@@ -217,15 +240,15 @@ impl Running {
         while self.code.is_none() || self.stdout_open || self.stderr_open {
             let part = tokio::select! {
                 _ = sleep_until(deadline) => break,
-                value = self.child.stdout_rx.recv(), if self.stdout_open => {
+                value = self.stdout_rx.recv(), if self.stdout_open => {
                     if value.is_none() {self.stdout_open = false;}
                     value
                 }
-                value = self.child.stderr_rx.recv(), if self.stderr_open => {
+                value = self.stderr_rx.recv(), if self.stderr_open => {
                     if value.is_none() {self.stderr_open = false;}
                     value
                 }
-                code = &mut self.child.exit_rx, if self.code.is_none() => {
+                code = &mut self.exit_rx, if self.code.is_none() => {
                     self.code = Some(code.context("lost process status")?);
                     // Drain bytes already written, without waiting forever on inherited pipes.
                     deadline = Instant::now() + Duration::from_millis(250);
@@ -255,23 +278,54 @@ struct Write {
     yield_time_ms: u64,
 }
 
-impl Processes {
-    async fn poll(&self, id: u32, mut runner: Running, ms: u64) -> Result<Value> {
-        let mut result = runner.poll(ms).await?;
-        if runner.code.is_none() {
-            // A cancelled poll drops its ProcessHandle, including the process group.
-            let mut sessions = self.sessions.lock().await;
-            ensure!(
-                sessions.len() < MAX_PROCESSES,
-                "too many active terminal sessions"
-            );
-            sessions.insert(id, runner);
-            result["session_id"] = json!(id);
+// Dropping a cancelled RPC also drops the execution handle. A successful
+// yield is the only path that leaves the entry available to later requests.
+struct PollGuard<'a> {
+    table: &'a Processes,
+    id: u32,
+    keep: bool,
+}
+impl Drop for PollGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.table.sessions().remove(&self.id);
+        }
+    }
+}
+impl PollGuard<'_> {
+    async fn poll(mut self, output: &mut Output, ms: u64) -> Result<Value> {
+        let mut result = output.poll(ms).await?;
+        if output.code.is_none() {
+            self.keep = true;
+            result["session_id"] = json!(self.id);
         }
         Ok(result)
     }
+}
 
-    pub async fn start(&self, host: &Host, config: &Settings, params: Value) -> Result<Value> {
+impl Processes {
+    fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn list(&self) -> Value {
+        let sessions = self.sessions();
+        let ids: Vec<_> = sessions
+            .iter()
+            .filter_map(|(id, entry)| {
+                Some(json!({"id":id, "active":!entry.as_ref()?.session.has_exited()}))
+            })
+            .collect();
+        Value::Array(ids)
+    }
+
+    pub async fn start(
+        &self,
+        host: &Host,
+        config: &Settings,
+        params: Value,
+        reply: &Reply,
+    ) -> Result<Value> {
         let req: Exec = serde_json::from_value(params)?;
         let check = evaluate(&req.argv, config)?;
         ensure!(
@@ -284,10 +338,6 @@ impl Processes {
                 "command requires approval"
             );
         }
-        ensure!(
-            self.sessions.lock().await.len() < MAX_PROCESSES,
-            "too many active terminal sessions"
-        );
         let profile = if req.review_only {
             ensure!(
                 !req.approved && !req.escalated && req.grants.is_empty(),
@@ -303,60 +353,106 @@ impl Processes {
             .map(|d| host.root.join(d))
             .unwrap_or_else(|| host.root.clone());
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut sessions = self.sessions();
+            // Preserve a completed session's unread output until capacity is
+            // needed. Never evict an active terminal or an outstanding poll.
+            if sessions.len() >= MAX_PROCESSES {
+                let oldest = sessions
+                    .iter()
+                    .filter(|(_, slot)| {
+                        slot.as_ref().is_some_and(|item| {
+                            item.session.has_exited() && item.output.try_lock().is_ok()
+                        })
+                    })
+                    .map(|(key, _)| *key)
+                    .min()
+                    .context("too many active terminal sessions")?;
+                sessions.remove(&oldest);
+            }
+            // Reserve capacity before spawning. Failed or cancelled starts
+            // release their reservation with the same guard as active polls.
+            sessions.insert(id, None);
+        }
+        let guard = PollGuard {
+            table: self,
+            id,
+            keep: false,
+        };
         let child = spawn(host, profile, &cwd, req.argv, req.tty).await?;
-        self.poll(id, Running::new(child, req.tty), req.yield_time_ms)
-            .await
+        let term = Arc::new(Terminal::new(child, req.tty));
+        let mut output = term.output.lock().await;
+        *self.sessions().get_mut(&id).context("session closed")? = Some(Arc::clone(&term));
+        if req.notify {
+            reply.event(json!({"session_id":id})).await?;
+        }
+        guard.poll(&mut output, req.yield_time_ms).await
     }
 
     pub async fn write(&self, params: Value) -> Result<Value> {
         let req: Write = serde_json::from_value(params)?;
-        let mut sessions = self.sessions.lock().await;
-        let session = sessions
+        let term = self
+            .sessions()
             .get(&req.session_id)
-            .context("unknown or busy session")?;
+            .and_then(Option::as_ref)
+            .cloned()
+            .context("unknown session")?;
+        let mut output = term.output.try_lock().context("busy session")?;
+        ensure!(output.code.is_none(), "unknown session");
         ensure!(
-            session.tty || req.chars.is_empty(),
+            term.tty || req.chars.is_empty(),
             "stdin is closed for this session. Run exec_command with tty=true"
         );
-        let session = sessions
-            .remove(&req.session_id)
-            .context("unknown session")?;
-        drop(sessions);
         if !req.chars.is_empty() {
-            session
-                .child
-                .session
+            term.session
                 .writer_sender()
                 .send(req.chars.into_bytes())
                 .await
                 .context("stdin closed")?;
         }
-        self.poll(req.session_id, session, req.yield_time_ms).await
+        let guard = PollGuard {
+            table: self,
+            id: req.session_id,
+            keep: false,
+        };
+        guard.poll(&mut output, req.yield_time_ms).await
     }
 
     pub async fn close(&self, params: Value) -> Result<Value> {
-        let mut sessions = self.sessions.lock().await;
-        let mut closing: Vec<_> = if let Some(id) = params["session_id"].as_u64() {
-            sessions.remove(&u32::try_from(id)?).into_iter().collect()
-        } else {
-            sessions.drain().map(|(_, session)| session).collect()
+        let closing: Vec<_> = {
+            let mut sessions = self.sessions();
+            if let Some(id) = params.get("session_id") {
+                let id = u32::try_from(id.as_u64().context("invalid session id")?)?;
+                sessions.remove(&id).flatten().into_iter().collect()
+            } else {
+                ensure!(params == json!({}), "expected session id or empty object");
+                sessions
+                    .drain()
+                    .filter_map(|(_, session)| session)
+                    .collect()
+            }
         };
-        drop(sessions);
         // Keep PTY masters open while signalling the process groups. Dropping
         // the master first can deliver EOF to a blocked shell and let it run
         // the rest of its script with the old permissions.
-        for session in &closing {
-            session.child.session.request_terminate();
+        for term in &closing {
+            term.session.request_terminate();
         }
-        let results = futures::future::join_all(closing.iter_mut().map(|s| s.poll(3000))).await;
+        let results = futures::future::join_all(closing.iter().map(|term| async {
+            let mut output = tokio::time::timeout(Duration::from_secs(4), term.output.lock())
+                .await
+                .context("timed out waiting for active terminal poll")?;
+            if output.code.is_none() {
+                output.poll(3000).await?;
+            }
+            ensure!(output.code.is_some(), "timed out terminating a session");
+            Ok::<(), anyhow::Error>(())
+        }))
+        .await;
         for result in results {
             result?;
         }
-        ensure!(
-            closing.iter().all(|s| s.code.is_some()),
-            "timed out terminating a session"
-        );
-        Ok(Value::Null)
+        Ok(json!(!closing.is_empty()))
     }
 }
 
@@ -426,7 +522,8 @@ pub async fn apply(host: &Host, config: &Settings, params: Value) -> Result<Valu
         .try_send(text.as_bytes().to_vec())
         .map_err(|_| anyhow::anyhow!("patch input unavailable"))?;
     child.session.close_stdin();
-    let mut task = Running::new(child, false);
+    let term = Terminal::new(child, false);
+    let mut task = term.output.lock().await;
     let result = task
         .poll_with_limit(120_000, crate::patch::REPORT_LIMIT)
         .await?;
@@ -500,7 +597,8 @@ pub async fn match_text(host: &Host, config: &Settings, params: Value) -> Result
         )?)
         .map_err(|_| anyhow::anyhow!("helper input unavailable"))?;
     child.session.close_stdin();
-    let mut task = Running::new(child, false);
+    let term = Terminal::new(child, false);
+    let mut task = term.output.lock().await;
     let report = task.poll_with_limit(5000, 1024).await?;
     Ok(Value::Bool(
         task.code == Some(0)

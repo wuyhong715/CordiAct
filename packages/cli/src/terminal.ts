@@ -17,6 +17,8 @@ import {
   type Item,
   aborted,
   assets,
+  background,
+  clean,
   modelInfo,
   listSessions,
   errorText,
@@ -36,6 +38,10 @@ export const safe = (value: unknown) =>
 export const line = (value: unknown) => safe(value).replace(/\s+/g, " ").trim();
 const slash = [
   "/help",
+  "/init",
+  "/ps",
+  "/stop",
+  "/clean",
   "/new",
   "/model",
   "/status",
@@ -68,6 +74,9 @@ export const hints = [
   ["/approve [方式]", "人工审批、独立模型审核或审批策略"],
   ["/review [要求]", "审查当前改动，也可用 --base 或 --commit"],
   ["/diff", "查看 Git 差异"],
+  ["/init", "生成项目指引 AGENTS.md"],
+  ["/ps", "查看当前会话的后台终端"],
+  ["/stop", "停止当前会话的后台终端（也可用 /clean）"],
   ["/compact", "压缩会话上下文"],
   ["/new", "新对话"],
   ["/rename 名称", "为当前会话命名"],
@@ -407,6 +416,26 @@ export class Terminal implements Interaction {
     const [key, ...parts] = value.trim().split(/\s+/);
     const rest = parts.join(" ");
     switch (key) {
+      case "/init":
+        return assets.prompts.init;
+      case "/ps": {
+        const active = await background(agent.state);
+        if (!active.length) this.notice("没有运行中的后台终端");
+        for (const task of active)
+          this.notice(
+            "  #" +
+              task.processId +
+              "  " +
+              line(task.command) +
+              (task.cwd === c.root ? "" : "  ·  " + line(task.cwd)),
+          );
+        break;
+      }
+      case "/stop":
+      case "/clean":
+        await clean(agent.state);
+        this.notice("已停止当前会话的后台终端");
+        break;
       case "/help":
         for (const [key, hint] of hints)
           this.notice("  " + key!.padEnd(20) + hint);

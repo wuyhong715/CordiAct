@@ -11,8 +11,8 @@ import threading
 import time
 import unittest
 
-from parity import BIN, PATCH
-from responses import Api, message, patch, sse
+from parity import BIN, PATCH, ROOT
+from responses import Api, function, message, patch, sse
 
 
 class Tty:
@@ -343,6 +343,39 @@ class Terminal(unittest.TestCase):
                 ui.send("/exit\r")
                 self.assertEqual(ui.proc.wait(timeout=8),0)
             self.assertFalse(api.requests)
+
+    def test_init_uses_the_release_prompt_and_normal_tool_approval(self):
+        prompt = (ROOT / ".upstream/codex-rs/tui/assets/prompt_for_init_command.md").read_text()
+        def model(req, n):
+            if n == 1:
+                return sse([patch(PATCH.replace("note.txt","AGENTS.md"))], n)
+            return reply(req,n)
+        with Api(model) as api, Tty(api, "-s","workspace-write","-a","never") as ui:
+            ui.expect("开始编程对话")
+            ui.send("/init\r")
+            ui.expect("中文回答2")
+            self.assertEqual(users(api.requests[0])[-1],prompt)
+            self.assertEqual((api.ws/"AGENTS.md").read_text().strip(),"Hello")
+            ui.exit()
+
+    def test_list_and_stop_background_terminals_do_not_prompt_model(self):
+        def model(req, n):
+            if n == 1:
+                return sse([function("exec_command","job",cmd="sleep 45",yield_time_ms=100)], n)
+            return reply(req,n)
+        with Api(model) as api,Tty(api) as ui:
+            ui.expect("开始编程对话")
+            ui.send("start\r")
+            ui.expect("中文回答2")
+            ui.idle()
+            ui.send("/ps\r")
+            ui.expect("#1  sleep 45")
+            ui.send("/stop\r")
+            ui.expect("已停止当前会话的后台终端")
+            ui.send("/ps\r")
+            ui.expect("没有运行中的后台终端")
+            self.assertEqual(len(api.requests),2)
+            ui.exit()
 
     def test_no_alt_screen(self):
         with Api(reply) as api,Tty(api,"--no-alt-screen") as ui:

@@ -58,6 +58,20 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
+    if response and method=="thread/backgroundTerminals/list":
+        fields={"itemId","processId","command","cwd","osPid","cpuPercent","rssKb"}
+        if (set(payload)!={"data","nextCursor"} or not isinstance(payload["data"],list)
+            or not (payload["nextCursor"] is None or isinstance(payload["nextCursor"],str))
+            or any(set(t)!=fields or not all(isinstance(t[k],str) for k in
+                ("itemId","processId","command","cwd")) or
+                any(t[k] is not None for k in ("osPid","cpuPercent","rssKb"))
+                for t in payload["data"])):
+            raise AssertionError((method,payload))
+        return
+    if response and method=="thread/backgroundTerminals/terminate":
+        if set(payload)!={"terminated"} or not isinstance(payload["terminated"],bool):
+            raise AssertionError((method,payload))
+        return
     if response and method=="thread/guardianReview":
         a=payload.get("assessment",{})
         if (not isinstance(payload.get("callId"),str)
@@ -79,7 +93,7 @@ def check_schema(method, payload, response=False):
                                          for row in payload["data"]):
             raise AssertionError((method,payload))
         return
-    if response and method in ("thread/settings/update","fuzzyFileSearch/sessionStart", "fuzzyFileSearch/sessionUpdate",
+    if response and method in ("thread/backgroundTerminals/clean","thread/settings/update","fuzzyFileSearch/sessionStart", "fuzzyFileSearch/sessionUpdate",
                                 "fuzzyFileSearch/sessionStop"):
         # Experimental response structs in protocol/common.rs have no schema export.
         if payload != {}: raise AssertionError((method,payload))

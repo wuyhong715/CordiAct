@@ -160,6 +160,7 @@ jobs:
           /usr/bin/python3 tests/workspaces.py
           /usr/bin/python3 tests/environments.py
           /usr/bin/python3 tests/commands.py
+          /usr/bin/python3 tests/background.py
           /usr/bin/python3 tests/guardian.py
           /usr/bin/python3 tests/recorded_reviews.py
           /usr/bin/python3 tests/memories.py
