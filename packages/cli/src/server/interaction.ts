@@ -280,6 +280,13 @@ export class ThreadUI implements Interaction {
         info?.details?.cwd ?? this.agent.state.settings.root,
       );
       if (!data) return;
+      if (data.type === "mcpToolCall" && info?.details?.mcp) {
+        data.readOnlyHint = info.details.mcp.readOnlyHint ?? null;
+        if (data.result)
+          data.result._meta = JSON.parse(
+            JSON.stringify(info.details.mcp.meta ?? null),
+          );
+      }
       if (data.type === "reasoning" && info?.details?.summaryParts)
         data.summary = info.details.summaryParts;
       if (e.type === "item.started") this.#start(data);
@@ -456,7 +463,7 @@ export class ThreadUI implements Interaction {
         {
           ...this.ids,
           serverName: req.title.split(" · ")[0],
-          environmentId: "local",
+          environmentId: null,
           mode: "form",
           _meta: null,
           message: req.title + "\n" + req.detail,

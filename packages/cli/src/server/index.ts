@@ -22,6 +22,7 @@ import {
 import { Searches } from "../search.ts";
 import { Accounts } from "./accounts.ts";
 import { configuration } from "./configuration.ts";
+import { McpEditor } from "./mcp.ts";
 import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
 import { answer, Connection, RpcError } from "./connection.ts";
@@ -38,6 +39,7 @@ import { type Host, Session } from "./session.ts";
 class Server {
   readonly host: Host;
   readonly commands = new Commands();
+  readonly mcp: McpEditor;
   readonly accounts: Accounts;
   readonly searches: Searches;
   readonly sessions = new Map<string, Session>();
@@ -46,6 +48,7 @@ class Server {
   #initialized = false;
   constructor(host: Host, system: System, c: Settings) {
     this.host = host;
+    this.mcp = new McpEditor(system, c, host.rpc);
     this.system = system;
     this.settings = c;
     this.searches = new Searches(system, host.rpc);
@@ -166,6 +169,7 @@ class Server {
     return answer(payload, () => {
       if (kind !== "resume")
         rpc.notify("thread/started", { thread: payload.thread });
+      session.mcp.start();
     });
   }
   async #read(p: Dict) {
@@ -323,6 +327,16 @@ class Server {
         return this.accounts.cancel(p);
       case "account/logout":
         return this.accounts.logout();
+      case "mcpServerStatus/list":
+      case "mcpServer/tool/call":
+      case "mcpServer/resource/read": {
+        const mcp =
+          p.threadId == null
+            ? this.mcp
+            : this.sessions.get(string(p.threadId))?.mcp;
+        if (!mcp) throw new RpcError(-32600, "unknown thread");
+        return mcp.handle(method, p);
+      }
       case "skills/list":
         return this.#skills(p);
       case "skills/config/write": {
@@ -462,6 +476,7 @@ class Server {
     return s.goals(method, p);
   }
   async close() {
+    this.mcp.close();
     await Promise.allSettled([
       this.accounts.close(),
       this.searches.close(),

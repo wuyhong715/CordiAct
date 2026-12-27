@@ -26,6 +26,7 @@ import {
 } from "@cordiact/agent";
 import type { Args } from "../args.ts";
 import { answer, RpcError, type Connection } from "./connection.ts";
+import { McpEditor } from "./mcp.ts";
 import { ThreadUI } from "./interaction.ts";
 import { replay, goal, started, turn } from "./protocol.ts";
 
@@ -146,6 +147,7 @@ function savedView(entry: import("@codex-v2/Turn").Turn) {
 export class Session {
   readonly system: System;
   readonly ui: ThreadUI;
+  readonly mcp: McpEditor;
   readonly agent: Agent;
   #job?: Promise<void>;
   #cancel?: AbortController;
@@ -160,6 +162,7 @@ export class Session {
     this.system = system;
     this.ui = ui;
     this.agent = agent;
+    this.mcp = new McpEditor(system, agent.state.settings, ui.rpc, agent);
     this.#ephemeral = ephemeral;
   }
   static async open(host: Host, p: Dict, resume?: Resume) {
@@ -688,6 +691,7 @@ export class Session {
     );
   }
   async close() {
+    this.mcp.close();
     this.#cancel?.abort();
     try {
       await this.#job;

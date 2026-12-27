@@ -13,9 +13,13 @@ use std::{env, path::Path, sync::Arc, time::Duration};
 use tokio::sync::OnceCell;
 
 pub struct Servers(BTreeMap<String, Server>);
+struct Connection {
+    client: RmcpClient,
+    info: Value,
+}
 struct Server {
     config: McpServerConfig,
-    client: OnceCell<RmcpClient>,
+    client: OnceCell<Connection>,
     inputs: Arc<inputs::Inputs>,
 }
 
@@ -75,7 +79,7 @@ impl Servers {
             .config
             .startup_timeout_sec
             .unwrap_or(Duration::from_secs(10));
-        let client = entry
+        let Connection { client, info } = entry
             .client
             .get_or_try_init(|| async {
                 tokio::time::timeout(startup, entry.connect(name, root, startup))
@@ -95,6 +99,7 @@ impl Servers {
             None
         };
         match method {
+            "mcp/info" => Ok(info.clone()),
             "mcp/tools" => Ok(serde_json::to_value(
                 client.list_tools(page, timeout).await?,
             )?),
@@ -106,7 +111,11 @@ impl Servers {
             )?),
             "mcp/read" => {
                 let uri = params["uri"].as_str().context("missing resource URI")?;
-                let req = serde_json::from_value(json!({"uri":uri}))?;
+                let mut request = json!({"uri":uri});
+                if let Some(meta) = params["meta"].as_object() {
+                    request["_meta"] = Value::Object(meta.clone());
+                }
+                let req = serde_json::from_value(request)?;
                 Ok(serde_json::to_value(
                     client.read_resource(req, timeout).await?,
                 )?)
@@ -132,7 +141,7 @@ impl Servers {
                 let operation = client.call_tool(
                     tool,
                     Some(params["arguments"].clone()),
-                    |_| Ok(None),
+                    |_| Ok(params.get("meta").filter(|v| v.is_object()).cloned()),
                     timeout,
                 );
                 let result = entry
@@ -146,15 +155,15 @@ impl Servers {
     }
     pub async fn close(&self) {
         for entry in self.0.values() {
-            if let Some(client) = entry.client.get() {
-                client.shutdown().await
+            if let Some(connection) = entry.client.get() {
+                connection.client.shutdown().await
             }
         }
     }
 }
 
 impl Server {
-    async fn connect(&self, name: &str, root: &Path, timeout: Duration) -> Result<RmcpClient> {
+    async fn connect(&self, name: &str, root: &Path, timeout: Duration) -> Result<Connection> {
         let client = match &self.config.transport {
             McpServerTransportConfig::Stdio {
                 command,
@@ -212,9 +221,30 @@ impl Server {
            "protocolVersion":"2025-06-18","capabilities":{"elicitation":{"form":{},"url":{}}},
            "clientInfo":{"name":"cordiact","version":env!("CARGO_PKG_VERSION")}
         }))?;
-        client
+        let peer = client
             .initialize(info, Some(timeout), self.inputs.handler())
             .await?;
-        Ok(client)
+        // Expose the origin only. A configured URL path, header list and
+        // environment variable names can contain private routing information.
+        let (origin, auth) = match &self.config.transport {
+            McpServerTransportConfig::Stdio { .. } => (None, "unsupported"),
+            McpServerTransportConfig::StreamableHttp {
+                url,
+                bearer_token_env_var,
+                ..
+            } => (
+                Some(url::Url::parse(url)?.origin().ascii_serialization()),
+                if bearer_token_env_var.is_some() {
+                    "bearerToken"
+                } else {
+                    "unknown"
+                },
+            ),
+        };
+        Ok(Connection {
+            client,
+            info: json!({"serverInfo": peer.server_info,"serverCapabilities":peer.capabilities,
+                "httpOrigin":origin,"authStatus":auth}),
+        })
     }
 }

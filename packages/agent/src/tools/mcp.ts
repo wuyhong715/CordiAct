@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/mcp_tool_call.rs,
 // tools/handlers/mcp_resource.rs and codex-mcp (Apache-2.0).
+import { mcpPages, mcpCatalog } from "./mcp-catalog.ts";
 import { callMcp } from "./elicitation.ts";
 import { assets } from "../assets.ts";
 import { text } from "../loop/context.ts";
@@ -26,36 +27,6 @@ function needsApproval(mode: McpApproval, hints: Dict) {
     hints.destructiveHint !== false ||
     hints.openWorldHint !== false
   );
-}
-
-// The transport never receives an unconfigured URL or command from a model.
-// Never follow unbounded, circular pagination supplied by a server.
-async function pageThrough(
-  turn: Turn,
-  server: string,
-  method: string,
-  key: string,
-  signal: AbortSignal,
-) {
-  const found: Dict[] = [];
-  let cursor: string | undefined;
-  const seen = new Set<string>();
-  do {
-    const response = await turn.system.call<Dict>(
-      method,
-      { server, cursor },
-      signal,
-    );
-    const items = response[key];
-    if (!Array.isArray(items)) throw Error("invalid MCP list");
-    found.push(...items.map(object));
-    if (response.nextCursor == null) break;
-    cursor = string(response.nextCursor);
-    if (seen.has(cursor) || seen.size >= 128)
-      throw Error("invalid MCP pagination");
-    seen.add(cursor);
-  } while (true);
-  return found;
 }
 
 function contentParts(result: Dict, limit: number): Content[] {
@@ -95,6 +66,7 @@ async function tracked(
   fn: () => Promise<Dict>,
   resource = false,
   limit = 10000,
+  readOnlyHint?: boolean,
 ): Promise<Outcome> {
   if (turn.settings.memories?.disable_on_external_context)
     turn.history.excludeMemory();
@@ -114,6 +86,7 @@ async function tracked(
       result: null,
     },
     inv.callId,
+    { mcp: { readOnlyHint } },
   );
   const start = performance.now();
   try {
@@ -143,6 +116,7 @@ async function tracked(
         },
       },
       inv.callId,
+      { mcp: { readOnlyHint, meta: result._meta } },
     );
     return { output, value };
   } catch (e) {
@@ -156,29 +130,19 @@ async function tracked(
         error: { message },
       },
       inv.callId,
+      { mcp: { readOnlyHint } },
     );
     throw e;
   }
 }
 
 async function discover(turn: Turn, server: McpServer): Promise<Definition[]> {
-  const items = await pageThrough(
-    turn,
-    server.name,
-    "mcp/tools",
-    "tools",
-    turn.signal,
-  );
+  const { tools: items } = await mcpCatalog(turn.system, server, turn.signal);
   const out: Definition[] = [];
   const namespace = "mcp__" + server.name;
   const names = new Set<string>();
   for (const item of items) {
     const tool = string(item.name);
-    if (
-      (server.enabled_tools && !server.enabled_tools.includes(tool)) ||
-      server.disabled_tools?.includes(tool)
-    )
-      continue;
     const name = tool.replace(/[^A-Za-z0-9_-]/g, "_");
     if (!name || names.has(name))
       throw Error("invalid or duplicate MCP tool name");
@@ -246,6 +210,9 @@ async function discover(turn: Turn, server: McpServer): Promise<Definition[]> {
           },
           false,
           config?.output_token_limit,
+          typeof hints.readOnlyHint === "boolean"
+            ? hints.readOnlyHint
+            : undefined,
         );
       },
     });
@@ -319,8 +286,8 @@ function resources(turn: Turn, servers: McpServer[]): Definition[] {
           const pages = await Promise.all(
             servers.map(async (s) => {
               try {
-                const rows = await pageThrough(
-                  turn,
+                const rows = await mcpPages(
+                  turn.system,
                   s.name,
                   method,
                   key,

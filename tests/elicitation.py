@@ -42,6 +42,11 @@ def capture(binary, mode="form", action="accept", content=None, never=False):
                            for f in e.frames if f.get("method") == "thread/status/changed")
                 e.send({"id":req["id"], "result":{"action":action, "content":content, "_meta":None}})
             e.complete()
+            items=[f["params"]["item"] for f in e.frames
+                   if f.get("params",{}).get("item",{}).get("type")=="mcpToolCall"]
+            assert [i["status"] for i in items]==["inProgress","completed"]
+            assert all(i["readOnlyHint"] is True and i["environmentId"] is None for i in items)
+            assert items[0]["durationMs"] is None and items[1]["durationMs"]>=0
             data = json.loads(replies.read_text())
             assert receipt(api, "invoke")["output"][-1]["text"] == data["action"]
             if binary == BIN:

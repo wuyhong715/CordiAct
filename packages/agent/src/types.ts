@@ -98,6 +98,7 @@ export type SummaryEvent = { id: string } & (
   | { type: "complete"; parts: string[] }
 );
 export interface DisplayDetails {
+  mcp?: { readOnlyHint?: boolean; meta?: unknown };
   summaryStreamed?: boolean;
   summaryParts?: string[];
   changes?: {

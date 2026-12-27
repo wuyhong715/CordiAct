@@ -32,6 +32,7 @@ cordiact (Rust 启动器)
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
 | `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | TS 比对请求参数、上下文与已完成输出。Rust 核对账号绑定和连接后只发送新增输入。握手失败回退到 HTTP |
+| `app-server/src/request_processors/mcp_processor.rs`、`codex-mcp/src/client_tool_catalog.rs` | [mcp.ts](../packages/cli/src/server/mcp.ts)、[mcp-catalog.ts](../packages/agent/src/tools/mcp-catalog.ts) | TS 处理启动事件、目录、资源和编辑器直接调用。连接归属当前线程，隔离线程不会启动 MCP |
 | `rmcp-client`、`core/src/mcp_tool_call.rs` | [mcp.rs](../crates/system/src/mcp.rs)、[mcp.ts](../packages/agent/src/tools/mcp.ts) | 官方 stdio 和 Streamable HTTP 传输，TS 处理发现、过滤、资源、审批、标准表单与回执 |
 | `core/src/tools/handlers`、`ext/goal` | [agents.ts](../packages/agent/src/tools/agents.ts)、[control.ts](../packages/agent/src/tools/control.ts) | 子线程、消息、等待、状态、目标、预算、自动续跑与规划提问 |
 | `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
@@ -66,7 +67,8 @@ cordiact (Rust 启动器)
 17. `tests/environments.py` 对照空环境、跨回合选择、指令来源与线程设置。覆盖重启、Code Mode 和嵌套仓库的信任边界。
 18. `tests/summaries.py` 对照公开摘要的分段、顺序与 JSONL 输出。另测 WebSocket 增量、断流去重、终端和私有字段隔离。
 19. `tests/elicitation.py` 对照 MCP 表单、网址确认、取消和拒绝，另测非法字段、中断、非交互模式及终端提交流程。
-20. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+20. `tests/mcp_editor.py` 对照服务状态、分页、工具过滤、资源与直接调用，覆盖隔离线程、会话内目录复用和独立表单。
+21. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

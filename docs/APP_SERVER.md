@@ -77,6 +77,10 @@
 
 ## MCP 请求
 
+使用 `mcpServerStatus/list` 查询本地配置的服务。带 `threadId` 时复用会话连接，接受 `serverName`、`cursor`、`limit` 和 `connectorId`。使用 `detail: "toolsAndAuthOnly"` 可以跳过资源列表。连接建立时会发送 `mcpServer/startupStatus/updated`，包括服务名和启动状态。用户配置的服务没有单独的 `environmentId`。HTTP 服务只公开来源地址，`httpUrl` 为空。查询目录可能启动受信任配置里的程序，启动前请核实用户设置。
+
+`mcpServer/resource/read` 接收 `server`、`uri`，也可附带 `threadId`。暂不支持托管应用的账户路由。使用 `mcpServer/tool/call` 时必须传入已加载的 `threadId`、`server`、`tool` 和对象形式的 `arguments`。此入口供受信任客户端执行用户明确发起的操作，遵守配置里的工具允许和禁用名单。它不经过模型工具审批，客户端需自行确认授权。外部服务仍可发起提问，此时 `turnId` 为空。隔离动态工具的线程不会访问这些服务。
+
 工具调用期间，外部服务可通过 `mcpServer/elicitation/request` 发起表单或网址确认。以 `threadId` 和 `turnId` 关联，确认服务名 `serverName`，按 `mode` 分别渲染 `requestedSchema` 或显示完整的 HTTPS 网址。字段标题和网址均来自外部服务。不要自动提交或打开链接。用户提交时可回复 `{"id":"server-1","result":{"action":"accept","content":{"label":"example"},"_meta":null}}`。网址确认时 `content` 传 `null`。拒绝或取消用 `decline` 或 `cancel`，不附表单数据。
 
 输入期间线程带有 `waitingOnApproval` 标记。客户端收到对应的 `serverRequest/resolved` 后应关闭表单。必填项、类型、枚举或取值范围校验失败均视为拒绝。每个请求最多 64 个字段，输入和输出各限 64 KiB，等待最多 10 分钟。
@@ -108,6 +112,7 @@
 
 | 功能 | 方法 |
 |---|---|
+| MCP 目录与调用 | `mcpServerStatus/list`、`mcpServer/startupStatus/updated`、`mcpServer/tool/call`、`mcpServer/resource/read` |
 | MCP 提问 | `mcpServer/elicitation/request` 的 `form` 与 `url` |
 | 动态工具 | `thread/start.dynamicTools`、`thread/start.isolatedDynamicTools`、`item/tool/call` |
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |

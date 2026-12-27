@@ -41,6 +41,9 @@ SPECIAL = {
     "item/permissions/requestApproval": "PermissionsRequestApprovalParams",
     "item/tool/requestUserInput": "ToolRequestUserInputParams",
     "item/tool/call":"DynamicToolCallParams",
+    "mcpServerStatus/list": "v2/ListMcpServerStatusResponse",
+    "mcpServer/resource/read": "v2/McpResourceReadResponse",
+    "mcpServer/startupStatus/updated": "v2/McpServerStatusUpdatedNotification",
     "mcpServer/elicitation/request": "McpServerElicitationRequestParams",
 }
 

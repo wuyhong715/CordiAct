@@ -456,7 +456,7 @@ export function fromEvent(
         server: string(item.server),
         tool: string(item.tool),
         status,
-        environmentId: "local",
+        environmentId: null,
         appContext: null,
         mcpAppUi: null,
         pluginId: null,

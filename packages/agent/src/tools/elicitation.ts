@@ -159,12 +159,13 @@ export async function callMcp(
   args: Dict,
   signal: AbortSignal,
   prompt?: Prompt,
+  meta?: Dict,
 ) {
   let dialog: AbortController | undefined;
   try {
     return await system.call<Dict, Event>(
       "mcp/call",
-      { server, tool, arguments: args, interactive: !!prompt },
+      { server, tool, arguments: args, interactive: !!prompt, meta },
       signal,
       (event) => {
         dialog?.abort();
