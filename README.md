@@ -38,6 +38,20 @@ cordiact fork --last
 cordiact review --uncommitted
 ```
 
+### 试做一次代码修改
+
+安装包中有一个小型 Python 项目，现有实现会保留空白行。以下命令把示例复制到临时目录，再启动可交互的编程任务。需先配置好模型服务。这一步会产生模型用量。
+
+```bash
+project="$(mktemp -d)"
+cp ~/.local/opt/cordiact/current/examples/blank-lines/*.py "$project/"
+git -C "$project" init -q
+cordiact -C "$project" -s workspace-write -a on-request \
+  "让 records 跳过空白行，保留其余行的空格。先加回归测试，确认失败后修复，再运行所有测试。"
+```
+
+完成后用 `/diff` 检查改动。退出并运行 `cordiact -C "$project" resume --last` 可以继续原会话。自定义安装位置时请将 `~/.local` 改为对应目录。
+
 ### 终端交互
 
 在支持备用屏幕的终端直接运行 `cordiact`。输入 `/` 搜索命令，`/model` 选择模型，`/effort` 设置思考强度。直接运行 `cordiact resume` 或 `cordiact fork` 可按标题搜索当前目录的会话。使用 `--no-alt-screen` 保留原终端的滚动记录。
