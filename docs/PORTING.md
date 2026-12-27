@@ -36,6 +36,7 @@ cordiact (Rust 启动器)
 | `code-mode-runtime/src/runtime` | [code.ts](../packages/agent/src/tools/code.ts)、[worker.ts](../packages/agent/src/tools/worker.ts) | TS 管理单元与生命周期。QuickJS WASM 解释模型脚本，复用上游 JS 辅助函数 |
 | `models-manager`、`prompts/templates`、`core/assets/tools/apply_patch.lark` | [build.mjs](../scripts/build.mjs) | 从已校验的发布树直接提取，离线包内置 |
 | `app-server/src/`、`app-server-protocol/schema/` | [server](../packages/cli/src/server) | TS 实现本地 v2 请求、通知、审批、线程和中断。编译引用上游类型，测试使用同一版本 JSON Schema |
+| `tui/src/bottom_pane`、`tui/src/history_cell`、`tui/src/resume_picker` | [tui](../packages/cli/src/tui) | TypeScript 接收键盘和粘贴事件，处理流式更新、插话与排队、会话选择、审批与终端恢复 |
 | `exec/src/exec_events.rs`、`event_processor_with_jsonl_output.rs`、`tui/src` | [cli](../packages/cli/src) | TS 实现交互、流式输出、消息和工具事件 |
 
 ## 如何验证
@@ -44,7 +45,7 @@ cordiact (Rust 启动器)
 2. `Cargo.lock` 和 CI 实际依赖树同时检查 Rust 边界。禁止引入上游 `codex-core`、`codex-cli`、`codex-exec`、`codex-tui`、`codex-app-server`。`codex-exec-server` 在这里提供本地文件与执行接口。
 3. `tests/parity.py` 将两个客户端接到同样的回环 Responses 流，分别启动全新的 HOME 和 Git 仓库。对比 JSONL、请求字段、回执类型、调用 ID、权限拒绝与文件内容。忽略随机线程 ID、临时根路径、计时和分块 ID。`tools.json` 来自此版本在相同环境下发出的静态工具规格。它只包含工具声明。
 4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/websocket.py` 在回环地址测试连接复用和拒绝升级。
-5. `tests/integration.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
+5. `tests/integration.py` 和 `tests/tui.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
 6. `tests/app_server.py` 使用 Python `jsonschema` 对照官方 stdio 服务，检查请求与通知结构、命令、拒绝、提问、中断、插话、分页、跨工作区恢复和并发线程。
 7. `tests/permissions.py` 对照权限工具声明与拒绝回执，验证受限路径、命名档案、网络策略、授权交集与过期。
 8. `tests/commands.py` 直接对照原版沙盒与编辑器命令的输出和退出状态。额外覆盖字节流、终端缩放、中止与超时。
@@ -54,7 +55,7 @@ cordiact (Rust 启动器)
 
 ## 已知差异与后续顺序
 
-- 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、完整全屏 TUI、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
+- 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、Vim 编辑模式、图像粘贴、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
 - 支持 HTTP Responses 和 WebSocket。WebSocket 发送完整上下文，尚未实现增量帧、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
 - MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。
 - 自动审核默认关闭，需要明确启用。实现本地同步审核，尚未接入托管策略、影子评估、历史检索、异步 Guardian v2/v3 与在线可用性目录。ChatGPT 使用发布版的审核模型目录，其他提供方使用当前模型开启独立会话。审核证据限制在近期的文本记录，读取工具最多连续采样八次，严格解析单个 JSON 判断。审批和用户请求的输入可能分别产生用量。

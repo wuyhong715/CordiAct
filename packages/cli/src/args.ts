@@ -8,8 +8,8 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
 
   cordiact [选项] [提示词]                 进入编程对话
   cordiact exec [选项] [提示词或 -]       非交互执行，可通过 stdin 输入
-  cordiact [exec] resume ID|--last [提示词]
-  cordiact [exec] fork ID|--last [提示词]
+  cordiact [exec] resume [ID|--last] [提示词]    交互时可直接选择会话
+  cordiact [exec] fork [ID|--last] [提示词]
   cordiact [exec] review [--uncommitted | --base 分支 | --commit SHA]
   cordiact login [status | --device-auth | --with-api-key]
   cordiact logout
@@ -33,6 +33,7 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
   -i, --image 文件             附加图片，可重复
       --plugin 绝对路径        显式加载受信任的 TS 或 JS 插件
       --search                 启用实时网页搜索（直连工具模型）
+      --no-alt-screen          使用行式终端，保留原终端滚动记录
       --ephemeral              不在磁盘保存会话
       --no-subagents           禁用子代理
       --max-steps 次数          限制模型采样次数
@@ -129,8 +130,8 @@ export function parse(argv: string[]) {
   let resume: Resume | undefined;
   if (command === "fork" || command === "resume") {
     const id = v.last ? "last" : words.shift();
-    if (!id) throw Error(command + " 需要会话 ID 或 --last");
-    resume = { id, fork: command === "fork" };
+    if (!id && !interactive) throw Error(command + " 需要会话 ID 或 --last");
+    if (id) resume = { id, fork: command === "fork" };
   }
   const loginStatus = command === "login" && words[0] === "status";
   if (loginStatus) words.shift();

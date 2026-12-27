@@ -147,7 +147,9 @@ jobs:
           /usr/bin/python3 tests/guardian.py
           /usr/bin/python3 tests/memories.py
       - name: Exercise sandbox, authentication, sessions, cancellation and interactive CLI
-        run: python3 tests/integration.py
+        run: |
+          python3 tests/integration.py
+          python3 tests/tui.py
       - name: Assemble, verify and test offline installation
         run: |
           python3 scripts/distribute.py

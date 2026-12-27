@@ -1,0 +1,758 @@
+// TypeScript port of Codex 0.180.0 tui/src/app, chatwidget, resume_picker
+// and bottom_pane/chat_composer (Apache-2.0). Only this object owns the TTY.
+import { basename } from "node:path";
+import {
+  assets,
+  modelInfo,
+  listSessions,
+  textOf,
+  text,
+  aborted,
+  errorText,
+  type Agent,
+  type Settings,
+  type ThreadEvent,
+  type Item,
+  type Content,
+  type Usage,
+} from "@cordiact/agent";
+import { Terminal, safe, line, hints } from "../terminal.ts";
+import type { Args } from "../args.ts";
+import { Composer } from "./composer.ts";
+import { Keys, type Key } from "./keys.ts";
+import { render, inputColumns, type Block, type Picker } from "./frame.ts";
+
+export function canUseScreen(args: Args) {
+  return (
+    args.interactive &&
+    !args.v["no-alt-screen"] &&
+    !!process.stderr.isTTY &&
+    process.env.TERM !== "dumb" &&
+    !!process.stderr.columns &&
+    !!process.stderr.rows &&
+    ["chat", "fork", "resume"].includes(args.command)
+  );
+}
+type Choice = Picker["items"][number];
+type Dialog = {
+  title: string;
+  choices: Choice[];
+  question?: string;
+  editor: Composer;
+  selected: number;
+  done: (value?: string) => void;
+};
+const commands: Choice[] = hints.map(([name, hint]) => ({
+  label: name!,
+  value: name!.split(" ")[0]!,
+  hint,
+}));
+const modes: Record<string, string> = {
+  "read-only": "只读",
+  "workspace-write": "工作区写入",
+  "danger-full-access": "完全访问",
+};
+const spinner = Array.from("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏");
+
+export class Screen extends Terminal {
+  readonly #signal: AbortSignal;
+  readonly #keys = new Keys((key) => this.#key(key));
+  readonly #draft = new Composer();
+  readonly #feed: Block[] = [];
+  readonly #queue: string[] = [];
+  readonly #steer: string[] = [];
+  readonly #tools = new Map<string, Block>();
+  #lastFrames: string[] = [];
+  #agent?: Agent;
+  #started = false;
+  #oldRaw = false;
+  #nextInput?: (s?: string) => void;
+  #dialog?: Dialog;
+  #questions = Promise.resolve();
+  #popupIndex = 0;
+  #dismissed = false;
+  #offset = 0;
+  #details = false;
+  #note = "";
+  #hold = 0;
+  #exitBy = 0;
+  #running?: () => void;
+  #start = 0;
+  #status = "";
+  #resume = "";
+  #failed = false;
+  #usage?: Partial<Usage>;
+  #stream?: Block;
+  #redraw?: NodeJS.Timeout;
+  #tick?: NodeJS.Timeout;
+  #blocked = false;
+  constructor(args: Args, signal: AbortSignal) {
+    super(args);
+    this.#signal = signal;
+  }
+  override get reported() {
+    return this.#failed;
+  }
+  #read = (chunk: string) => this.#keys.write(chunk);
+  #stop = () => {
+    this.#running?.();
+    this.#nextInput?.();
+    this.#dialog?.done();
+  };
+  #resize = () => {
+    this.#lastFrames = [];
+    this.#render();
+  };
+  #onDrain = () => {
+    this.#blocked = false;
+    this.#schedule();
+  };
+  #exit = () => this.close();
+  #open() {
+    if (this.#started) return;
+    this.#signal.throwIfAborted();
+    this.#started = true;
+    this.#oldRaw = process.stdin.isRaw;
+    process.stdin.setRawMode(true);
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", this.#read);
+    process.stdin.on("end", this.#stop);
+    process.stderr.on("resize", this.#resize);
+    this.#signal.addEventListener("abort", this.#stop, { once: true });
+    process.once("exit", this.#exit);
+    process.stderr.write("\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[H");
+    process.stdin.resume();
+    this.#tick = setInterval(() => {
+      if (this.#running || (this.#hold && this.#hold < Date.now()))
+        this.#schedule();
+    }, 140);
+    this.#tick.unref();
+  }
+  override close() {
+    if (!this.#started) return;
+    this.#started = false;
+    this.#stop();
+    this.#keys.close();
+    clearInterval(this.#tick);
+    clearTimeout(this.#redraw);
+    process.stdin.off("data", this.#read);
+    process.stdin.off("end", this.#stop);
+    process.stderr.off("resize", this.#resize);
+    process.stderr.off("drain", this.#onDrain);
+    process.off("exit", this.#exit);
+    this.#signal.removeEventListener("abort", this.#stop);
+    process.stdin.pause();
+    if (process.stdin.isTTY) process.stdin.setRawMode(this.#oldRaw);
+    process.stderr.write(
+      "\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1049l" +
+        (this.#resume ? this.#resume + "\n" : ""),
+    );
+  }
+  #flash(note: string, ms = 2400) {
+    this.#note = note;
+    this.#hold = Date.now() + ms;
+    this.#schedule();
+  }
+  #schedule() {
+    if (this.#redraw || !this.#started || this.#blocked) return;
+    this.#redraw = setTimeout(() => this.#render(), 16);
+  }
+  #choices(): Picker | undefined {
+    const d = this.#dialog;
+    if (d) {
+      if (d.question && !d.choices.length) return;
+      const query = d.editor.value.toLowerCase();
+      const items = d.question
+        ? d.choices
+        : d.choices.filter((c) =>
+            (c.label + " " + c.hint + " " + c.value)
+              .toLowerCase()
+              .includes(query),
+          );
+      return {
+        title: d.title,
+        items,
+        selected: Math.min(Math.max(0, items.length - 1), d.selected),
+      };
+    }
+    if (this.#dismissed || !/^\/[a-z-]*$/i.test(this.#draft.value)) return;
+    const items = commands.filter((c) => c.value.startsWith(this.#draft.value));
+    if (!items.length) return;
+    return {
+      title: "命令",
+      items,
+      selected: Math.min(this.#popupIndex, items.length - 1),
+    };
+  }
+  #render() {
+    clearTimeout(this.#redraw);
+    this.#redraw = undefined;
+    if (!this.#started || this.#blocked) return;
+    const { stderr: out } = process;
+    const agent = this.#agent?.state;
+    const c = agent?.settings;
+    const o = agent?.options;
+    const info = o && modelInfo(o.model);
+    const model = o
+      ? o.model +
+        " · " +
+        (o.effort ?? c?.effort ?? info?.default_reasoning_level)
+      : "Codex " + assets.codex;
+    const columns = out.columns || 80,
+      rows = out.rows || 24;
+    const dialog = this.#dialog;
+    const picker = this.#choices();
+    const busy = !!this.#running;
+    if (Date.now() > this.#hold) {
+      this.#note = "";
+      this.#hold = 0;
+    }
+    const duration = Math.floor((Date.now() - this.#start) / 1000);
+    const time =
+      duration > 59
+        ? Math.floor(duration / 60) + "m " + (duration % 60) + "s"
+        : duration + "s";
+    const work =
+      spinner[Math.floor(Date.now() / 140) % spinner.length] +
+      " " +
+      (this.#status || "处理中") +
+      " · " +
+      time;
+    const queue = this.#queue.length + this.#steer.length;
+    const queued = queue ? "   待发送 " + queue : "";
+    const status = dialog
+      ? this.#note ||
+        (dialog.question
+          ? "等待你的决定  ·  PgUp/PgDn 查看详情"
+          : "↑↓ 选择　Enter 确认　Esc 取消")
+      : this.#note ||
+        (this.#offset
+          ? "已向上滚动  ·  PgDn 返回"
+          : busy
+            ? work + queued
+            : (o?.planMode ? "规划模式" : "默认模式") +
+              (this.#details ? "  ·  展开详情" : "") +
+              queued);
+    const used =
+      (this.#usage?.input_tokens ?? 0) + (this.#usage?.output_tokens ?? 0);
+    const window = c?.model_context_window ?? info?.context_window;
+    const remaining =
+      window && used
+        ? Math.max(0, 100 - Math.round((used * 100) / window)) + "% 上下文可用"
+        : "";
+    const tokens = this.inputTokens + this.outputTokens;
+    const data = [tokens ? tokens.toLocaleString() + " tokens" : "", remaining]
+      .filter(Boolean)
+      .join("  ·  ");
+    const frame = render({
+      columns,
+      rows,
+      color: this.color,
+      title:
+        "CordiAct" +
+        (c && columns > 50 ? "  /  " + (basename(c.root) || "/") : ""),
+      directory: c?.root ?? this.args.root,
+      policy: c
+        ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
+          " · " +
+          (c.reviewer === "auto_review" ? "独立审核" : c.approval)
+        : "",
+      model,
+      feed: this.#feed,
+      composer: dialog?.editor ?? this.#draft,
+      status,
+      info: dialog ? "" : data,
+      footer: dialog
+        ? "Enter 确认   Esc 取消"
+        : picker
+          ? "↑↓ 选择   Tab 补全   Enter 使用   Esc 关闭"
+          : busy
+            ? "Esc 中断   Enter 补充   Tab 排队   PgUp 回看"
+            : "/ 命令   Ctrl+R 历史   Shift+Tab 模式   Ctrl+T 详情   Ctrl+D 退出",
+      hint: dialog
+        ? dialog.question
+          ? "输入答复"
+          : "搜索"
+        : busy
+          ? "补充当前任务，或按 Tab 排队"
+          : "描述要完成的编程任务，或输入 / 查看命令",
+      picker,
+      question: dialog?.question,
+      expanded: this.#details,
+      offset: this.#offset,
+    });
+    let buffer = "";
+    for (const [i, value] of frame.output.entries()) {
+      if (value !== this.#lastFrames[i])
+        buffer += "\x1b[" + (i + 1) + ";1H\x1b[2K" + value;
+    }
+    this.#lastFrames = frame.output;
+    buffer += "\x1b[" + (frame.y + 1) + ";" + (frame.x + 1) + "H";
+    if (!out.write("\x1b[?25l" + buffer + "\x1b[?25h")) {
+      this.#blocked = true;
+      out.once("drain", this.#onDrain);
+    }
+  }
+
+  #key(key: Key) {
+    if (!this.#started || this.#signal.aborted) return;
+    this.#schedule();
+    const name = key.name;
+    const dialog = this.#dialog;
+    const editor = dialog?.editor ?? this.#draft;
+    const choices = this.#choices();
+    const selected = choices?.items[choices.selected];
+    const busy = !!this.#running;
+    if (name === "overflow") return this.#flash("粘贴内容过长");
+    if (name === "ctrl-l") return this.#resize();
+    if (name === "page-up" || name === "page-down") {
+      const step = Math.max(1, (process.stderr.rows || 24) - 9);
+      this.#offset = Math.max(
+        0,
+        this.#offset + (name === "page-up" ? step : -step),
+      );
+      return;
+    }
+    if (!dialog || !dialog.question) this.#offset = 0;
+    if (
+      dialog &&
+      (name === "ctrl-c" || name === "escape" || name === "ctrl-d")
+    ) {
+      dialog.done();
+      return;
+    }
+    if (
+      choices?.items.length &&
+      ["up", "down", "backtab", "ctrl-p", "ctrl-n"].includes(name)
+    ) {
+      const up = ["up", "backtab", "ctrl-p"].includes(name);
+      const index =
+        (choices.selected + (up ? -1 : 1) + choices.items.length) %
+        choices.items.length;
+      if (dialog) dialog.selected = index;
+      else this.#popupIndex = index;
+      return;
+    }
+    if (dialog) {
+      if (dialog.question && name === "paste")
+        return this.#flash("请手动输入答复");
+      if (name === "enter") {
+        const reply = editor.value.trim();
+        if (dialog.question) {
+          const item = dialog.choices[Number(reply) - 1];
+          dialog.done(item?.value ?? (reply || selected?.value));
+        } else if (selected) dialog.done(selected.value);
+        else this.#flash("没有可选择的结果");
+      } else if (name !== "newline") {
+        editor.handle(key, inputColumns(process.stderr.columns));
+        dialog.selected = 0;
+      }
+      return;
+    }
+    if (name === "escape" || name === "ctrl-c") {
+      if (busy) {
+        this.#running!();
+        this.#flash("正在中断");
+        return;
+      }
+      if (choices) {
+        this.#dismissed = true;
+        return;
+      }
+      if (name === "ctrl-c") {
+        if (editor.value) {
+          editor.set("");
+          this.#flash("草稿已清空");
+          return;
+        }
+        if (this.#exitBy > Date.now()) {
+          this.#nextInput?.();
+          return;
+        }
+        this.#exitBy = Date.now() + 1800;
+        return this.#flash("再按一次 Ctrl+C 退出", 1800);
+      }
+      if (!editor.value) this.#flash("Ctrl+R 检索历史消息");
+      return;
+    }
+    this.#exitBy = 0;
+    if (name === "ctrl-d" && !editor.value) {
+      if (busy) this.#running!();
+      else this.#nextInput?.();
+      return;
+    }
+    if (name === "ctrl-t") {
+      this.#details = !this.#details;
+      return;
+    }
+    if (name === "ctrl-r") {
+      const items = editor.history.map((value, i) => ({
+        label: line(value),
+        hint: String(i + 1),
+        value,
+      }));
+      if (!items.length) return this.#flash("暂无输入历史");
+      // Apply a recalled draft before decoding the next key in this read.
+      void this.#choose(
+        "搜索输入历史",
+        items,
+        this.#signal,
+        undefined,
+        undefined,
+        (v) => editor.set(v),
+      ).catch(() => {});
+      return;
+    }
+    if (name === "backtab" && this.#agent && !busy) {
+      this.#agent.state.options.planMode = !this.#agent.state.options.planMode;
+      return;
+    }
+    if (name === "enter" || name === "tab") {
+      if (
+        choices &&
+        selected &&
+        (name === "tab" || selected.value !== editor.value)
+      ) {
+        editor.set(selected.value + (name === "tab" ? " " : ""));
+        this.#dismissed = true;
+        if (name === "tab") return;
+      }
+      if (!editor.value.trim()) return;
+      if (!this.#nextInput && !busy) return;
+      const value = editor.submit();
+      this.#dismissed = false;
+      this.#popupIndex = 0;
+      this.#hold = 0;
+      if (busy) {
+        if (name === "tab" || value.startsWith("/")) this.#queue.push(value);
+        else this.#steer.push(value);
+        this.#flash(name === "tab" ? "已加入下一轮" : "已等待发送");
+      } else this.#nextInput?.(value);
+      return;
+    }
+    if (key.name === "text" && key.value === "?" && !editor.value) {
+      this.#flash(
+        "Ctrl+J 换行　Ctrl+U 删至行首　Ctrl+K 删至行尾　Ctrl+Y 粘贴",
+        6000,
+      );
+      return;
+    }
+    this.#dismissed = false;
+    this.#popupIndex = 0;
+    editor.handle(key, inputColumns(process.stderr.columns));
+  }
+
+  async #choose(
+    title: string,
+    choices: Choice[],
+    signal: AbortSignal,
+    question?: string,
+    current?: string,
+    onPick?: (value: string) => void,
+  ) {
+    signal.throwIfAborted();
+    this.#open();
+    if (question && this.#dialog && !this.#dialog.question) this.#dialog.done();
+    if (this.#dialog) throw Error("已有待答复的问题");
+    return new Promise<string | undefined>((resolve, reject) => {
+      const cancel = () => done();
+      const done = (answer?: string) => {
+        if (this.#dialog?.done !== done) return;
+        signal.removeEventListener("abort", cancel);
+        this.#dialog = undefined;
+        this.#offset = 0;
+        this.#hold = 0;
+        this.#schedule();
+        if (signal.aborted) reject(aborted());
+        else {
+          if (answer !== undefined) onPick?.(answer);
+          resolve(answer);
+        }
+      };
+      this.#dialog = {
+        title,
+        choices,
+        editor: new Composer(),
+        selected: Math.max(
+          0,
+          choices.findIndex((r) => r.value === current),
+        ),
+        question,
+        done,
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      this.#offset = 0;
+      this.#hold = 0;
+      this.#render();
+    });
+  }
+  override async ask(question: string, options: string[], signal: AbortSignal) {
+    const task = this.#questions.then(() =>
+      this.#choose(
+        "选择答案或直接输入",
+        options.map((value, i) => ({
+          label: i + 1 + ". " + line(value),
+          value,
+        })),
+        signal,
+        safe(question),
+      ),
+    );
+    this.#questions = task.then(
+      () => {},
+      () => {},
+    );
+    return task;
+  }
+  override async prompt(signal: AbortSignal) {
+    if (signal.aborted) return;
+    this.#open();
+    const next = this.#queue.shift();
+    if (next !== undefined) return next;
+    return new Promise<string | undefined>((resolve) => {
+      this.#nextInput = (s) => {
+        this.#nextInput = undefined;
+        resolve(s);
+      };
+      this.#render();
+    });
+  }
+  override async session(c: Settings, fork: boolean, signal: AbortSignal) {
+    const sessions = (await listSessions(c, 200)).sort(
+      (a, b) => b.updatedAt! - a.updatedAt!,
+    );
+    const choices = sessions.map((r) => ({
+      label: r.title || r.id,
+      hint:
+        new Date(r.updatedAt! * 1000)
+          .toISOString()
+          .slice(0, 16)
+          .replace("T", " ") +
+        " · " +
+        r.model,
+      value: r.id,
+    }));
+    if (!choices.length) {
+      this.notice("当前目录没有历史会话");
+      return;
+    }
+    return this.#choose(
+      fork ? "选择要分叉的会话" : "继续会话",
+      choices,
+      signal,
+    );
+  }
+
+  override async command(agent: Agent, value: string, signal: AbortSignal) {
+    const options = agent.state.options;
+    const key = value.trim();
+    if (key === "/model" || key === "/effort") {
+      const model = modelInfo(options.model);
+      const choices =
+        key === "/model"
+          ? assets.models
+              .filter(
+                (m) => m.visibility === "list" || m.slug === options.model,
+              )
+              .map((m) => ({
+                label: (m.slug === options.model ? "● " : "  ") + m.slug,
+                hint: m.default_reasoning_level,
+                value: m.slug,
+              }))
+          : model.supported_reasoning_levels.map((level) => ({
+              label: level.effort,
+              hint: level.description,
+              value: level.effort,
+            }));
+      const selected = await this.#choose(
+        key === "/model" ? "选择模型" : "选择思考强度",
+        choices,
+        signal,
+        undefined,
+        key === "/model"
+          ? options.model
+          : (options.effort ??
+              agent.state.settings.effort ??
+              model.default_reasoning_level),
+      );
+      if (!selected) return;
+      value = key + " " + selected;
+    }
+    if (key === "/help")
+      this.notice(
+        "快捷键  Ctrl+J 换行 · Ctrl+R 历史 · Ctrl+T 详情 · Ctrl+D 退出\n运行中  Enter 补充 · Tab 排队 · Esc 中断",
+      );
+    return super.command(agent, value, signal);
+  }
+  #append(block: Block) {
+    this.#feed.push(block);
+    if (this.#feed.length > 1200) this.#feed.splice(0, 200);
+    this.#schedule();
+    return block;
+  }
+  override header(agent: Agent) {
+    this.#open();
+    if (this.#agent !== agent) {
+      this.#agent = agent;
+      this.#stream = undefined;
+      this.#tools.clear();
+      this.#feed.length = 0;
+      this.#usage = undefined;
+      this.#offset = 0;
+      for (const t of agent.state.history.savedTurns.slice(-250)) {
+        for (const item of t.messages) {
+          if (item.role !== "assistant" && item.role !== "user") continue;
+          const value = textOf(item);
+          if (!value) continue;
+          this.#append({ kind: item.role, text: value });
+          if (item.role === "user") this.#draft.history.unshift(value);
+        }
+        if (t.usage) {
+          this.inputTokens += t.usage.input_tokens ?? 0;
+          this.outputTokens += t.usage.output_tokens ?? 0;
+          this.#usage = t.usage;
+        }
+        if (t.error) this.#append({ kind: "error", text: t.error });
+      }
+      this.#draft.history = [...new Set(this.#draft.history)].slice(0, 100);
+    }
+    this.#render();
+  }
+  override begin(value: string, cancel: () => void) {
+    this.#hold = 0;
+    this.#start = Date.now();
+    this.#status = "思考中";
+    this.#running = cancel;
+    this.#failed = false;
+    this.#offset = 0;
+    this.#append({ kind: "user", text: value });
+  }
+  override finish() {
+    this.#running = undefined;
+    this.#status = "";
+    this.#stream = undefined;
+    this.#tools.clear();
+    if (this.#steer.length) this.#queue.unshift(...this.#steer.splice(0));
+    this.#schedule();
+  }
+  drain(): Content[][] {
+    return this.#steer.splice(0).map((value) => {
+      this.#append({ kind: "user", text: value });
+      return [text(value)];
+    });
+  }
+  override notice(value: string) {
+    if (!this.#started) {
+      super.notice(value);
+      return;
+    }
+    if (value.startsWith("继续此会话  cordiact resume ")) {
+      this.#resume = line(value);
+      return;
+    }
+    this.#append({ kind: "notice", text: safe(value) });
+  }
+  override failure(e: unknown) {
+    if (!this.#failed) this.#append({ kind: "error", text: errorText(e) });
+    this.#failed = false;
+  }
+  override delta(value: string) {
+    this.#status = "输出中";
+    this.#stream ??= this.#append({ kind: "assistant", text: "" });
+    this.#stream.text += value;
+    this.#stream.cache = undefined;
+    this.#schedule();
+  }
+  override event(event: ThreadEvent, meta?: { lastUsage?: Partial<Usage> }) {
+    this.account(event);
+    if (meta?.lastUsage) this.#usage = meta.lastUsage;
+    switch (event.type) {
+      case "turn.started":
+        this.#failed = false;
+        this.#status = "思考中";
+        break;
+      case "turn.completed":
+        this.#stream = undefined;
+        break;
+      case "turn.failed":
+        this.#failed = true;
+        this.#append({ kind: "error", text: event.error.message });
+        this.#stream = undefined;
+        break;
+      case "item.started":
+      case "item.updated":
+      case "item.completed":
+        this.#show(event.item, event.type === "item.completed");
+        break;
+    }
+    this.#schedule();
+  }
+  #show(item: Item, done: boolean) {
+    if (item.type === "agent_message") {
+      if (this.#stream) {
+        this.#stream.text = String(item.text);
+        this.#stream.cache = undefined;
+      } else this.#append({ kind: "assistant", text: String(item.text) });
+      this.#stream = undefined;
+      this.#status = "思考中";
+      return;
+    }
+    if (item.type === "reasoning" && done) {
+      this.#append({ kind: "detail", text: String(item.text) });
+      return;
+    }
+    let block = this.#tools.get(item.id);
+    const failed = item.status === "failed" || item.success === false;
+    const mark = done ? (failed ? "× " : "✓ ") : "";
+    let label = "",
+      detail = "";
+    switch (item.type) {
+      case "command_execution":
+        label = line(item.command);
+        detail = String(item.aggregated_output ?? "").slice(-16000);
+        if (done && item.exit_code != null)
+          label += "  ·  " + String(item.exit_code);
+        break;
+      case "file_change":
+        if (Array.isArray(item.changes))
+          label = item.changes
+            .map((v) => line(v.kind) + " " + line(v.path))
+            .join("\n");
+        break;
+      case "mcp_tool_call":
+        label = line(item.server) + " / " + line(item.tool);
+        break;
+      case "tool_call":
+        label = line(item.tool);
+        break;
+      case "collab_tool_call":
+        label = "子代理  " + line(item.tool);
+        break;
+      case "web_search":
+        label = "搜索  " + line(item.query);
+        break;
+      case "todo_list":
+        if (Array.isArray(item.items))
+          label = item.items
+            .map((t) => (t.completed ? "✓ " : "○ ") + line(t.text))
+            .join("\n");
+        break;
+      default:
+        return;
+    }
+    if (!label) return;
+    if (!block) {
+      block = this.#append({
+        kind: item.type === "todo_list" ? "plan" : "tool",
+        text: "",
+      });
+      this.#tools.set(item.id, block);
+    }
+    block.text =
+      mark + label + (failed && detail ? "\n" + detail.slice(-360) : "");
+    block.tone = failed ? "error" : undefined;
+    block.detail = detail;
+    block.cache = undefined;
+    this.#status = done ? "思考中" : "运行中  " + line(label).slice(0, 46);
+  }
+}

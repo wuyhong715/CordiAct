@@ -22,6 +22,7 @@ import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
 import { parse, help, type Args } from "./args.ts";
 import { Terminal, safe } from "./terminal.ts";
+import { Screen, canUseScreen } from "./tui/screen.ts";
 
 const print = (value: unknown) =>
   process.stdout.write(
@@ -215,7 +216,13 @@ async function start(
       plugins: v.plugin,
       resume,
     });
-  let current = await create(args.resume);
+  let resume = args.resume;
+  if (!resume && (command === "resume" || command === "fork")) {
+    const id = await terminal.session(c, command === "fork", signal);
+    if (!id) return;
+    resume = { id, fork: command === "fork" };
+  }
+  let current = await create(resume);
   try {
     if (metaCommand) {
       const rows =
@@ -253,8 +260,7 @@ async function start(
     terminal.header(current);
     let images = v.image ?? [];
     for (;;) {
-      const input =
-        prompt || (await terminal.input("\n" + terminal.accent("  › ")));
+      const input = prompt || (await terminal.prompt(signal));
       prompt = "";
       if (input === undefined || ["/exit", "/quit"].includes(input.trim()))
         break;
@@ -267,13 +273,22 @@ async function start(
         if (
           input.trim() === "/new" ||
           input.trim() === "/fork" ||
-          input.startsWith("/resume ")
+          input.trim() === "/resume" ||
+          input.startsWith("/resume ") ||
+          input.startsWith("/fork ")
         ) {
-          const fork = input.trim() === "/fork";
-          const resume =
-            input.trim() === "/new"
-              ? undefined
-              : { id: fork ? current.id : input.slice(8).trim(), fork };
+          const fork = input.trim() === "/fork" || input.startsWith("/fork ");
+          const id = fork
+            ? input.slice(5).trim() || current.id
+            : input.trim() === "/resume"
+              ? await terminal.session(c, false, active)
+              : input.slice(8).trim();
+          if (!id && input.trim() !== "/new") continue;
+          if (!fork && id === current.id) {
+            terminal.notice("已在此会话中");
+            continue;
+          }
+          const resume = id ? { id, fork } : undefined;
           const prev = current;
           current = await create(resume);
           await prev.close();
@@ -284,12 +299,14 @@ async function start(
           ? await terminal.command(current, input, active)
           : input;
         if (!request) continue;
+        terminal.begin(input, stop);
         const answer = await current.run(request, images, active);
         if (v["output-last-message"])
           await lastMessage(v["output-last-message"], answer);
       } catch (e) {
         if (!cancel.signal.aborted) terminal.failure(e);
       } finally {
+        terminal.finish();
         process.off("SIGINT", stop);
         images = [];
       }
@@ -331,8 +348,10 @@ async function main() {
   const binary = process.env.CORDIACT_SYSTEM;
   if (!binary) throw Error("请通过 cordiact 启动程序运行");
   args.root = await realpath(args.root);
-  const terminal = new Terminal(args);
   const controller = new AbortController();
+  const terminal = canUseScreen(args)
+    ? new Screen(args, controller.signal)
+    : new Terminal(args);
   const cancel = () => controller.abort();
   if (!args.interactive) process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
@@ -355,6 +374,7 @@ async function main() {
   } finally {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
+    terminal.close();
     await system.close();
   }
 }

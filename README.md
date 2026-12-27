@@ -38,6 +38,22 @@ cordiact fork --last
 cordiact review --uncommitted
 ```
 
+### 终端交互
+
+在支持备用屏幕的终端直接运行 `cordiact`。输入 `/` 搜索命令，`/model` 选择模型，`/effort` 设置思考强度。直接运行 `cordiact resume` 或 `cordiact fork` 可按标题搜索当前目录的会话。使用 `--no-alt-screen` 保留原终端的滚动记录。
+
+| 操作 | 快捷键 |
+|---|---|
+| 发送或补充正在执行的回合 | Enter |
+| 将输入留到下一轮 | 运行中按 Tab |
+| 换行 | Ctrl+J 或 Alt+Enter |
+| 搜索输入历史、切换计划模式 | Ctrl+R、Shift+Tab |
+| 展开工具输出、回看对话 | Ctrl+T、PgUp / PgDn |
+| 中断当前回合、关闭弹窗 | Esc |
+| 退出 | 空输入时 Ctrl+D 或 `/exit` |
+
+审批使用独立输入框。手动键入 `yes` 仅授权本次操作，直接回车或按 Esc 拒绝。粘贴内容和普通输入历史无法确认审批。临时权限请求使用 `turn` 或 `session`，可在确认前翻页查看详情。
+
 `cordiact models` 查看发布版内置模型目录。实际可用模型取决于服务和账户。`/help` 列出终端命令，`Ctrl+C` 中断当前回合。`--ephemeral` 关闭会话持久化。`--json` 逐行输出线程、回合、工具与回复事件，`-o 路径` 保存最终回复。运行模型会按所选服务的计费方式产生用量。
 
 ## 编辑器接入

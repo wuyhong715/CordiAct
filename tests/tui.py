@@ -1,0 +1,190 @@
+"""Black-box tests for the alternate screen and the inline Codex composer."""
+import fcntl
+import os
+import pty
+import select
+import signal
+import struct
+import subprocess
+import termios
+import threading
+import time
+import unittest
+
+from parity import BIN, PATCH
+from responses import Api, message, patch, sse
+
+
+class Tty:
+    def __init__(self,api,*args):
+        self.api=api
+        self.fd,child=pty.openpty()
+        self.raw=b""
+        self.cursor=0
+        self.size(92,24)
+        self.before=termios.tcgetattr(child)
+        try:
+            self.proc=subprocess.Popen([BIN,*args],env=api.env,cwd=api.ws,
+                stdin=child,stdout=child,stderr=child)
+        finally:
+            os.close(child)
+
+    def size(self,x,y):
+        fcntl.ioctl(self.fd,termios.TIOCSWINSZ,struct.pack("HHHH",y,x,0,0))
+        if hasattr(self,"proc"):
+            self.proc.send_signal(signal.SIGWINCH)
+
+    def send(self,data):
+        os.write(self.fd,data.encode())
+
+    def expect(self,needle,timeout=12):
+        until=time.monotonic()+timeout
+        token=needle.encode()
+        while time.monotonic()<until:
+            index=self.raw.find(token,self.cursor)
+            if index>=0:
+                self.cursor=index+len(token)
+                return
+            if select.select([self.fd],[],[],0.1)[0]:
+                try:
+                    data=os.read(self.fd,32768)
+                except OSError:
+                    break
+                if not data:
+                    break
+                self.raw+=data
+        raise AssertionError((needle,self.raw[-1100:].decode(errors="replace")))
+
+    def exit(self):
+        self.send("\x04")
+        self.expect("\x1b[?1049l")
+        assert self.proc.wait(timeout=8)==0
+        after=termios.tcgetattr(self.fd)
+        mask=termios.ICANON|termios.ECHO|termios.ISIG
+        assert self.before[3]&mask==after[3]&mask
+        if self.api.server.exceptions: raise self.api.server.exceptions[0]
+
+    def __enter__(self): return self
+    def __exit__(self,*_):
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+        os.close(self.fd)
+
+
+def reply(req,n):
+    return sse([message("中文回答"+str(n))],n)
+
+
+def users(req):
+    return [c.get("text") for item in req["input"] if item.get("role")=="user"
+            for c in item.get("content",[]) if c.get("type")=="input_text"]
+
+
+class Terminal(unittest.TestCase):
+    def test_unicode_paste_resize_search_and_resume_picker(self):
+        with Api(reply) as api:
+            with Tty(api,"--no-subagents") as ui:
+                ui.expect("\x1b[?1049h")
+                ui.expect("开始编程对话")
+                ui.send("/")
+                ui.expect("查看命令与快捷键")
+                ui.send("\x15")
+                ui.send("\x1b[200~中文🔬\r\n第二行\x1b[20")
+                time.sleep(.05)
+                ui.send("1~")
+                ui.expect("第二行")
+                self.assertEqual(len(api.requests),0)
+                ui.send("\x1b[D\x7f三\x1b[F\r")
+                ui.expect("中文回答1")
+                self.assertEqual(users(api.requests[0])[-1],"中文🔬\n第三行")
+                ui.size(44,13)
+                ui.expect("CordiAct")
+                ui.send("\x12")
+                ui.expect("搜索输入历史")
+                ui.send("第三行\r\r")
+                ui.expect("中文回答2")
+                self.assertEqual(users(api.requests[1])[-1],"中文🔬\n第三行")
+                ui.send("\x1b[Z")
+                ui.expect("规划模式")
+                ui.exit()
+            with Tty(api,"resume") as ui:
+                ui.expect("继续会话")
+                ui.send("\r")
+                ui.expect("中文回答2")
+                ui.exit()
+
+    def test_steer_and_queue_have_different_turn_boundaries(self):
+        gate=threading.Event()
+        def model(req,n):
+            if n==1: gate.wait(10)
+            return reply(req,n)
+        with Api(model) as api, Tty(api) as ui:
+            ui.expect("开始编程对话")
+            ui.send("first\r")
+            ui.expect("补充当前任务")
+            try:
+                ui.send("steer\r")
+                ui.expect("等待发送")
+                ui.send("queued\t")
+                ui.expect("加入下一轮")
+            finally:
+                gate.set()
+            ui.expect("中文回答3")
+            second=api.requests[1]["input"]
+            self.assertEqual(users(api.requests[1])[-1],"steer")
+            self.assertEqual(users(api.requests[2])[-1],"queued")
+            self.assertEqual(len(api.requests),3)
+            self.assertTrue(any(m.get("role")=="assistant" for m in second))
+            turns=[r["client_metadata"]["turn_id"] for r in api.requests]
+            self.assertEqual(turns[0],turns[1])
+            self.assertNotEqual(turns[1],turns[2])
+            ui.exit()
+
+    def test_only_fresh_confirmation_can_approve(self):
+        def model(req,n):
+            return sse([patch(PATCH, "edit"+str(n))],n) if n in (1,3) else reply(req,n)
+        with Api(model) as api,Tty(api,"-s","read-only","-a","on-request") as ui:
+            ui.expect("开始编程对话")
+            ui.send("test\ryes\r")
+            ui.expect("输入 yes")
+            self.assertFalse((api.ws/"note.txt").exists())
+            ui.send("\x1b[200~yes\x1b[201~")
+            ui.expect("手动输入答复")
+            ui.send("\r")
+            ui.expect("中文回答2")
+            self.assertFalse((api.ws/"note.txt").exists())
+            ui.send("\x15try again\r")
+            ui.expect("输入 yes")
+            ui.send("yes\r")
+            ui.expect("中文回答4")
+            self.assertEqual((api.ws/"note.txt").read_text().strip(),"Hello")
+            ui.exit()
+
+    def test_slash_model_picker_and_cancel(self):
+        with Api(reply) as api,Tty(api) as ui:
+            ui.expect("开始编程对话")
+            ui.send("/model\r")
+            ui.expect("选择模型")
+            ui.expect("● gpt-5.5")
+            ui.send("\x1b")
+            ui.expect("描述要完成")
+            ui.send("/effort\r")
+            ui.expect("选择思考强度")
+            ui.send("high\r")
+            ui.expect("思考强度 high")
+            ui.send("hi\r")
+            ui.expect("中文回答1")
+            self.assertEqual(api.requests[0]["reasoning"]["effort"],"high")
+            ui.exit()
+
+    def test_no_alt_screen(self):
+        with Api(reply) as api,Tty(api,"--no-alt-screen") as ui:
+            ui.expect("›")
+            ui.send("/exit\r")
+            self.assertEqual(ui.proc.wait(timeout=8),0)
+            self.assertNotIn(b"\x1b[?1049h",ui.raw)
+
+
+if __name__=="__main__":
+    unittest.main(verbosity=2)

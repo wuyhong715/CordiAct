@@ -8,6 +8,7 @@ import {
   type ApprovalRequest,
   type PermissionRequest,
   type ReviewEvent,
+  type Settings,
   describePermissions,
   type Interaction,
   type ThreadEvent,
@@ -28,7 +29,7 @@ export const safe = (value: unknown) =>
     /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
     "",
   );
-const line = (value: unknown) => safe(value).replace(/\s+/g, " ").trim();
+export const line = (value: unknown) => safe(value).replace(/\s+/g, " ").trim();
 const slash = [
   "/help",
   "/new",
@@ -50,7 +51,12 @@ const slash = [
   "/exit",
   "/quit",
 ];
-const hints = [
+export const hints = [
+  ["/help", "查看命令与快捷键"],
+  ["/effort [等级]", "查看或切换思考强度"],
+  ["/memories", "查看当前目录的记忆设置"],
+  ["/pwd", "查看当前工作目录"],
+  ["/usage", "查看本次会话用量"],
   ["/model [名称]", "查看或切换模型"],
   ["/status", "会话、模型与权限"],
   ["/permissions", "查看沙盒和审批策略"],
@@ -77,6 +83,37 @@ export class Terminal implements Interaction {
   #history: string[] = [];
   #questions = Promise.resolve<void>(undefined);
   #reported = false;
+  protected inputTokens = 0;
+  protected outputTokens = 0;
+  async prompt(_signal: AbortSignal) {
+    return this.input("\n" + this.accent("  › "));
+  }
+  async session(settings: Settings, _fork: boolean, signal: AbortSignal) {
+    const sessions = await listSessions(settings);
+    if (!sessions.length) {
+      this.notice("当前目录没有历史会话");
+      return;
+    }
+    const answer = await this.ask(
+      "选择会话，直接回车返回",
+      sessions.map((r) => r.id + "  " + line(r.title ?? "")),
+      signal,
+    );
+    return sessions.find((s) => answer?.startsWith(s.id))?.id;
+  }
+  begin(_input: string, _cancel: () => void) {}
+  finish() {}
+  close() {}
+  protected account(event: ThreadEvent) {
+    if (event.type === "turn.completed") {
+      this.inputTokens += event.usage.input_tokens;
+      this.outputTokens += event.usage.output_tokens;
+    }
+    if (event.type === "thread.started") {
+      this.inputTokens = 0;
+      this.outputTokens = 0;
+    }
+  }
   constructor(args: Args) {
     this.args = args;
     this.color =
@@ -113,6 +150,7 @@ export class Terminal implements Interaction {
     this.#partial = true;
   }
   event(event: ThreadEvent) {
+    this.account(event);
     if (this.args.v.json) {
       if (event.type === "turn.failed") this.#reported = true;
       process.stdout.write(JSON.stringify(event) + "\n");
@@ -354,6 +392,62 @@ export class Terminal implements Interaction {
                 m.default_reasoning_level,
             );
         break;
+      case "/usage":
+        this.notice(
+          "已用 " +
+            this.inputTokens.toLocaleString() +
+            " 输入 · " +
+            this.outputTokens.toLocaleString() +
+            " 输出 tokens",
+        );
+        break;
+      case "/pwd":
+      case "/cwd":
+        this.notice(c.root);
+        break;
+      case "/memories": {
+        const memory = agent.state.memory;
+        if (!memory)
+          this.notice("长期记忆未启用。使用 --enable memories 在启动时开启。");
+        else {
+          const m = memory.workspace.config;
+          this.notice(
+            [
+              "记忆 " +
+                m.version +
+                " · " +
+                (m.use_memories ? "使用" : "不使用") +
+                " · " +
+                (m.generate_memories ? "自动生成" : "不生成"),
+              "最短空闲 " +
+                m.min_rollout_idle_hours +
+                " 小时 · 每次最多 " +
+                m.max_rollouts_per_startup +
+                " 个会话",
+              memory.workspace.root,
+            ].join("\n"),
+          );
+        }
+        break;
+      }
+      case "/effort": {
+        const model = modelInfo(options.model);
+        const levels = model.supported_reasoning_levels.map((r) => r.effort);
+        if (!rest)
+          this.notice(
+            "当前 " +
+              (options.effort ?? c.effort ?? model.default_reasoning_level) +
+              " · 可选 " +
+              levels.join(" / "),
+          );
+        else if (!levels.includes(rest))
+          throw Error("当前模型支持 " + levels.join(" / "));
+        else {
+          options.effort = rest;
+          this.notice("思考强度 " + rest);
+        }
+        break;
+      }
       case "/permissions":
         this.notice(
           [
