@@ -58,7 +58,8 @@ class Android(socketserver.StreamRequestHandler):
             args = req["params"]
             self.server.calls.append(args)
             assert args["name"] == "android_status" and args.get("arguments") == {}
-            item = json.dumps({"agentEnabled": False, "guestMemoryMiB": 1536, "share": "~/Share"})
+            item = json.dumps({"agentEnabled": False, "guestMemoryMiB": getattr(self.server, "memory", 1536),
+                               "share": "~/Share"})
             result = {"content": [{"type": "text", "text": item}], "isError": False}
         else:
             return b"\0" + json.dumps({"jsonrpc": "2.0", "id": req["id"],
@@ -100,6 +101,7 @@ class GuestBridge(unittest.TestCase):
                         ui.expect("开始编程对话")
                         ui.send("status\r")
                         ui.expect("输入 yes")
+                        self.assertIn(b"android_status", ui.raw)
                         offered = receipt(api, "find")["tools"]
                         self.assertEqual([t["name"] for group in offered for t in group["tools"]
                                           if t["name"].startswith("android_")], ["android_status"])

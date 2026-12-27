@@ -100,7 +100,7 @@ cordiact (Rust 启动器)
 33. `tests/recap.py`、`recap.test.ts` 对照原版回顾提示词、近期对话边界、中文和表情的截断、项目上下文隔离、非法输出和取消。
 34. `tests/features.py` 对照官方开关状态、线程覆盖、紧凑分页、配置写入与清除，检查保留嵌套设置和隐藏自定义指令。
 35. `tests/install.py` 安装离线包后直接运行其中的 TypeScript 插件，给随附的 Python 示例补测试、验证失败、修改实现并确认两项测试通过。重启后读取同一会话，再检查篡改分卷和卸载保护。
-36. `tests/guest_bridge.py` 在 ARM64 Debian 13 容器中用原版 CordiHost 客户端连接模拟 Android 端，验证标准 MCP 工具发现、调用审批和范围限制。参阅[来宾指南](CORDIHOST.md)。
+36. `tests/guest_bridge.py` 在 ARM64 Debian 13 容器中用原版 CordiHost 客户端连接模拟 Android 端，验证标准 MCP 工具发现、调用审批和范围限制。`tests/guest_vm.py` 可在断网的 QEMU 快照里使用指定版本的来宾镜像，检查传输、安装、沙盒、真实文件修改、重启和内置 MCP 客户端。模型服务和 Android 端均为模拟，参阅[来宾指南](CORDIHOST.md)。
 37. `tests/usage.py` 对照月度美元用量、无限额方案、SSE 和 WebSocket 额度通知。检查终端手动刷新、认证、拒绝跨源与重定向、无效金额和通知退订。`rate-limits.test.ts` 覆盖记忆提取启动的额度边界。
 38. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 

@@ -65,4 +65,16 @@ cordiact -C ~/Share/work -s workspace-write -a on-request
 
 ## 验证范围
 
-[ARM64 测试](../tests/guest.sh)在原生 ARM64 运行器的 Debian 13 容器里断网安装，以普通用户和 1536 MiB 内存运行。[桥接用例](../tests/guest_bridge.py)通过随宿主发布的[原版 C 客户端](https://github.com/wuyhong715/CordiHost/blob/17d0f2e0b8431ba2b0745e310c7cce90b2948b9a/guest/cli/cordi.c)访问临时 Unix 套接字。模型和 Android 端均由测试程序模拟。测试覆盖注册、工具筛选、拒绝、批准、返回结果和移除。安装包不包含这个客户端。该测试未覆盖实际手机、AVF、软件模拟内核、真实网络登录或 Android 前台授权。
+[ARM64 测试](../tests/guest.sh)在原生 ARM64 运行器的 Debian 13 容器里断网安装，以普通用户和 1536 MiB 内存运行。[桥接用例](../tests/guest_bridge.py)通过随宿主发布的[原版 C 客户端](https://github.com/wuyhong715/CordiHost/blob/17d0f2e0b8431ba2b0745e310c7cce90b2948b9a/guest/cli/cordi.c)访问临时 Unix 套接字。模型和 Android 端均由测试程序模拟。测试覆盖注册、工具筛选、拒绝、批准、返回结果和移除。安装包不包含这个客户端。容器使用运行器的内核。
+
+### 在来宾内核下复验
+
+[虚拟机用例](../tests/guest_vm.py)另行启动 CordiHost 的 Debian 13 ARM64 内核和根文件系统。使用带 2 个虚拟 CPU 和 1024 MiB 内存的临时 QEMU TCG 快照，不提供外部网卡或主机目录挂载。通过来宾自带的 `share-v2` 协议传输离线安装包和测试程序。以普通用户安装后检查只读和工作区写入、Git 元数据保护、插件、修改 Python 示例前后的测试结果、重启恢复、终端审批、`cordi mcp` 和卸载。
+
+复验需要 Linux、Python 3.11 以上、支持 ARM64 的 `qemu-system-aarch64` 和支持稀疏文件的临时目录。在 CordiAct 源码根目录执行。第一个参数使用 [CordiHost 327a9223 的镜像产物](https://github.com/wuyhong715/CordiHost/actions/runs/52093597008/artifacts/17969906266)，脚本内锁定了它的 SHA-256。第二个参数使用 CordiAct 的 ARM64 安装包，第三个参数填写该次 Actions 公布的安装包 SHA-256。两个 ZIP 均保留原样。
+
+```sh
+python3 tests/guest_vm.py debian-arm64.zip CordiAct-linux-aarch64.zip "$PACKAGE_SHA256"
+```
+
+运行过程中检查内核、初始内存盘、磁盘和 ZIP 摘要。可用 `--disk-dir` 单独指定基盘临时目录。模型回复通过来宾内的回环接口提供。Android 端由主机脚本模拟，仅响应 MCP 初始化、工具列表和一次 `android_status` 只读调用。这个用例不验证手机实机、AVF、真实网络登录、Android 前台授权或手机文件读写。
