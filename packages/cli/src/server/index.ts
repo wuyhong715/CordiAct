@@ -677,7 +677,7 @@ export async function serve(args: Args, binary: string, signal: AbortSignal) {
   return connected(args, binary, signal);
 }
 
-async function connected(
+export async function connected(
   args: Args,
   binary: string,
   signal: AbortSignal,

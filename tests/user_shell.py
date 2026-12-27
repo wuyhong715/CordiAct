@@ -165,7 +165,9 @@ class UserShell(unittest.TestCase):
                 self.assertEqual((api.ws / "user-result").read_text(), "ran")
             with Editor(api) as e:
                 e.initialize(experimental=True)
-                resumed = e.call("thread/resume", threadId=tid)["thread"]
+                # A user-only shell turn has no model turn_context to resume.
+                # Request a read-only model explicitly, as on the release.
+                resumed = e.call("thread/resume", threadId=tid, sandbox="read-only", approvalPolicy="never")["thread"]
                 self.assertEqual(resumed["turns"][0]["items"][0]["source"], "userShell")
                 blank = e.call("thread/fork", threadId=tid, beforeTurnId=first)["thread"]
                 self.assertEqual(blank["turns"], [])

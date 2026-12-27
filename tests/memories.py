@@ -122,6 +122,15 @@ class Memories(unittest.TestCase):
                 self.assertNotIn("memories", [t.get("name") for t in req["tools"]])
                 self.assertNotIn("MEMORY_SUMMARY BEGINS", json.dumps(req))
 
+    def test_consolidation_explicit_flex_tier(self):
+        with Api(summarizer) as api:
+            seed(api, "fixture: preferences")
+            idle(api)
+            tick(api, "-c", 'memories.consolidation_service_tier="flex"')
+            records=by_phase(api,"memory_consolidation")
+            self.assertTrue(records)
+            self.assertTrue(all(record.get("service_tier")=="flex" for record in records))
+
     def test_model_pipeline_injection_redaction_and_idle(self):
         with Api(summarizer) as api:
             tid = seed(api, "fixture: migrate the terminal " + KEY)
@@ -139,7 +148,8 @@ class Memories(unittest.TestCase):
             records = by_phase(api,"memory_consolidation")
             self.assertEqual(len(records),3,p.stderr)
             self.assertEqual(records[-1]["model"],"merge-2")
-            self.assertEqual(records[-1]["service_tier"],"default")
+            # ModelInfo::service_tier_for_request omits the default sentinel.
+            self.assertNotIn("service_tier",records[-1])
             self.assertNotIn(KEY,json.dumps(records))
             self.assertNotIn("exec_command",json.dumps(records[-1]["tools"]))
             path = read_memory(api)

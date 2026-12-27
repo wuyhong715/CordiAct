@@ -91,7 +91,7 @@ class Client(unittest.TestCase):
             original=events(api.run(BIN,*DEFAULT_ARGS,"first"))[0]["thread_id"]
             resumed=events(api.run(BIN,"exec","resume",original,"--json","second"))[0]["thread_id"]
             self.assertEqual(resumed,original)
-            fork=events(api.run(BIN,"exec","fork","--last","--json","branch"))[0]["thread_id"]
+            fork=events(api.run(BIN,"exec","fork",original,"--json","branch"))[0]["thread_id"]
             self.assertNotEqual(fork,original)
             self.assertIn("answer-2",json.dumps(api.requests[-1]["input"]))
             api.run(BIN,"exec","resume",original,"third")

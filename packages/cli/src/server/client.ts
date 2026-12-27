@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0 app-server-client and
 // exec/src/lib.rs::handle_server_request (Apache-2.0).
+import { randomUUID } from "node:crypto";
 import {
   assets,
   aborted,
@@ -18,13 +19,16 @@ type Handler = (method: string, params: Dict) => Promise<Dict>;
 export class Client {
   #next = 0;
   #closed?: Error;
-  #pending = new Map<number, Pending>();
+  #pending = new Map<number | string, Pending>();
   #wire: Wire;
   #disconnected = Promise.withResolvers<Error>();
   readonly disconnected = this.#disconnected.promise;
   onMessage: Notification = () => {};
   onRequest?: Handler;
-  private constructor(wire: Wire) {
+  constructor(
+    wire: Wire,
+    private readonly useUuid = false,
+  ) {
     this.#wire = wire;
     void this.#receive();
   }
@@ -67,7 +71,7 @@ export class Client {
     params: Dict = {},
     timeout = 60_000,
   ): Promise<T> {
-    const id = ++this.#next;
+    const id = this.useUuid ? randomUUID() : ++this.#next;
     const pending = Promise.withResolvers<Dict>();
     const timer = setTimeout(
       () => pending.reject(Error(method + " timed out")),
@@ -124,7 +128,9 @@ export class Client {
           continue;
         }
         const pending =
-          typeof m.id === "number" ? this.#pending.get(m.id) : undefined;
+          typeof m.id === "number" || typeof m.id === "string"
+            ? this.#pending.get(m.id)
+            : undefined;
         if (!pending) continue;
         if (record(m.error)) {
           pending.reject(

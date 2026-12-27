@@ -156,6 +156,8 @@ function validate(input: ReturnType<typeof tokens>) {
     !v.out
   )
     fail("请指定 --out 目录");
+  if (route === "debug app-server send-message-v2" && positional.length !== 1)
+    fail("send-message-v2 需要一条用户消息");
   if (v.stdio && v.listen) fail("--stdio 与 --listen 不能同时使用");
   for (const key of [
     "web-search",

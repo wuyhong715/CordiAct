@@ -55,6 +55,34 @@ class ReleaseCli(unittest.TestCase):
                     subprocess.run(["/bin/bash","-n"],text=True,input=output,check=True)
             self.assertFalse(api.requests)
 
+    def test_debug_server_real_v2_trace(self):
+        def trace(binary):
+            with Api(reply) as api:
+                p=api.run(binary,"debug","app-server","send-message-v2","fixture 消息")
+                self.assertEqual(len(api.requests),1)
+                self.assertEqual(api.requests[0]["input"][-1]["content"][0]["text"],"fixture 消息")
+                self.assertIn("turn/completed notification: Completed",p.stdout)
+                frames=[]
+                for line in p.stdout.splitlines():
+                    if line in ["> {","< {"]:
+                        direction=line[0]
+                        body=["{"]
+                    elif line in ["> }","< }"]:
+                        frames.append((direction,json.loads("\n".join(body+["}"]))))
+                    elif line.startswith((">   ","<   ")):
+                        body.append(line[2:])
+                requests=[v for d,v in frames if d==">"]
+                self.assertEqual([r["method"] for r in requests],["initialize","initialized","thread/start","turn/start"])
+                del requests[0]["params"]["clientInfo"]
+                for r in requests:
+                    r.pop("id",None)
+                    r.get("params",{}).pop("threadId",None)
+                observed=[v.get("method") for d,v in frames if d=="<" and
+                          v.get("method","").startswith(("thread/started","turn/","item/"))]
+                self.assertNotIn("item/agentMessage/delta",observed)
+                return requests,observed
+        self.assertEqual(trace(BIN),trace(REFERENCE))
+
     def test_prompts_and_saved_defaults(self):
         self.assertEqual(cases(REFERENCE),cases(BIN))
 
@@ -81,7 +109,7 @@ class ReleaseCli(unittest.TestCase):
                "exec --approvals-reviewer user --approve-for-me hi","exec -p ../foo task",
                "exec --enable unknown task","queue --message foo","exec --remote-auth-token-env KEY hi",
                "exec --no-such-option hello","mcp what","plugin marketplace what","debug nope",
-               "exec --web-search disabled review --uncommitted","exec --verbosity high fork nonexistent"]
+               "exec fork --last task","exec --web-search disabled review --uncommitted","exec --verbosity high fork nonexistent"]
         with Api(None) as api:
             original=(api.codex/"config.toml").read_bytes()
             for line in items:

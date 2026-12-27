@@ -28,6 +28,7 @@ import {
 import { changeDirectory, changeWorktree } from "./directory.ts";
 import { sandbox } from "./command.ts";
 import { exportBindings } from "./server/exports.ts";
+import { sendMessage } from "./server/debug.ts";
 import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
 import { features } from "./features.ts";
@@ -602,8 +603,7 @@ async function main() {
       "plugins",
       "skills",
     ].includes(args.command) ||
-    args.route === "sandbox uninstall" ||
-    args.route === "debug app-server send-message-v2"
+    args.route === "sandbox uninstall"
   )
     throw Error("此构建尚未支持该命令 " + args.route);
   if (args.v.cloud || args.v["cyber-access-program"])
@@ -614,6 +614,15 @@ async function main() {
   const cancel = () => controller.abort();
   if (!args.interactive) process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
+  if (args.route === "debug app-server send-message-v2") {
+    try {
+      await sendMessage(args, binary, controller.signal);
+    } finally {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    }
+    return;
+  }
   if (args.command === "app-server") {
     if (args.v["print-startup-config"]) {
       const sys = new System(binary, args.root, appHome());
