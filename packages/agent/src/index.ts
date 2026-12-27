@@ -21,7 +21,8 @@ import { memoryTools } from "./memories/tools.ts";
 import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
-import { System } from "./system.ts";
+import type { Requests } from "./system.ts";
+import { temporarySide } from "./loop/side.ts";
 import { AgentGroup, agentTools, closeSessions } from "./tools/agents.ts";
 import { controlTools, continuation, userGoal } from "./tools/control.ts";
 import { codeTools } from "./tools/code.ts";
@@ -75,6 +76,7 @@ export function defaults() {
   plugins.provide("guardian", autoReview);
   plugins.provide("recorded-review", recordedReview);
   plugins.provide("review", reviewTask);
+  plugins.provide("side", temporarySide);
   plugins.provide("memories", startMemories);
   plugins.tools("codex-shell", shellTools);
   plugins.tools("codex-permissions", permissionTools);
@@ -102,7 +104,8 @@ async function installation(home: string, ephemeral: boolean) {
   return /^[a-f0-9-]{36}$/.test(old) ? old : id;
 }
 interface OpenSession {
-  system: System;
+  system: Requests;
+  seed?: (history: History) => Promise<void>;
   settings: Settings;
   options: SessionOptions;
   interaction: Interaction;
@@ -151,6 +154,7 @@ export class Agent {
       if (!options.model)
         options.model = history.meta.model || settings.model || defaultModel;
       history.meta.model = options.model;
+      await input.seed?.(history);
       const identity = await installation(settings.home, options.ephemeral);
       let count = 0;
       const agent = new Agent({
@@ -170,7 +174,7 @@ export class Agent {
       });
       const event = { type: "thread.started" as const, thread_id: history.id };
       plugins.emit(event);
-      interaction.event(event);
+      if (!options.side) interaction.event(event);
       if (!options.isolated && !options.noEnvironment)
         agent.state.memory = await plugins.get("memories")(agent.state);
       return agent;
@@ -179,6 +183,18 @@ export class Agent {
       await plugins.close();
       throw e;
     }
+  }
+  async side(plugins?: string[]) {
+    if (this.#busy) throw Error("a turn is already active");
+    const { options, system, interaction } = this.state;
+    if (options.side || options.isolated || !options.interactive)
+      throw Error("请先返回主会话");
+    return Agent.open({
+      system,
+      interaction,
+      plugins,
+      ...this.state.plugins.get("side")(this.state),
+    });
   }
   static version() {
     return "cordiact " + assets.version + " (Codex " + assets.codex + " port)";
@@ -298,6 +314,7 @@ export class Agent {
     if (this.#busy) throw Error("a turn is already active");
     if (!this.state.options.interactive)
       throw Error("requires an interactive session");
+    if (this.state.options.side) throw Error("请先返回主会话切换权限");
     this.#busy = true;
     try {
       const { system, settings } = this.state;

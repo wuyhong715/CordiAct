@@ -42,6 +42,9 @@ const slash = [
   "/stop",
   "/clean",
   "/new",
+  "/side",
+  "/btw",
+  "/back",
   "/model",
   "/status",
   "/resume",
@@ -82,6 +85,9 @@ export const hints = [
   ["/stop", "停止当前会话的后台终端（也可用 /clean）"],
   ["/compact", "压缩会话上下文"],
   ["/new", "新对话"],
+  ["/side [问题]", "从当前上下文开启临时旁聊"],
+  ["/btw [问题]", "临时旁聊，等同 /side"],
+  ["/back", "结束旁聊并返回主会话"],
   ["/rename 名称", "为当前会话命名"],
   ["/archive", "归档当前会话并开启新会话"],
   ["/resume [ID]", "列出或恢复会话"],
@@ -104,6 +110,10 @@ function describeAccess(c: Access) {
       ? ["完全访问 · 命令将脱离沙盒，可读写整个系统"]
       : (c.permissions?.writable_roots ?? []).map((p) => "可写  " + line(p))),
   ];
+}
+
+export function sideCommand(input: string) {
+  return /^\/(?:side|btw)(?:\s+([\s\S]*))?$/.exec(input.trim());
 }
 
 export class Terminal implements Interaction {
@@ -290,7 +300,7 @@ export class Terminal implements Interaction {
       input: process.stdin,
       output: process.stderr,
       terminal: true,
-      history: signal ? [] : this.#history,
+      history: signal ? [] : this.#history.slice(),
       removeHistoryDuplicates: true,
       historySize: 100,
       completer: (value) => [slash.filter((s) => s.startsWith(value)), value],
@@ -299,8 +309,11 @@ export class Terminal implements Interaction {
     rl.on("close", () => local.abort());
     try {
       const answer = await rl.question(prompt, { signal: combined });
-      if (!signal && answer.trim() && this.#history[0] !== answer)
-        this.#history.unshift(answer);
+      if (!signal && answer.trim() && !sideCommand(answer))
+        this.#history = [
+          answer,
+          ...this.#history.filter((x) => x !== answer),
+        ].slice(0, 100);
       return answer;
     } catch (e) {
       if (signal?.aborted) throw aborted();
@@ -388,6 +401,25 @@ export class Terminal implements Interaction {
       signal,
     );
     return answer?.trim() === "yes";
+  }
+  enterSide(owner: Agent, side: Agent) {
+    const history = this.#history;
+    const input = this.inputTokens;
+    const output = this.outputTokens;
+    const reported = this.#reported;
+    this.#history = [];
+    this.inputTokens = this.outputTokens = 0;
+    this.#reported = false;
+    this.header(side);
+    this.notice("临时旁聊 · 参考主会话，不保存记录 · /back 返回");
+    return () => {
+      this.#history = history;
+      this.inputTokens = input;
+      this.outputTokens = output;
+      this.#reported = reported;
+      this.header(owner);
+      this.notice("已返回主会话");
+    };
   }
   header(agent: Agent) {
     const { settings: c, options } = agent.state;

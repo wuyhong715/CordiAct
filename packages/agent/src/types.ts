@@ -312,6 +312,7 @@ export interface Goal {
   updatedAt: number;
 }
 export interface SessionOptions {
+  side?: boolean;
   dynamicTools?: import("@codex-v2/DynamicToolSpec").DynamicToolSpec[];
   isolated?: boolean;
   noEnvironment?: boolean;

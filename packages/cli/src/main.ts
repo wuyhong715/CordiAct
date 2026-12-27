@@ -22,7 +22,7 @@ import { sandbox } from "./command.ts";
 import { serve } from "./server/index.ts";
 import { mcp } from "./mcp.ts";
 import { parse, help, type Args } from "./args.ts";
-import { Terminal, safe } from "./terminal.ts";
+import { Terminal, safe, sideCommand } from "./terminal.ts";
 import { Screen, canUseScreen } from "./tui/screen.ts";
 
 const print = (value: unknown) =>
@@ -267,6 +267,19 @@ async function start(
     resume = { id, fork: command === "fork" };
   }
   let current = await create(resume);
+  let side: { owner: Agent; restore: () => void } | undefined;
+  async function leaveSide() {
+    if (!side) return;
+    const child = current;
+    const { owner, restore } = side;
+    current = owner;
+    side = undefined;
+    try {
+      await child.close();
+    } finally {
+      restore();
+    }
+  }
   try {
     if (metaCommand) {
       const rows =
@@ -303,17 +316,42 @@ async function start(
     terminal.header(current);
     let images = v.image ?? [];
     for (;;) {
-      const input = prompt || (await terminal.prompt(signal));
+      let input = prompt || (await terminal.prompt(signal));
       prompt = "";
-      if (input === undefined || ["/exit", "/quit"].includes(input.trim()))
-        break;
+      if (signal.aborted) break;
+      if (input === undefined || ["/exit", "/quit"].includes(input.trim())) {
+        if (!side || process.stdin.readableEnded) break;
+        await leaveSide();
+        continue;
+      }
+      if (input.trim() === "/back") {
+        if (side) await leaveSide();
+        else terminal.notice("已在主会话中");
+        continue;
+      }
       if (!input.trim()) continue;
       const cancel = new AbortController();
       const stop = () => cancel.abort();
       process.on("SIGINT", stop);
       const active = AbortSignal.any([signal, cancel.signal]);
       try {
-        if (input.trim() === "/archive") {
+        const openSide = sideCommand(input);
+        if (openSide) {
+          const owner = current;
+          current = await owner.side(v.plugin);
+          side = { owner, restore: terminal.enterSide(owner, current) };
+          input = openSide[1] ?? "";
+          if (!input) continue;
+        }
+        if (
+          !openSide &&
+          side &&
+          /^\/(?:archive|rename|new|fork|resume|trust)(?:\s|$)/.test(
+            input.trim(),
+          )
+        )
+          throw Error("请用 /back 返回主会话后再操作");
+        if (!openSide && input.trim() === "/archive") {
           if (!current.state.history.path) throw Error("临时会话无法归档");
           await current.state.history.flush();
           const prev = current;
@@ -330,11 +368,12 @@ async function start(
           continue;
         }
         if (
-          input.trim() === "/new" ||
-          input.trim() === "/fork" ||
-          input.trim() === "/resume" ||
-          input.startsWith("/resume ") ||
-          input.startsWith("/fork ")
+          !openSide &&
+          (input.trim() === "/new" ||
+            input.trim() === "/fork" ||
+            input.trim() === "/resume" ||
+            input.startsWith("/resume ") ||
+            input.startsWith("/fork "))
         ) {
           const fork = input.trim() === "/fork" || input.startsWith("/fork ");
           const id = fork
@@ -354,11 +393,12 @@ async function start(
           terminal.header(current);
           continue;
         }
-        const review = /^\/review(\s|$)/.test(input.trim())
-          ? slashReview(input)
-          : undefined;
+        const review =
+          !openSide && /^\/review(\s|$)/.test(input.trim())
+            ? slashReview(input)
+            : undefined;
         const request =
-          !review && input.startsWith("/")
+          !openSide && !review && input.startsWith("/")
             ? await terminal.command(current, input, active)
             : input;
         if (!request) continue;
@@ -366,7 +406,7 @@ async function start(
         const answer = review
           ? await current.review(review, active)
           : await current.run(request, images, active);
-        if (v["output-last-message"])
+        if (!side && v["output-last-message"])
           await lastMessage(v["output-last-message"], answer);
       } catch (e) {
         if (!cancel.signal.aborted) terminal.failure(e);
@@ -378,9 +418,15 @@ async function start(
       if (signal.aborted) break;
     }
     if (!options.ephemeral)
-      terminal.notice("继续此会话  cordiact resume " + current.id);
+      terminal.notice(
+        "继续此会话  cordiact resume " + (side?.owner ?? current).id,
+      );
   } finally {
-    await current.close();
+    try {
+      await current.close();
+    } finally {
+      await side?.owner.close();
+    }
   }
 }
 

@@ -51,16 +51,28 @@ for (const [key, source, name] of [
   ["wait", hints, "DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT"],
   ["overrides", hints, "DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT"],
 ]) {
+  prompts["agents/" + key] = stringConstant(source, name);
+}
+function stringConstant(source, name) {
   const body = source.split("const " + name + ": &str =")[1]?.trimStart();
   if (!body?.startsWith('r#"') && !body?.startsWith('"'))
-    throw Error("missing multi-agent text " + key);
+    throw Error("missing release text " + name);
   const value = body.startsWith('r#"')
     ? body.slice(3).split('"#;')[0]
     : JSON.parse(body.split("\n")[0].slice(0, -1));
   if (!value || value.length > 8192)
-    throw Error("invalid multi-agent text " + key);
-  prompts["agents/" + key] = value;
+    throw Error("invalid release text " + name);
+  return value;
 }
+const side = await upstream("context-fragments/src/side_conversation.rs");
+const temporary = side.match(/instructions\.push_str\(("[^\n]+")\);/)?.[1];
+if (!temporary) throw Error("missing temporary side policy");
+prompts["side/boundary"] =
+  stringConstant(side, "SIDE_BOUNDARY_TITLE") +
+  "\n\n" +
+  stringConstant(side, "SIDE_BOUNDARY_PROMPT");
+prompts["side/policy"] =
+  stringConstant(side, "SIDE_DEVELOPER_INSTRUCTIONS") + JSON.parse(temporary);
 const review = await upstream("prompts/src/review_request.rs");
 for (const name of [
   "UNCOMMITTED_PROMPT",

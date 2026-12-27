@@ -42,6 +42,7 @@ cordiact (Rust 启动器)
 | `core/src/tools/handlers`、`ext/goal` | [agents.ts](../packages/agent/src/tools/agents.ts)、[control.ts](../packages/agent/src/tools/control.ts) | 子线程、消息、等待、状态、目标、预算、自动续跑与规划提问 |
 | `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
 | `protocol/src/turn_input.rs`、`core/src/session/inject.rs` | [injection.ts](../packages/agent/src/loop/injection.ts)、[history.ts](../packages/agent/src/loop/history.ts) | TS 按批校验并持久化客户端历史，压缩和代理继承按条目选择内容 |
+| `context-fragments/src/side_conversation.rs`、`tui/src/app_server_session.rs` | [side.ts](../packages/agent/src/loop/side.ts)、[screen.ts](../packages/cli/src/tui/screen.ts) | 复用原版指令和历史分界。TS 隔离临时旁聊的上下文、输入队列与工具状态 |
 | `core/src/session/approved_plan.rs`、`app-server/src/request_processors/turn_processor.rs` | [approved-plan.ts](../packages/cli/src/server/approved-plan.ts)、[process.rs](../crates/system/src/process.rs) | 在目标线程沙盒内比对附件。TS 按模型预算和 UTF-8 边界加入已批准正文 |
 | `core/src/session/turn.rs`、`stream_events_utils.rs`、`model_request.rs` | [loop](../packages/agent/src/loop) | TS 管理重试、请求、工具回执、追问、用量与中断 |
 | `core/src/context_manager`、`compact.rs`、`agents_md.rs` | [history.ts](../packages/agent/src/loop/history.ts)、[context.ts](../packages/agent/src/loop/context.ts) | TS 配对调用、恢复、分叉、压缩和项目指令 |
@@ -84,10 +85,12 @@ cordiact (Rust 启动器)
 26. `tests/background.py` 对照后台终端的进程编号、工作目录、分页、授权条件和停止行为，覆盖轮询时停止、已退出会话的尾部输出。
 27. `tests/history.py` 和 `tests/tui.py` 检查命令与摘要的回放、跨压缩导出、临时会话、剪贴板、冲突以及确认后目标变动。
 28. `tests/children.py` 对比两代协作协议的回合归属、子线程读取、控制权限和活动通知，实测终端概览、问题跟进和审批切换。
-29. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+29. `tests/side.py` 逐字核对官方指令和边界，验证两种终端中的临时旁聊、压缩、草稿与排队内容隔离。
+30. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
+- `/side` 和 `/btw` 支持临时旁聊，主回合忙时进入队列，完成后切换。尚未支持持久化旁聊和并排运行。旁聊可以调整模型，不能切换权限档案或修改信任状态。
 - `/agents` 和 `/subagents` 展示进程内的实时任务，尚未移植跨项目代理中心、子线程长期存储或恢复。使用固定发布版的代理别名表。
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、Vim 编辑模式、图像粘贴、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
 - `/copy` 和 `/export` 支持 OSC 52，尚未接入本地桌面剪贴板。导出使用当前版本可还原的记录，省略文件改动正文、MCP 参数和返回值，也不会从旧日志的私有载荷重建缺失的活动。

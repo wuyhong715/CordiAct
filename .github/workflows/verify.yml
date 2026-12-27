@@ -170,6 +170,7 @@ jobs:
         run: |
           python3 tests/integration.py
           python3 tests/tui.py
+          python3 tests/side.py
       - name: Assemble, verify and test offline installation
         run: |
           python3 scripts/distribute.py

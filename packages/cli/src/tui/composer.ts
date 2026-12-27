@@ -54,9 +54,9 @@ export class Composer {
     this.#column = undefined;
     this.#undo = [];
   }
-  submit() {
+  submit(remember = true) {
     const value = this.value;
-    if (value.trim())
+    if (remember && value.trim())
       this.history = [value, ...this.history.filter((v) => v !== value)].slice(
         0,
         100,

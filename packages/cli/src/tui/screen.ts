@@ -19,7 +19,7 @@ import {
   type Content,
   type Usage,
 } from "@cordiact/agent";
-import { Terminal, safe, line, hints } from "../terminal.ts";
+import { Terminal, safe, line, hints, sideCommand } from "../terminal.ts";
 import type { Args } from "../args.ts";
 import { Mentions } from "./mentions.ts";
 import { Composer } from "./composer.ts";
@@ -63,11 +63,11 @@ const spinner = Array.from("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏");
 export class Screen extends Terminal {
   readonly #signal: AbortSignal;
   readonly #keys = new Keys((key) => this.#key(key));
-  readonly #draft = new Composer();
+  #draft = new Composer();
   readonly #mentions = new Mentions(() => this.#schedule());
-  readonly #feed: Block[] = [];
-  readonly #queue: string[] = [];
-  readonly #steer: string[] = [];
+  #feed: Block[] = [];
+  #queue: string[] = [];
+  #steer: string[] = [];
   readonly #tools = new Map<string, Block>();
   #lastFrames: string[] = [];
   #agent?: Agent;
@@ -281,8 +281,8 @@ export class Screen extends Terminal {
         rows,
         color: this.color,
         title:
-          "CordiAct" +
-          (c && columns > 50
+          (o?.side ? "CordiAct  /  临时旁聊 · /back 返回" : "CordiAct") +
+          (c && !o?.side && columns > 50
             ? "  /  " + (agent?.history.meta.name || basename(c.root) || "/")
             : ""),
         directory: c?.root ?? this.args.root,
@@ -490,7 +490,7 @@ export class Screen extends Terminal {
       }
       if (!editor.value.trim()) return;
       if (!this.#nextInput && !busy) return;
-      const value = editor.submit();
+      const value = editor.submit(!sideCommand(editor.value));
       this.#dismissed = false;
       this.#popupIndex = 0;
       this.#hold = 0;
@@ -507,7 +507,8 @@ export class Screen extends Terminal {
           );
           return;
         }
-        if (name === "tab" || value.startsWith("/")) this.#queue.push(value);
+        if (name === "tab" || value.trimStart().startsWith("/"))
+          this.#queue.push(value);
         else this.#steer.push(value);
         this.#flash(name === "tab" ? "已加入下一轮" : "已等待发送");
       } else this.#nextInput?.(value);
@@ -806,6 +807,34 @@ export class Screen extends Terminal {
     if (this.#feed.length > 1200) this.#feed.splice(0, 200);
     this.#schedule();
     return block;
+  }
+  override enterSide(owner: Agent, side: Agent) {
+    const draft = this.#draft;
+    const feed = this.#feed;
+    const queue = this.#queue;
+    const steer = this.#steer;
+    const usage = this.#usage;
+    const offset = this.#offset;
+    const details = this.#details;
+    this.#draft = new Composer();
+    this.#feed = [];
+    this.#queue = [];
+    this.#steer = [];
+    this.#exitBy = this.#primedUntil = this.#hold = 0;
+    const restore = super.enterSide(owner, side);
+    return () => {
+      this.#agent = owner;
+      this.#draft = draft;
+      this.#feed = feed;
+      this.#queue = queue;
+      this.#steer = steer;
+      this.#usage = usage;
+      this.#offset = offset;
+      this.#details = details;
+      this.#exitBy = this.#primedUntil = this.#hold = 0;
+      this.#failed = false;
+      restore();
+    };
   }
   override header(agent: Agent) {
     this.#open();
