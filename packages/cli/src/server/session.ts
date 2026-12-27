@@ -267,7 +267,19 @@ export class Session {
             threadSource: optional(p.threadSource),
             explicit: [
               ...overrides.map((s) => s.split("=", 1)[0]!.trim()),
-              ...(p.approvalsReviewer != null ? ["approvals_reviewer"] : []),
+              ...(p.approvalsReviewer != null || defaults.reviewer
+                ? ["approvals_reviewer"]
+                : []),
+              ...(p.sandbox != null ||
+              p.permissions != null ||
+              defaults.sandbox ||
+              defaults.permission_profile
+                ? ["sandbox_mode"]
+                : []),
+              ...(p.approvalPolicy != null || defaults.approval
+                ? ["approval_policy"]
+                : []),
+              ...(host.args.v.effort ? ["model_reasoning_effort"] : []),
               ...(p.serviceTier != null ? ["service_tier"] : []),
             ],
           },
@@ -331,7 +343,9 @@ export class Session {
     return resume
       ? {
           ...payload,
-          collaborationMode: null,
+          collaborationMode: this.agent.state.history.preferences
+            ? this.#settings().collaborationMode
+            : null,
           turnsBackwardsCursor: null,
           itemsBackwardsCursor: null,
           itemsRevision: null,
@@ -456,7 +470,7 @@ export class Session {
   }
   async update(p: Dict) {
     await this.ready();
-    const { settings, options, history } = this.agent.state;
+    const { settings, options } = this.agent.state;
     if (p.cwd != null && (await realpath(string(p.cwd))) !== settings.root)
       throw new RpcError(
         -32600,
@@ -468,7 +482,7 @@ export class Session {
     const changes = sessionOptions(p);
     const before = this.#settings();
     await this.access(p, false, selected);
-    if (changes.model) options.model = history.meta.model = changes.model;
+    if (changes.model) options.model = changes.model;
     if (changes.effort) options.effort = changes.effort;
     if (changes.summary) settings.reasoning_summary = changes.summary;
     if ("serviceTier" in p) options.serviceTier = changes.tier;
@@ -476,6 +490,7 @@ export class Session {
       options.planMode = changes.plan;
       options.collaborationInstructions = changes.instructions;
     }
+    await this.agent.saveSettings();
     return answer({}, () => this.#notifySettings(before));
   }
   drain?: () => void;
@@ -501,13 +516,14 @@ export class Session {
     const schema = p.outputSchema == null ? undefined : object(p.outputSchema);
     const previousTier =
       "serviceTier" in p ? changes.tier : options.serviceTier;
-    const tier = optional(p.serviceTierForTurn) ?? previousTier;
+    const tier = optional(p.serviceTierForTurn);
     const current = turn(randomUUIDv7(), optional(p.clientTurnId) ?? null);
     await this.access(p, false, selected);
     options.model = history.meta.model = model;
     options.effort = effort;
     options.schema = schema;
-    options.serviceTier = tier;
+    options.serviceTier = previousTier;
+    options.serviceTierForTurn = tier;
     if (changes.summary) c.reasoning_summary = changes.summary;
     if (changes.plan !== undefined) {
       options.planMode = changes.plan;
@@ -534,7 +550,7 @@ export class Session {
           this.ui.finish(errorText(e), controller.signal.aborted);
       } finally {
         options.schema = undefined;
-        if (p.serviceTierForTurn != null) options.serviceTier = previousTier;
+        options.serviceTierForTurn = undefined;
       }
       for (const entry of this.ui.turns.slice(from)) {
         await history.flush({ type: "app_turn", turn: savedView(entry) });

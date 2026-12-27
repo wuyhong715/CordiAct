@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/session/turn.rs,
 // core/src/stream_events_utils.rs and core/src/compact.rs (Apache-2.0).
+import { turnPreferences } from "./preferences.ts";
 import { agentContext } from "./agent-policy.ts";
 import { proposalParts } from "./proposal.ts";
 import { prompt } from "../assets.ts";
@@ -205,6 +206,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
       undefined,
       injections,
       turn.options.planMode,
+      turnPreferences(turn.settings, turn.options),
     );
     started = true;
     turn.auxiliary?.start();

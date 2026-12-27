@@ -10,6 +10,7 @@ import {
   projectPath,
   text,
 } from "./loop/context.ts";
+import { restorePreferences, turnPreferences } from "./loop/preferences.ts";
 import { History, type Resume } from "./loop/history.ts";
 import { reviewTask, type ReviewTarget } from "./loop/review.ts";
 import { skillBodies } from "./loop/skills.ts";
@@ -170,8 +171,12 @@ export class Agent {
         else if (history.meta.dynamic_tools)
           options.dynamicTools = dynamicCatalog(history.meta.dynamic_tools);
       }
+      const selectedModel = options.model;
+      const serverFork =
+        input.resume?.fork && options.launch?.source === "appServer";
       if (!options.model)
-        options.model = history.meta.model || settings.model || defaultModel;
+        options.model =
+          (!serverFork && history.meta.model) || settings.model || defaultModel;
       if (options.launch && !options.isolated) {
         const { source, threadSource, explicit = [] } = options.launch;
         if (!input.resume || input.resume.fork) {
@@ -180,7 +185,7 @@ export class Agent {
             threadSource ?? history.meta.thread_source;
         }
         const saved = history.meta.conversation;
-        if (saved) {
+        if (saved && !serverFork) {
           if (!explicit.includes("model_reasoning_effort"))
             options.effort ??= saved.effort;
           if (!explicit.includes("model_reasoning_summary") && saved.summary)
@@ -215,6 +220,15 @@ export class Agent {
             );
         }
         options.serviceTier ??= settings.service_tier ?? undefined;
+        if (input.resume)
+          await restorePreferences(
+            system,
+            settings,
+            options,
+            history,
+            selectedModel,
+            input.resume.fork,
+          );
         await history.saveDefaults(options.model, {
           effort: options.effort ?? settings.effort ?? undefined,
           summary: settings.reasoning_summary ?? undefined,
@@ -496,6 +510,20 @@ export class Agent {
     } finally {
       this.#busy = false;
     }
+  }
+  async saveSettings() {
+    const { history, options, settings } = this.state;
+    const preferences = turnPreferences(settings, options);
+    if (!preferences) return;
+    await history.saveDefaults(options.model, {
+      ...history.meta.conversation,
+      effort: preferences.effort,
+      summary: preferences.summary,
+      tier: preferences.tier,
+      reviewer: preferences.reviewer,
+    });
+    await history.flush({ type: "thread_settings", preferences });
+    history.preferences = preferences;
   }
   async revert(beforeTurnId: string) {
     if (this.#busy) throw Error("a turn is already active");

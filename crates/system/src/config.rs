@@ -478,8 +478,16 @@ impl Settings {
                 && c["default_permissions"].is_null())
             .then_some(Sandbox::WorkspaceWrite)
         });
-        let permissions =
+        let mut permissions =
             crate::permissions::load(&c, root, sandbox, init.permission_profile.as_deref())?;
+        if init.sandbox.is_none()
+            && init.permission_profile.is_none()
+            && c["sandbox_mode"].is_null()
+            && c["default_permissions"].is_null()
+            && c["sandbox_workspace_write"].is_null()
+        {
+            permissions.show_default_profile();
+        }
         let workspaces = Workspaces::new(root, home, init.add_dir, init.runtime_workspace_roots)?;
         let resolved = Arc::new(permissions.resolve(root, &workspaces)?);
         let reviewer = match init.reviewer {

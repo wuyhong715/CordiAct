@@ -312,6 +312,83 @@ enabled = false
             self.assertIn("proxy", p.stderr)
 
 
+class SavedSelections(unittest.TestCase):
+    def test_release_persists_model_turn_and_explicit_update(self):
+        def run(binary, update):
+            with Api(lambda req,n:sse([message("ok")],n)) as api:
+                with Editor(api,binary) as e:
+                    e.initialize(experimental=True)
+                    tid=e.start()
+                    e.turn(tid,"hello",effort="high",summary="concise",serviceTier="flex")
+                    e.complete()
+                    if update:
+                        e.call("thread/settings/update",threadId=tid,model="gpt-5.4",
+                               effort="medium",approvalPolicy="on-request",permissions=":workspace")
+                    else:
+                        e.call("thread/shellCommand",threadId=tid,command="printf direct")
+                        e.complete()
+                with Editor(api,binary) as e:
+                    e.initialize(experimental=True)
+                    fork=e.call("thread/fork",threadId=tid)
+                    saved=e.call("thread/resume",threadId=tid)
+                    e.turn(tid,"again")
+                    e.complete()
+                    keys=["model","reasoningEffort","approvalPolicy","approvalsReviewer","serviceTier"]
+                    def settings(r):
+                        return [r.get(k) for k in keys]+[r["sandbox"]["type"]]
+                    return [settings(fork),settings(saved),saved["collaborationMode"],
+                            api.requests[-1]["reasoning"],api.requests[-1].get("service_tier")]
+        for update in [False, True]:
+            with self.subTest(update=update):
+                self.assertEqual(run(BIN,update),run(REFERENCE,update))
+
+    def test_shell_only_uses_repository_defaults(self):
+        def run(binary):
+            with Api(None) as api:
+                with Editor(api,binary) as e:
+                    e.initialize()
+                    tid=e.start()
+                    e.call("thread/shellCommand",threadId=tid,command="printf direct")
+                    e.complete()
+                with Editor(api,binary) as e:
+                    e.initialize()
+                    r=e.call("thread/resume",threadId=tid)
+                    return r["sandbox"]["type"],r["approvalPolicy"]
+        self.assertEqual(run(BIN),run(REFERENCE))
+
+    def test_real_write_is_refused_after_restart_and_after_explicit_override(self):
+        for initial, override in [("read-only",{}),("workspace-write",{"sandbox":"read-only"})]:
+            with self.subTest(initial=initial),Api(sequence(message("done"),
+                    cmd("write","printf changed > model-result"), message("done",item="two"))) as api:
+                with Editor(api) as e:
+                    e.initialize()
+                    tid=e.start(sandbox=initial)
+                    e.turn(tid)
+                    e.complete()
+                with Editor(api) as e:
+                    e.initialize()
+                    reply=e.call("thread/resume",threadId=tid,**override)
+                    self.assertEqual(reply["sandbox"]["type"],"readOnly")
+                    e.turn(tid)
+                    e.complete()
+                    self.assertFalse((api.ws/"model-result").exists())
+
+    def test_turn_only_service_tier_does_not_survive_restart(self):
+        with Api(lambda req,n:sse([message("ok")],n)) as api:
+            with Editor(api) as e:
+                e.initialize(experimental=True)
+                tid=e.start()
+                e.turn(tid,serviceTierForTurn="flex")
+                e.complete()
+                self.assertEqual(api.requests[-1]["service_tier"],"flex")
+            with Editor(api) as e:
+                e.initialize()
+                e.call("thread/resume",threadId=tid)
+                e.turn(tid)
+                e.complete()
+                self.assertNotIn("service_tier",api.requests[-1])
+
+
 class ProjectDefaults(unittest.TestCase):
     def test_policy_matches_the_release(self):
         def settings(binary, trust):

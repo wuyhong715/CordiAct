@@ -353,6 +353,7 @@ export interface SessionOptions {
   schema?: Dict;
   maxSteps?: number;
   serviceTier?: string;
+  serviceTierForTurn?: string;
 }
 export type StreamEvent =
   | { type: "limits"; snapshot: import("./loop/rate-limits.ts").WireLimits }

@@ -28,7 +28,7 @@ export function modelRequest(
   const { model, settings: c, options, history } = turn;
   const tools = compact ? [] : turn.router.specs();
   // ModelInfo::service_tier_for_request from protocol/src/openai_models.rs.
-  const requested = options.serviceTier;
+  const requested = options.serviceTierForTurn ?? options.serviceTier;
   const tier = requested === "fast" ? "priority" : requested;
   const service =
     tier &&

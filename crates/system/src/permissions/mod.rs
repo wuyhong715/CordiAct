@@ -97,6 +97,15 @@ pub struct Resolved {
 }
 
 impl Selection {
+    pub fn show_default_profile(&mut self) {
+        let id = match self.mode {
+            Sandbox::WorkspaceWrite => BUILT_IN_WORKSPACE_PROFILE,
+            Sandbox::ReadOnly => BUILT_IN_READ_ONLY_PROFILE,
+            Sandbox::DangerFullAccess => return,
+        };
+        self.metadata["active"] = json!({"id":id,"extends":Value::Null});
+    }
+
     // Always expand the symbolic template afresh. A replaced root must
     // disappear from both patch preflight checks and process execution.
     pub fn resolve(&self, root: &Path, workspace: &Workspaces) -> Result<Resolved> {

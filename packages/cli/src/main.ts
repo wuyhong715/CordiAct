@@ -2,13 +2,14 @@
 // cli/src/main.rs and tui/src/app.rs (Apache-2.0).
 import { constants } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   Agent,
   appHome,
   assets,
   errorText,
   listSessions,
+  findSession,
   object,
   reviewTarget,
   type ReviewTarget,
@@ -238,6 +239,10 @@ async function start(
       explicit: [
         ...args.init.overrides.map((s) => s.split("=", 1)[0]!.trim()),
         ...(args.init.reviewer ? ["approvals_reviewer"] : []),
+        ...(args.init.sandbox || args.init.permission_profile
+          ? ["sandbox_mode"]
+          : []),
+        ...(args.init.approval ? ["approval_policy"] : []),
       ],
     },
     model: v.model ?? "",
@@ -255,10 +260,12 @@ async function start(
   const create = (
     resume?: Resume,
     initial?: { options: SessionOptions; markdown?: string; name?: string },
+    target = system,
+    config = c,
   ) =>
     Agent.open({
-      system,
-      settings: { ...c },
+      system: target,
+      settings: { ...config },
       options: { ...(initial?.options ?? options) },
       seed: initial?.name
         ? (history) => history.name(initial.name!)
@@ -282,7 +289,63 @@ async function start(
     if (!id) return;
     resume = { id, fork: command === "fork" };
   }
-  let current = await create(resume);
+  if (resume && !args.resume && v.all && !v.cd) {
+    const entry = await findSession(c, resumeSelection(args, resume));
+    if (entry && entry.cwd !== c.root) {
+      const selected = new System(
+        process.env.CORDIACT_SYSTEM!,
+        await realpath(entry.cwd),
+        c.home,
+      );
+      try {
+        c = await selected.call<Settings>("initialize", init, signal);
+        system = selected;
+      } catch (e) {
+        await selected.close();
+        throw e;
+      }
+    }
+  }
+  let current = await create(resume).catch(async (error) => {
+    if (system !== originalSystem) await system.close();
+    throw error;
+  });
+  // Permissions, grants and long-lived MCP clients belong to their thread.
+  // A failed replacement cannot mutate the current thread's Rust settings.
+  async function replace(
+    next?: Resume,
+    initial?: Parameters<typeof create>[1],
+  ) {
+    let root = c.root;
+    if (next) {
+      const entry = await findSession(c, resumeSelection(args, next));
+      if (entry) root = await realpath(entry.cwd);
+    }
+    const host = new System(process.env.CORDIACT_SYSTEM!, root, c.home);
+    const previous = current,
+      old = system;
+    try {
+      const settings = await host.call<Settings>(
+        "initialize",
+        {
+          ...init,
+          add_dir: init.add_dir?.map((dir) => resolve(args.root, dir)),
+        },
+        signal,
+      );
+      current = await create(next, initial, host, settings);
+      system = host;
+      c = settings;
+    } catch (e) {
+      await host.close();
+      throw e;
+    }
+    try {
+      await previous.close();
+    } finally {
+      await old.close();
+    }
+  }
   let side: { owner: Agent; restore: () => void } | undefined;
   async function leaveSide() {
     if (!side) return;
@@ -409,8 +472,7 @@ async function start(
           if (!current.state.history.path) throw Error("临时会话无法归档");
           await current.state.history.flush();
           const prev = current;
-          current = await create();
-          await prev.close();
+          await replace();
           terminal.startSession(current);
           await moveSession(system, c, prev.id, true);
           terminal.notice(
@@ -425,11 +487,10 @@ async function start(
           !openSide && /^\/(new|clear)(?:\s+([\s\S]*))?$/.exec(input.trim());
         if (fresh) {
           const previous = current;
-          current = await create(undefined, {
+          await replace(undefined, {
             options: previous.state.options,
             name: fresh[2]?.trim(),
           });
-          await previous.close();
           terminal.startSession(current, fresh[1] === "clear");
           continue;
         }
@@ -452,9 +513,7 @@ async function start(
             continue;
           }
           const resume = { id, fork };
-          const prev = current;
-          current = await create(resume);
-          await prev.close();
+          await replace(resume);
           terminal.startSession(current);
           continue;
         }
@@ -492,12 +551,10 @@ async function start(
             collaborationInstructions: undefined,
           };
           if (plan.fresh) {
-            const prev = current;
-            current = await create(undefined, {
+            await replace(undefined, {
               options: next,
               markdown: plan.markdown,
             });
-            await prev.close();
             terminal.startSession(current);
           } else Object.assign(current.state.options, next);
           prompt = assets.prompts["collaboration/implement"]!;

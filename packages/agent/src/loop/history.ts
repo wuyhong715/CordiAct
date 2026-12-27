@@ -29,6 +29,7 @@ import {
   type Goal,
 } from "../types.ts";
 import type { Injection, Retention } from "./injection.ts";
+import type { TurnPreferences } from "./preferences.ts";
 import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
 import { forkPrefix, startOfTurn, type ForkBoundary } from "./fork.ts";
@@ -496,6 +497,7 @@ export interface Resume {
 export class History {
   readonly id: string;
   readonly meta: Meta;
+  preferences?: TurnPreferences;
   items: InputItem[] = [];
   goal?: Goal;
   readonly savedTurns: SavedTurn[] = [];
@@ -711,6 +713,7 @@ export class History {
   }
 
   #restore(rows: Dict[]) {
+    this.preferences = undefined;
     this.savedTurns.length = 0;
     this.#contextIds.clear();
     this.#retention.clear();
@@ -720,6 +723,15 @@ export class History {
     for (const r of rows) {
       const p = r.payload;
       if (!record(p)) continue;
+      if (
+        r.type === "event_msg" &&
+        (p.type === "task_started" || p.type === "thread_settings") &&
+        record(p.preferences) &&
+        typeof p.preferences.root === "string" &&
+        typeof p.preferences.model === "string"
+      ) {
+        this.preferences = p.preferences as unknown as TurnPreferences;
+      }
       if (
         r.type === "event_msg" &&
         p.type === "memory_mode" &&
@@ -940,7 +952,7 @@ export class History {
   }
 
   // Keep startup defaults in the same atomically replaced, locked header
-  // as the name. A resume must not restore old sandbox or approval grants.
+  // as the name. Model turn preferences live on their own turn boundaries.
   async saveDefaults(model: string, conversation: ConversationDefaults) {
     const saved = Object.fromEntries(
       Object.entries(conversation).filter(([, v]) => v !== undefined),
@@ -1014,7 +1026,9 @@ export class History {
     reviewHint?: string,
     injections: InputItem[] = [],
     planMode?: boolean,
+    preferences?: TurnPreferences,
   ) {
+    if (preferences) this.preferences = preferences;
     const refreshTitle = !!this.#file && !this.meta.title;
     if (!this.meta.title)
       this.meta.title =
@@ -1034,6 +1048,7 @@ export class History {
       turn_id: turn,
       review_hint: reviewHint,
       plan_mode: planMode || undefined,
+      preferences,
       context_ids: injections.length ? injections.map((i) => i.id) : undefined,
     });
     if (injections.length) {
