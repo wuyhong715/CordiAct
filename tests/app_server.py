@@ -112,9 +112,11 @@ class Editor:
         self.verify = binary == BIN
         # The reference can spawn a background marketplace Git fetch that
         # outlives the server and races cleanup of its throwaway CODEX_HOME.
-        flags = ["--disable", "plugins"] if binary == REFERENCE else []
+        # Pass the same override to both clients so the sessionFlags layer
+        # has the same input and fingerprint in configuration comparisons.
+        flags = ["-c", "features.plugins=false"]
         self.proc = subprocess.Popen(
-            [binary, *flags, "app-server", "--listen", "stdio://", *opts], env=api.env, cwd=cwd or api.ws,
+            [binary, "app-server", "--listen", "stdio://", *flags, *opts], env=api.env, cwd=cwd or api.ws,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.frames = []

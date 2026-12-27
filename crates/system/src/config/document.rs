@@ -225,9 +225,9 @@ fn prepare(
     )?;
     let verified = parse(&doc.to_string())?;
     ensure!(verified == next, "configuration could not be represented");
-    let (flags, _) = layers(&verified, args)?;
+    let (flags, effective) = layers(&verified, args)?;
     Ok(
-        json!({"version":version_for_toml(&verified),"paths":paths,"flags":flags, "preview":preview.public,
+        json!({"version":version_for_toml(&verified),"paths":paths,"flags":flags, "effective":visible(effective), "preview":preview.public,
         "file":home.join("config.toml")}),
     )
 }

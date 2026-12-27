@@ -35,6 +35,7 @@ interface Commit {
   version: string;
   paths: string[][];
   flags: Layer;
+  effective: Record<string, JsonValue>;
   preview: Settings;
 }
 
@@ -116,27 +117,32 @@ function edit(raw: unknown): ConfigEdit {
   return { keyPath, value: data.value as JsonValue, mergeStrategy };
 }
 
+function atPath(config: unknown, path: string[]) {
+  for (const key of path) {
+    if (!record(config) || !Object.hasOwn(config, key)) return;
+    config = config[key];
+  }
+  return config as JsonValue | undefined;
+}
+
 function overridden({
   paths,
   flags,
+  effective,
 }: Commit): ConfigWriteResponse["overriddenMetadata"] {
   for (const path of paths) {
-    let at: unknown = flags.config;
-    for (const key of path) {
-      if (!record(at) || !Object.hasOwn(at, key)) {
-        at = undefined;
-        break;
-      }
-      at = at[key];
-    }
-    if (at !== undefined)
+    if (atPath(flags.config, path) === undefined) continue;
+    // A flag can override only one member of a table. Report the full
+    // effective, redacted value from the same validated write transaction.
+    const value = atPath(effective, path);
+    if (value !== undefined)
       return {
         message: "Overridden by session flags",
         overridingLayer: {
           name: { type: "sessionFlags" },
           version: flags.version,
         },
-        effectiveValue: at as JsonValue,
+        effectiveValue: value,
       };
   }
   return null;
