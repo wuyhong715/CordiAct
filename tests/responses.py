@@ -131,7 +131,10 @@ trust_level = "trusted"
         subprocess.run(['git','init','-q'],cwd=self.ws,check=True,env=self.env)
 
     def run(self, binary, *args, input="", check=True, timeout=65, **kw):
-        p=subprocess.run([str(binary),*args],cwd=self.ws,env=self.env,
+        # Keep release comparisons independent of the online plugin catalog.
+        oracle = os.environ.get("CODEX_ORACLE", "/usr/local/bin/codex")
+        flags = ["--disable", "plugins"] if Path(binary) == Path(oracle) else []
+        p=subprocess.run([str(binary),*flags,*args],cwd=self.ws,env=self.env,
                          capture_output=True,text=True,timeout=timeout,input=input,**kw)
         if self.server.exceptions:
             raise self.server.exceptions[0]
