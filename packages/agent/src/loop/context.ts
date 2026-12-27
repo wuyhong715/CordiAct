@@ -133,6 +133,12 @@ export function permissionText(c: Settings, options: SessionOptions) {
 
 export function environment(c: Settings): string {
   const root = xml(c.root);
+  const paths = c.permissions?.workspace_roots ?? [c.root];
+  const roots = paths.length
+    ? "<workspace_roots>" +
+      paths.map((path) => "<root>" + xml(path) + "</root>").join("") +
+      "</workspace_roots>"
+    : "";
   const write = c.sandbox === "workspace-write";
   const full = c.sandbox === "danger-full-access";
   const entry = (access: string, path: string) =>
@@ -172,7 +178,7 @@ export function environment(c: Settings): string {
   <shell>${xml(basename(c.shell))}</shell>
   <current_date>${localDate}</current_date>
   <timezone>${Intl.DateTimeFormat().resolvedOptions().timeZone}</timezone>
-  <filesystem><workspace_roots><root>${root}</root></workspace_roots>${fs}</filesystem>
+  <filesystem>${roots}${fs}</filesystem>
 </environment_context>`;
 }
 

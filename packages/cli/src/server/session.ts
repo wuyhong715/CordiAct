@@ -118,6 +118,7 @@ export class Session {
       const defaults = host.args.init;
       const config = await system.call<Settings>("initialize", {
         ...defaults,
+        runtime_workspace_roots: p.runtimeWorkspaceRoots,
         interactive: true,
         overrides: [...defaults.overrides, ...configEdits(p)],
         provider: optional(p.modelProvider) ?? defaults.provider,
@@ -222,6 +223,7 @@ export class Session {
   async access(p: Dict, resume = false) {
     if (
       p.permissions == null &&
+      p.runtimeWorkspaceRoots == null &&
       p.sandboxPolicy == null &&
       p.sandbox == null &&
       p.approvalPolicy == null &&
@@ -234,6 +236,7 @@ export class Session {
       throw Error("select either permissions or a sandbox policy");
     const c = this.agent.state.settings;
     const change: PermissionChange = {
+      runtime_workspace_roots: p.runtimeWorkspaceRoots as string[] | undefined,
       permission_profile: optional(p.permissions),
       approval: optional(p.approvalPolicy) as PermissionChange["approval"],
       reviewer: optional(p.approvalsReviewer) as PermissionChange["reviewer"],

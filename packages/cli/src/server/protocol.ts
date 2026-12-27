@@ -187,7 +187,10 @@ export function describe(
   const environment = {
     environmentId: "local",
     cwd: meta.cwd,
-    runtimeWorkspaceRoots: [meta.cwd],
+    runtimeWorkspaceRoots:
+      status.type !== "notLoaded"
+        ? (c.permissions?.workspace_roots ?? [meta.cwd])
+        : [meta.cwd],
   };
   const data: Thread = {
     id: meta.id,
@@ -251,9 +254,7 @@ export function started(agent: Agent, thread: Thread) {
         : c.sandbox === "workspace-write"
           ? {
               type: "workspaceWrite",
-              writableRoots: c.permissions?.rules
-                ? c.permissions.writable_roots
-                : [c.root],
+              writableRoots: c.permissions?.additional_writable_roots ?? [],
               networkAccess: c.permissions?.network_access ?? false,
               excludeTmpdirEnvVar:
                 c.permissions?.exclude_tmpdir_env_var ?? false,
@@ -263,7 +264,7 @@ export function started(agent: Agent, thread: Thread) {
   };
   return {
     ...common,
-    runtimeWorkspaceRoots: [c.root],
+    runtimeWorkspaceRoots: c.permissions?.workspace_roots ?? [c.root],
     activePermissionProfile: c.permissions?.active ?? null,
     multiAgentMode: options.subagents ? "explicitRequestOnly" : "disabled",
   };

@@ -69,6 +69,7 @@
 | 目标 | `thread/goal/get`、`thread/goal/set`、`thread/goal/clear` |
 
 - `fuzzyFileSearch` 使用 `query` 和 `roots` 搜索路径，返回前 50 个文件或目录，`indices` 按字素计数。相同 `cancellationToken` 会替换之前的请求。启用 `capabilities.experimentalApi` 后，客户端可以用 `sessionId` 和 `roots` 建立索引，以 `sessionId` 和 `query` 更新查询，并接收 `fuzzyFileSearch/sessionUpdated` 和 `fuzzyFileSearch/sessionCompleted`。关闭索引时传入 `sessionId`。
+- 启用 `capabilities.experimentalApi` 后，`thread/start`、`thread/fork`、`thread/resume` 和 `turn/start` 可带 `runtimeWorkspaceRoots`。传入现有目录的绝对路径列表，替换当前会话的工作区目录，后续回合沿用。空数组不授予工作区写入，档案单独授权的路径及临时目录规则仍然生效。列表变更会收回旧进程和临时授权。工作目录及项目指令的信任范围保持原样。重新加载关闭的线程时请再次提供列表。
 - `command/exec` 接受 `command` 字符串数组，默认 10 秒超时，stdout 和 stderr 各保留最多 1 MiB。传入唯一的 `processId` 可启用 `streamStdin`、`streamStdoutStderr` 或 `tty`。命令运行期间通过 `command/exec/outputDelta` 通知传递 Base64 字节，结束时原请求返回退出码。示例见 [tests/commands.py](../tests/commands.py)。
 - `review/start` 传入 `threadId` 和 `target`，后者的 `type` 可取 `uncommittedChanges`、`baseBranch`（附 `branch`）、`commit`（附 `sha` 和可选 `title`）或 `custom`（附 `instructions`）。在原线程接收 `enteredReviewMode`、`exitedReviewMode` 和已格式化的 `agentMessage`。可通过 `turn/interrupt` 中断。审查不会自动执行修复。
 - `thread/revert` 传入 `threadId` 和 `beforeTurnId`。中断正在执行的回合，将持久化历史替换成指定回合之前的内容，清空临时授权和代码单元。工作区文件保持原样。返回的 `thread.turns` 为空，使用返回的游标按降序读取保留的回合和条目。临时线程不支持回退。

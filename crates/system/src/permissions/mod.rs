@@ -40,9 +40,137 @@ pub fn uri(path: &Path) -> Result<PathUri> {
 }
 
 pub struct Selection {
-    pub profile: PermissionProfile,
+    profile: PermissionProfile,
     pub mode: Sandbox,
+    configured: Vec<PathUri>,
+    fixed: Vec<PathUri>,
+    metadata: Value,
+    explicit_rules: bool,
+}
+
+#[derive(Clone)]
+pub enum Workspaces {
+    Additional(Vec<PathUri>),
+    Replace(Vec<PathUri>),
+}
+
+impl Workspaces {
+    pub fn new(
+        root: &Path,
+        home: &Path,
+        add: Vec<PathBuf>,
+        replace: Option<Vec<PathBuf>>,
+    ) -> Result<Self> {
+        let replacing = replace.is_some();
+        let mut roots = Vec::new();
+        for path in replace.unwrap_or(add) {
+            ensure!(
+                !path.as_os_str().is_empty() && (!replacing || path.is_absolute()),
+                "expected an absolute workspace directory"
+            );
+            let path = root
+                .join(path)
+                .canonicalize()
+                .context("workspace root unavailable")?;
+            ensure!(
+                path.is_dir() && !path.starts_with(home),
+                "invalid workspace directory"
+            );
+            let path = uri(&path)?;
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+        Ok(if replacing {
+            Self::Replace(roots)
+        } else {
+            Self::Additional(roots)
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Resolved {
+    pub profile: PermissionProfile,
+    pub roots: Vec<PathUri>,
     pub summary: Value,
+}
+
+impl Selection {
+    // Always expand the symbolic template afresh. A replaced root must
+    // disappear from both patch preflight checks and process execution.
+    pub fn resolve(&self, root: &Path, workspace: &Workspaces) -> Result<Resolved> {
+        let cwd = uri(root)?;
+        let mut roots = match workspace {
+            Workspaces::Additional(extra) => {
+                let mut all = vec![cwd.clone()];
+                all.extend(extra.iter().cloned());
+                all.extend(self.configured.iter().cloned());
+                all
+            }
+            Workspaces::Replace(paths) => paths.clone(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        roots.retain(|p| seen.insert(p.clone()));
+        let explicit_rules = self.explicit_rules || roots.as_slice() != std::slice::from_ref(&cwd);
+        // A v2 sandboxPolicy can additionally grant fixed writable paths.
+        // Those are distinct from the environment's runtimeWorkspaceRoots.
+        let mut bindings = roots.clone();
+        for path in &self.fixed {
+            if !bindings.contains(path) {
+                bindings.push(path.clone());
+            }
+        }
+        let profile = self
+            .profile
+            .clone()
+            .materialize_project_roots_with_path_uris(&bindings);
+        let projection = profile.file_system_sandbox_policy();
+        let network_access = profile.network_sandbox_policy().is_enabled();
+        let directories = roots
+            .iter()
+            .map(PathUri::to_abs_path)
+            .collect::<Result<Vec<_>, _>>()?;
+        let writable = projection.configured_writable_roots_with_cwd(root);
+        let mut rules = Vec::new();
+        let mut additional = Vec::new();
+        let mut slash_tmp = false;
+        let mut tmpdir = false;
+        for entry in &projection.entries {
+            let target = match &entry.path {
+                FileSystemPath::Path { path } => {
+                    let native = path.to_abs_path()?;
+                    if entry.access.can_write() && path != &cwd && !additional.contains(&native) {
+                        additional.push(native.clone());
+                    }
+                    json!({"path":native})
+                }
+                FileSystemPath::GlobPattern { pattern } => json!({"glob":pattern}),
+                FileSystemPath::Special { value } => {
+                    match value {
+                        FileSystemSpecialPath::SlashTmp => slash_tmp = entry.access.can_write(),
+                        FileSystemSpecialPath::Tmpdir => tmpdir = entry.access.can_write(),
+                        _ => {}
+                    }
+                    json!({"special":value})
+                }
+            };
+            rules.push(json!({"access":entry.access,"target":target}));
+        }
+        let mut summary = self.metadata.clone();
+        summary["network_access"] = json!(network_access);
+        summary["workspace_roots"] = json!(directories);
+        summary["writable_roots"] = json!(writable);
+        summary["additional_writable_roots"] = json!(additional);
+        summary["exclude_slash_tmp"] = json!(!slash_tmp);
+        summary["exclude_tmpdir_env_var"] = json!(!tmpdir);
+        summary["rules"] = json!(explicit_rules.then_some(rules));
+        Ok(Resolved {
+            profile,
+            roots,
+            summary,
+        })
+    }
 }
 
 // The v2 wire type is camelCase and uses a discriminant. External sandboxes
@@ -82,7 +210,6 @@ impl SandboxPolicy {
                         bail!("expected a managed read-only profile");
                     };
                     *network = NetworkSandboxPolicy::Enabled;
-                    selection.summary["network_access"] = json!(true);
                 }
                 Ok(selection)
             }
@@ -103,7 +230,9 @@ impl SandboxPolicy {
                     "exclude_tmpdir_env_var": exclude_tmpdir_env_var,
                     "exclude_slash_tmp": exclude_slash_tmp
                 });
-                load(&config, root, Some(Sandbox::WorkspaceWrite), None)
+                let mut selection = load(&config, root, Some(Sandbox::WorkspaceWrite), None)?;
+                selection.fixed = std::mem::take(&mut selection.configured);
+                Ok(selection)
             }
             Self::DangerFullAccess {} => load(config, root, Some(Sandbox::DangerFullAccess), None),
         }
@@ -204,8 +333,14 @@ pub fn load(
         .map(uri)
         .transpose()?;
     let root_uri = uri(root)?;
-    let context = ConfigPathContext::new(PathConvention::Posix, Some(root_uri.clone()), user_home);
+    let context = ConfigPathContext::new(PathConvention::Posix, Some(root_uri), user_home);
     let mut warnings = Vec::new();
+    // Legacy writable_roots seed runtime workspaces. Avoid materializing
+    // them as permanent grants before a possible runtime replacement.
+    let configured = workspace
+        .as_mut()
+        .map(|w| std::mem::take(&mut w.writable_roots))
+        .unwrap_or_default();
     let compiled = compile::compile_permission_profile(
         table.as_ref(),
         id,
@@ -229,38 +364,14 @@ pub fn load(
     } else {
         Sandbox::ReadOnly
     };
-    let network_access = profile.network_sandbox_policy().is_enabled();
-    let explicit_rules = name.is_some() || workspace.is_some();
-    let projection = fs.materialize_project_roots_with_path_uris(&[root_uri]);
-    let writable = projection.configured_writable_roots_with_cwd(root);
-    let mut rules = Vec::new();
-    let mut slash_tmp = false;
-    let mut tmpdir = false;
-    for entry in &projection.entries {
-        let target = match &entry.path {
-            FileSystemPath::Path { path } => json!({"path":path.to_abs_path()?}),
-            FileSystemPath::GlobPattern { pattern } => json!({"glob":pattern}),
-            FileSystemPath::Special { value } => {
-                match value {
-                    FileSystemSpecialPath::SlashTmp => slash_tmp = entry.access.can_write(),
-                    FileSystemSpecialPath::Tmpdir => tmpdir = entry.access.can_write(),
-                    _ => {}
-                }
-                json!({"special":value})
-            }
-        };
-        rules.push(json!({"access":entry.access,"target":target}));
-    }
     let active = name.map(|_| json!({"id":id,"extends":parent}));
-    let summary = json!({
-        "active":active,"profiles":descriptions,"network_access":network_access,
-        "writable_roots":writable, "exclude_slash_tmp":!slash_tmp, "exclude_tmpdir_env_var":!tmpdir,
-        "rules":explicit_rules.then_some(rules),
-    });
     Ok(Selection {
         profile,
         mode,
-        summary,
+        configured,
+        fixed: Vec::new(),
+        metadata: json!({"active":active,"profiles":descriptions}),
+        explicit_rules: name.is_some() || workspace.is_some(),
     })
 }
 
@@ -324,7 +435,7 @@ pub fn intersect(host: &Host, config: &Settings, params: Value) -> Result<Value>
     let cwd = uri(&host.root)?;
     let context = FileSystemSandboxPolicyContext {
         cwd: &cwd,
-        workspace_roots: std::slice::from_ref(&cwd),
+        workspace_roots: &config.resolved.roots,
         user_home_dir: None,
         temporary_directories: None,
     };
@@ -356,7 +467,7 @@ pub fn effective(
         ensure!(config.can_prompt, "interactive approval required");
         return Ok(PermissionProfile::Disabled);
     }
-    let mut profile = config.profile.clone();
+    let mut profile = config.resolved.profile.clone();
     if !grants.is_empty() {
         ensure!(
             enabled(config),
@@ -365,7 +476,7 @@ pub fn effective(
         let cwd = uri(&host.root)?;
         let context = FileSystemSandboxPolicyContext {
             cwd: &cwd,
-            workspace_roots: std::slice::from_ref(&cwd),
+            workspace_roots: &config.resolved.roots,
             user_home_dir: None,
             temporary_directories: None,
         };
@@ -383,6 +494,7 @@ pub fn effective(
 // the parent's read restrictions with no write, grant, or network rights.
 pub fn reviewer(host: &Host, config: &Settings) -> Result<PermissionProfile> {
     let profile = config
+        .resolved
         .profile
         .intersect_with_read_only()
         .context("no managed read-only sandbox")?;

@@ -240,6 +240,28 @@ class Server {
       });
     }
     if (!this.#initialized) throw new RpcError(-32002, "Not initialized");
+    if (
+      p.runtimeWorkspaceRoots != null &&
+      ["thread/start", "thread/resume", "thread/fork", "turn/start"].includes(
+        method,
+      )
+    ) {
+      if (!this.#experimental)
+        throw new RpcError(
+          -32600,
+          method + ".runtimeWorkspaceRoots requires experimentalApi capability",
+        );
+      if (
+        !Array.isArray(p.runtimeWorkspaceRoots) ||
+        p.runtimeWorkspaceRoots.some(
+          (path) => typeof path !== "string" || !isAbsolute(path),
+        )
+      )
+        throw new RpcError(
+          -32600,
+          "invalid runtimeWorkspaceRoots: expected absolute paths",
+        );
+    }
     switch (method) {
       case "config/read":
       case "configRequirements/read":

@@ -166,6 +166,7 @@ export interface Memories {
   consolidation_service_tier: string;
 }
 export type PermissionChange = {
+  runtime_workspace_roots?: string[];
   permission_profile?: string;
   sandbox?: Sandbox;
   sandbox_policy?: import("@codex-v2/SandboxPolicy").SandboxPolicy;
@@ -207,6 +208,8 @@ export interface Settings {
     exclude_slash_tmp: boolean;
     exclude_tmpdir_env_var: boolean;
     writable_roots: string[];
+    workspace_roots?: string[];
+    additional_writable_roots?: string[];
     profiles: { id: string; description: string | null; allowed: boolean }[];
     rules:
       | {

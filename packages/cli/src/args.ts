@@ -24,6 +24,7 @@ export const help = `CordiAct · Codex 的 Rust + TypeScript 移植版
   cordiact models | skills | plugins | doctor
 
   -C, --cd 目录                工作目录
+      --add-dir 目录          附加工作区目录，可重复，写入范围仍由沙盒决定
   -m, --model 名称             指定模型
       --provider 名称          config.toml 中的 model_provider
       --effort 等级            模型思考强度
@@ -65,6 +66,7 @@ export function parse(argv: string[]) {
       "permission-profile": { ...str, short: "P" },
       "permissions-profile": str,
       cd: { ...str, short: "C" },
+      "add-dir": { ...str, multiple: true },
       effort: str,
       provider: str,
       sandbox: { ...str, short: "s" },
@@ -197,6 +199,7 @@ export function parse(argv: string[]) {
   const positional = words.join(" ");
   const init = {
     overrides,
+    add_dir: v["add-dir"],
     profile: v.profile,
     permission_profile: v["permission-profile"] ?? v["permissions-profile"],
     sandbox,

@@ -136,6 +136,10 @@ cordiact exec --approve-for-me "运行测试并分析结果"
 
 如需单独选择审核方式，可在配置顶层设置 `approvals_reviewer = "auto_review"`。设成 `"user"` 返回人工审批。`approval_policy = "never"` 不会进入模型审批。审核超时默认 90 秒，可用 `[auto_review]` 下的 `timeout_ms` 指定。无有效判断、超时或中止均不会放行。
 
+### 多目录工作区
+
+同时修改两个项目时，可用 `cordiact -C ~/project --add-dir ../shared -s workspace-write`。重复使用 `--add-dir` 可添加多个现有目录，相对路径从工作目录解析。目录由沙盒统一管理，只读档案仍保持只读。添加目录不会信任里面的指令或技能。权限档案中针对 `:workspace_roots` 的规则会应用于这些目录。
+
 ### 权限档案
 
 对话中用 `/permissions` 选择档案，用 `/approve` 选择人工审批、独立审核模型或审批策略。也可以直接输入 `/permissions :workspace`、`/permissions :read-only` 或 `/approve auto_review`。切换前会列出权限范围，需要手动输入 `yes`。切换将停止当前子代理和后台命令，清空代码单元和临时授权。所选档案在本次终端进程内有效，打开新对话仍会保留，退出后恢复启动配置。用 `/permissions status` 查看详情。

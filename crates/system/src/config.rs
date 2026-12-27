@@ -2,14 +2,14 @@
 //! select a sandbox, or register executable extensions.
 pub(super) mod document;
 mod merge;
+use crate::permissions::{Resolved, Selection, Workspaces};
 use anyhow::{Context, Result, ensure};
 use codex_config::types::{MemoriesConfig, MemoriesToml, MemoryVersion};
 use codex_execpolicy::{Policy, PolicyParser};
 use codex_protocol::config_types::ApprovalsReviewer;
-use codex_protocol::models::PermissionProfile;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{env, fs};
 use url::{Host, Url};
@@ -27,6 +27,9 @@ pub enum Sandbox {
 struct Init {
     #[serde(default)]
     overrides: Vec<String>,
+    #[serde(default)]
+    add_dir: Vec<PathBuf>,
+    runtime_workspace_roots: Option<Vec<PathBuf>>,
     profile: Option<String>,
     sandbox: Option<Sandbox>,
     permission_profile: Option<String>,
@@ -45,7 +48,9 @@ pub struct Settings {
     pub key_env: Option<String>,
     pub retries: u64,
     pub idle_ms: u64,
-    pub profile: PermissionProfile,
+    pub resolved: Arc<Resolved>,
+    selection: Arc<Selection>,
+    workspaces: Workspaces,
     pub can_prompt: bool,
     pub policy: Arc<Policy>,
     pub http: reqwest::Client,
@@ -153,6 +158,7 @@ fn validate_approval(approval: &str) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
+    runtime_workspace_roots: Option<Vec<PathBuf>>,
     permission_profile: Option<String>,
     sandbox: Option<Sandbox>,
     sandbox_policy: Option<crate::permissions::SandboxPolicy>,
@@ -163,7 +169,7 @@ struct Change {
 impl Settings {
     // Compile against the original trusted permission table. In particular,
     // changing a profile must not reload credentials, MCP servers, or rules.
-    pub fn changed(&self, root: &Path, params: Value) -> Result<Self> {
+    pub fn changed(&self, home: &Path, root: &Path, params: Value) -> Result<Self> {
         let change: Change = serde_json::from_value(params)?;
         let selection = if let Some(policy) = change.sandbox_policy {
             ensure!(
@@ -182,10 +188,16 @@ impl Settings {
             None
         };
         let mut next = self.clone();
-        if let Some(selection) = selection {
-            next.profile = selection.profile;
-            next.public["sandbox"] = json!(selection.mode);
-            next.public["permissions"] = selection.summary;
+        if selection.is_some() || change.runtime_workspace_roots.is_some() {
+            if let Some(selection) = selection {
+                next.selection = Arc::new(selection);
+            }
+            if let Some(paths) = change.runtime_workspace_roots {
+                next.workspaces = Workspaces::new(root, home, Vec::new(), Some(paths))?;
+            }
+            next.resolved = Arc::new(next.selection.resolve(root, &next.workspaces)?);
+            next.public["sandbox"] = json!(next.selection.mode);
+            next.public["permissions"] = next.resolved.summary.clone();
         }
         if let Some(value) = change.approval {
             validate_approval(&value)?;
@@ -269,6 +281,8 @@ impl Settings {
         };
         let permissions =
             crate::permissions::load(&c, root, init.sandbox, init.permission_profile.as_deref())?;
+        let workspaces = Workspaces::new(root, home, init.add_dir, init.runtime_workspace_roots)?;
+        let resolved = Arc::new(permissions.resolve(root, &workspaces)?);
         let reviewer = match init.reviewer {
             Some(r) => r,
             None if c["approvals_reviewer"].is_null() => ApprovalsReviewer::User,
@@ -303,7 +317,7 @@ impl Settings {
             "verbosity":c["model_verbosity"], "web_search":c["web_search"],
             "personality":c["personality"], "reasoning_summary":c["model_reasoning_summary"],
             "reviewer":reviewer, "auto_review":{"policy":review_policy,"timeout_ms":review_timeout.unwrap_or(90000)},
-            "sandbox":permissions.mode, "approval":approval, "permissions":permissions.summary,
+            "sandbox":permissions.mode, "approval":approval, "permissions":resolved.summary,
             "skills":skills, "instructions":c["developer_instructions"], "compact_prompt":c["compact_prompt"],
             "model_context_window":c["model_context_window"], "model_auto_compact_token_limit":c["model_auto_compact_token_limit"],
             "project_doc_max_bytes":c["project_doc_max_bytes"], "project_doc_fallback_filenames":c["project_doc_fallback_filenames"],
@@ -332,7 +346,9 @@ impl Settings {
             mcp: Arc::new(mcp),
             endpoint: base_url,
             key_env,
-            profile: permissions.profile,
+            selection: Arc::new(permissions),
+            workspaces,
+            resolved,
             policy: Arc::new(rules(home)?),
             http,
             can_prompt: (init.interactive || automatic) && approval != "never",

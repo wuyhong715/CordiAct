@@ -148,6 +148,7 @@ jobs:
           /usr/bin/python3 tests/skills.py
           /usr/bin/python3 tests/configuration.py
           /usr/bin/python3 tests/permissions.py
+          /usr/bin/python3 tests/workspaces.py
           /usr/bin/python3 tests/commands.py
           /usr/bin/python3 tests/guardian.py
           /usr/bin/python3 tests/memories.py

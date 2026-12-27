@@ -85,7 +85,7 @@ impl Host {
                 req.method.as_str(),
                 "permissions/preview" | "permissions/select"
             ) {
-                let changed = current.changed(&self.root, params)?;
+                let changed = current.changed(&self.home, &self.root, params)?;
                 let res = changed.permission_settings();
                 if req.method == "permissions/select" {
                     *current = Arc::new(changed);
