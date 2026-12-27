@@ -151,6 +151,7 @@ jobs:
           /usr/bin/python3 tests/injections.py
           /usr/bin/python3 tests/app_server.py
           /usr/bin/python3 tests/accounts.py
+          /usr/bin/python3 tests/usage.py
           /usr/bin/python3 tests/review.py
           /usr/bin/python3 tests/file_search.py
           /usr/bin/python3 tests/skills.py

@@ -40,6 +40,7 @@ export { dynamicCatalog };
 export { background, terminate, clean } from "./tools/background.ts";
 export { timeline } from "./loop/activities.ts";
 export { injections } from "./loop/injection.ts";
+export { accountLimits, statusLimits } from "./loop/rate-limits.ts";
 export { proposalParts } from "./loop/proposal.ts";
 export { collaborationModes } from "./loop/collaboration.ts";
 export { mcpPages, mcpCatalog, mcpAllowed } from "./tools/mcp-catalog.ts";

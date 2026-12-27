@@ -1,6 +1,7 @@
 // Adapted from OpenAI Codex 0.180.0 memories/write/src/start.rs and
 // ext/memories/src/{extension,prompts}.rs (Apache-2.0).
 import type { SessionState } from "../turn.ts";
+import { memoryQuota } from "../loop/rate-limits.ts";
 import { phaseOne } from "./extract.ts";
 import { phaseTwo } from "./consolidate.ts";
 import { render, template, type Pipeline } from "./model.ts";
@@ -81,6 +82,23 @@ export async function startMemories(
     // transition. Finish one pass before claiming the same sessions again.
     const run = async () => {
       if (!c.generate_memories) return;
+      if (identity.chatgpt) {
+        try {
+          if (
+            !(await memoryQuota(
+              state.system,
+              c.min_rate_limit_remaining_percent,
+              ctrl.signal,
+            ))
+          ) {
+            state.interaction.notice("账户剩余额度不足，已跳过本次记忆整理。");
+            return;
+          }
+        } catch {
+          // Session closed during the account read.
+          return;
+        }
+      }
       for (const workspace of opened) {
         if (ctrl.signal.aborted) return;
         try {

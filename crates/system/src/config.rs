@@ -46,6 +46,7 @@ pub struct Settings {
     pub public: Value,
     pub endpoint: Option<String>,
     pub key_env: Option<String>,
+    pub usage: Option<(String, String)>,
     pub retries: u64,
     pub idle_ms: u64,
     pub resolved: Arc<Resolved>,
@@ -102,6 +103,10 @@ fn rules(home: &Path) -> Result<Policy> {
 }
 
 pub fn endpoint(url: &str) -> Result<String> {
+    Ok(provider_url(url)?.as_str().trim_end_matches('/').to_owned())
+}
+
+fn provider_url(url: &str) -> Result<Url> {
     let parsed = Url::parse(url).context("invalid model provider base_url")?;
     let local = match parsed.host() {
         Some(Host::Ipv4(addr)) => addr.is_loopback(),
@@ -121,7 +126,7 @@ pub fn endpoint(url: &str) -> Result<String> {
             && parsed.fragment().is_none(),
         "invalid provider URL"
     );
-    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+    Ok(parsed)
 }
 
 // Match core/src/config/mod.rs for profiles without an older memories root.
@@ -328,6 +333,18 @@ impl Settings {
             }
             (Some(url), key)
         };
+        let usage = match (&base_url, &p["usage_url"]) {
+            (_, Value::Null) => None,
+            (Some(base), Value::String(raw)) => {
+                let url = provider_url(raw)?;
+                ensure!(
+                    url.origin() == Url::parse(base)?.origin(),
+                    "usage_url must have the same origin as the model provider"
+                );
+                Some((url.into(), p["name"].as_str().unwrap_or(name).to_owned()))
+            }
+            _ => anyhow::bail!("invalid provider usage_url"),
+        };
         let permissions =
             crate::permissions::load(&c, root, init.sandbox, init.permission_profile.as_deref())?;
         let workspaces = Workspaces::new(root, home, init.add_dir, init.runtime_workspace_roots)?;
@@ -408,6 +425,7 @@ impl Settings {
             mcp: Arc::new(mcp),
             endpoint: base_url,
             key_env,
+            usage,
             selection: Arc::new(permissions),
             workspaces,
             resolved,

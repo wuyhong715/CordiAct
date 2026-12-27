@@ -23,6 +23,7 @@ cordiact (Rust 启动器)
 | `app-server/src/config_manager_service.rs`、`config/src/fingerprint.rs` | [configuration.ts](../packages/cli/src/server/configuration.ts)、[config](../crates/system/src/config) | 复用上游版本计算与配置类型，移植 TOML 选择器、合并、冲突和原子更新。TS 提供编辑器配置视图 |
 | `protocol/src/dynamic_tools.rs`、`app-server/src/dynamic_tools.rs` | [dynamic.ts](../packages/agent/src/tools/dynamic.ts) | TS 规范化声明、客户端请求、回执、隔离临时线程及工具发现 |
 | `ext/skills/src`、`config/src/skills_config.rs` | [skills.ts](../packages/agent/src/loop/skills.ts)、[storage.rs](../crates/system/src/storage.rs) | TS 按受信任范围发现本地技能，处理点名与上下文。Rust 原子写入技能开关 |
+| `app-server/src/request_processors/account_processor.rs`、`memories/write/src/guard.rs` | [usage.rs](../crates/system/src/api/usage.rs)、[rate-limits.ts](../packages/agent/src/loop/rate-limits.ts) | Rust 读取账户或服务用量，TS 选择额度、转换通知、判断记忆任务是否启动 |
 | `memories/write/src`、`ext/memories/src`、`state/src/runtime/memories` | [memories](../packages/agent/src/memories) | TS 管理开关、提取、私有合并会话、SQLite、工具和上下文。Rust 复用配置默认值、脱敏和文件锁 |
 | `core/src/tasks/review.rs`、`prompts/src/review_request.rs`、`protocol/src/review_format.rs` | [review.ts](../packages/agent/src/loop/review.ts) | 从发布树提取审查模板。TS 选择目标、隔离上下文、解析结果并将用户可见意见写回父会话 |
 | `core/src/guardian/recorded_tool_call.rs`、`core/src/mcp_tool_call/recorded.rs` | [recorded-review.ts](../packages/agent/src/loop/recorded-review.ts) | TS 使用独立上下文评估已记录的命令、补丁、权限或 MCP 调用，不执行或缓存授权 |
@@ -100,7 +101,8 @@ cordiact (Rust 启动器)
 34. `tests/features.py` 对照官方开关状态、线程覆盖、紧凑分页、配置写入与清除，检查保留嵌套设置和隐藏自定义指令。
 35. `tests/install.py` 安装离线包后直接运行其中的 TypeScript 插件，给随附的 Python 示例补测试、验证失败、修改实现并确认两项测试通过。重启后读取同一会话，再检查篡改分卷和卸载保护。
 36. `tests/guest_bridge.py` 在 ARM64 Debian 13 容器中用原版 CordiHost 客户端连接模拟 Android 端，验证标准 MCP 工具发现、调用审批和范围限制。参阅[来宾指南](CORDIHOST.md)。
-37. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+37. `tests/usage.py` 对照月度美元用量、无限额方案、SSE 和 WebSocket 额度通知。检查终端手动刷新、认证、拒绝跨源与重定向、无效金额和通知退订。`rate-limits.test.ts` 覆盖记忆提取启动的额度边界。
+38. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
@@ -117,7 +119,8 @@ cordiact (Rust 启动器)
 - 支持 HTTP Responses 和 WebSocket。WebSocket 仅在同一连接、相同采样选项及完整前缀一致时使用 `previous_response_id`。未启用原版的预热请求、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
 - MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、专用身份验证提示或动态 HTTP 请求头助手。使用协议 `2025-06-18`，同一连接中存在多次并行工具调用时拒绝无法定位来源的提问。子代理共享工作区，v2 可多层派生，v1 受 `agents.max_depth` 限制。子代理记录只在当前进程内存中存在，总数上限为 64。消息使用明文的本地记录，尚未移植加密代理消息、V3 和跨进程唤醒。目标用量按本线程的未缓存输入和输出统计。
 - 自动审核默认关闭，需要明确启用。实现本地同步审核，尚未接入托管策略、影子评估、历史检索、异步 Guardian v2/v3 与在线可用性目录。ChatGPT 使用发布版的审核模型目录，其他提供方使用当前模型开启独立会话。审核证据限制在近期的文本记录，读取工具最多连续采样八次，严格解析单个 JSON 判断。审批和用户请求的输入可能分别产生用量。
-- 记忆采用每个工作目录和提供方各自的 SQLite 基线及受限虚拟文件工具。暂未接入后台额度查询、全局跨项目检索和记忆引用的完整界面。详见[记忆说明](MEMORIES.md)。
+- 账户额度只读。自定义 `usage_url` 要求与模型服务同源，不跟随重定向。内置服务仅对普通 ChatGPT 登录查询，未接入其他专用部署、重置积分明细与兑换、Luna Reserve 或增购提示。
+- 记忆采用每个工作目录和提供方各自的 SQLite 基线及受限虚拟文件工具。生成前按发布版阈值检查 ChatGPT 额度。暂未接入全局跨项目检索和记忆引用的完整界面。详见[记忆说明](MEMORIES.md)。
 - Code Mode 的虚拟机、内存上限、计时与原版不同。工具调用通过结构化消息回到同一个 TS 路由器，模型代码无法直接访问 Node 运行时。支持的工具与能力按本机注册内容生成。
 - 只在完整响应后分派工具。断流不会执行待确认的文件改动。恢复时给未完成的调用补中断回执。自定义会话元数据保存在自己的日志目录，不原地升级原版或历史版本的会话库。
 - 现有的 CordiHost 专用 SiWC、图形工作台、自研长期记忆、独立模型审批和团队插件保存在 [历史分支](https://github.com/wuyhong715/CordiAct/tree/history/cordiact-alpha3)。这些功能的迁移须排在官方行为兼容工作之后。

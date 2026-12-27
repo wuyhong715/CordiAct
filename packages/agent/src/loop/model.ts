@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/model_request.rs
 // and core/src/session/turn.rs::try_run_sampling_request (Apache-2.0).
+import { observeLimits } from "./rate-limits.ts";
 import { ProposalStream } from "./proposal.ts";
 import { assets } from "../assets.ts";
 import { randomUUIDv7 } from "node:crypto";
@@ -165,6 +166,9 @@ export async function sample(
         turn.signal,
         (event) => {
           switch (event.type) {
+            case "limits":
+              observeLimits(turn.state, event.snapshot);
+              break;
             case "added":
               if (event.kind === "message") {
                 messageId = event.id ?? undefined;

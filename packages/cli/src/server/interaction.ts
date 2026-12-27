@@ -178,6 +178,11 @@ export class ThreadUI implements Interaction {
       completedAtMs,
     });
   }
+  rateLimits(
+    rateLimits: import("@codex-v2/RateLimitSnapshot").RateLimitSnapshot,
+  ) {
+    this.rpc.notify("account/rateLimits/updated", { rateLimits });
+  }
   summary(event: import("@cordiact/agent").SummaryEvent) {
     if (!this.active) return;
     const id = event.id;

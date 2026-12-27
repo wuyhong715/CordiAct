@@ -29,6 +29,7 @@ import { agentListing } from "./tui/agents.ts";
 import { terminalInput } from "./elicitation.ts";
 import type { McpInput } from "@cordiact/agent";
 import { gitDiff } from "./git-diff.ts";
+import { usageLines } from "./usage.ts";
 
 export { line, safe } from "./sanitize.ts";
 const slash = [
@@ -77,7 +78,7 @@ export const hints = [
   ["/cd [目录]", "切换工作目录，已保存的对话将在目标目录分叉"],
   ["/usage", "查看本次会话用量"],
   ["/model [名称]", "查看或切换模型"],
-  ["/status", "会话、模型与权限"],
+  ["/status", "会话、模型、权限与额度"],
   ["/permissions [档案]", "查看或切换沙盒权限"],
   ["/approve [方式]", "人工审批、独立模型审核或审批策略"],
   ["/review [要求]", "审查当前改动，也可用 --base 或 --commit"],
@@ -776,7 +777,10 @@ export class Terminal implements Interaction {
       }
       case "/status":
         this.notice(
-          `  ${agent.id}\n  ${options.model} · ${c.provider}\n  ${c.permissions?.active?.id ?? c.sandbox} · ${c.approval} · ${c.reviewer ?? "user"}\n  ${c.root}`,
+          [
+            `  ${agent.id}\n  ${options.model} · ${c.provider}\n  ${c.permissions?.active?.id ?? c.sandbox} · ${c.approval} · ${c.reviewer ?? "user"}\n  ${c.root}`,
+            ...(await usageLines(agent, signal)),
+          ].join("\n"),
         );
         break;
       case "/plan":

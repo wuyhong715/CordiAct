@@ -72,6 +72,8 @@ cordiact -C "$project" -s workspace-write -a on-request \
 | 选择较早的一轮对话并重新编辑 | 空输入时连按两次 Esc |
 | 退出 | 空输入时 Ctrl+D 或 `/exit` |
 
+输入 `/usage` 查看本次会话的令牌用量。`/status` 还会显示模型、权限和服务返回的额度窗口。使用 ChatGPT 登录或配置了 `usage_url` 时，`/status` 会向对应服务刷新额度，最多等待 5 秒，不发送对话或发起模型回合。刷新失败时会注明是否使用本次会话的旧数据。
+
 用 `/side 问题` 或 `/btw 问题` 开启临时旁聊。也可只输入命令，稍后再提问。旁聊会把主会话历史交给模型作参考，不继承子代理、目标、临时授权和后台终端。输入 `/back` 或在空输入框按 Ctrl+D 返回主会话。旁聊不写入会话日志、长期记忆或 `-o` 文件，但仍会调用模型。两个会话共用工作目录，旁聊中执行的文件修改不会自动撤销。
 
 输入 `/recap` 可让当前模型回顾近期进展。它最多取最近 8 轮已回答的可见对话和之后尚未回答的请求，不附带工具输出、图片、项目指令或记忆。回顾在临时会话里生成，不改写原历史，也不会传给下一轮。该命令会产生单独的模型用量，全屏模式下可按 Esc 取消。需要缩短后续请求中的上下文时用 `/compact`。
@@ -137,10 +139,13 @@ name = "Local Responses"
 base_url = "http://127.0.0.1:8080/v1"
 wire_api = "responses"
 # env_key = "LOCAL_MODEL_API_KEY"
+# usage_url = "http://127.0.0.1:8080/v1/usage"
 
 [projects."/home/me/project"]
 trust_level = "trusted"
 ```
+
+`usage_url` 仅适用于提供 Codex 月度美元用量接口的服务。请填写完整地址，协议、主机和端口需与 `base_url` 相同，仅回环地址允许 HTTP。查询只使用该服务显式指定的 `env_key`，不跟随重定向。
 
 本地服务不会自动获得 OpenAI 登录凭据。受信任项目会读取从仓库根到工作目录的 `AGENTS.override.md` 或 `AGENTS.md`，以及 `.agents/skills/*/SKILL.md` 的技能目录。子目录可沿用最近 Git 仓库的信任设置，显式目录配置优先。用户规则文件放在 `rules/*.rules`。配置项覆盖范围见 [移植记录](docs/PORTING.md)。
 

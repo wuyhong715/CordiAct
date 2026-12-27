@@ -138,6 +138,9 @@ export interface Interaction {
   ): void;
   elicit?(request: McpInput, signal: AbortSignal): Promise<Dict | undefined>;
   diff?(value: string): void;
+  rateLimits?(
+    limits: import("@codex-v2/RateLimitSnapshot").RateLimitSnapshot,
+  ): void;
   summary?(event: SummaryEvent): void;
   plan?(event: ProposedPlanEvent): void;
   dynamic?(
@@ -338,6 +341,7 @@ export interface SessionOptions {
   serviceTier?: string;
 }
 export type StreamEvent =
+  | { type: "limits"; snapshot: import("./loop/rate-limits.ts").WireLimits }
   | { type: "created"; id: string }
   | { type: "model"; model: string }
   | { type: "added"; kind: string; id?: string | null; phase?: string | null }

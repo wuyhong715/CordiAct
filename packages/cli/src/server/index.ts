@@ -401,6 +401,16 @@ class Server {
         return answer(models(p));
       case "account/read":
         return this.accounts.read(p);
+      case "account/rateLimits/read": {
+        const session =
+          p.threadId == null ? null : this.sessions.get(string(p.threadId));
+        if (session === undefined) throw new RpcError(-32600, "unknown thread");
+        return this.accounts.limits(
+          p,
+          session?.system ?? this.system,
+          session?.agent.state.settings.provider ?? this.settings.provider,
+        );
+      }
       case "account/login/start":
         return this.accounts.start(p);
       case "account/login/cancel":

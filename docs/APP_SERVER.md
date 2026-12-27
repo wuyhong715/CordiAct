@@ -122,6 +122,16 @@
 
 `account/read` 返回当前账号和 `requiresOpenaiAuth`。自定义提供方的 `account` 和 `userId` 均为空。ChatGPT 账号支持 `refreshToken: true`。任何客户端都不应记录认证参数、回调链接或设备码。
 
+使用 `account/rateLimits/read` 单独查询额度。省略 `threadId` 时按服务启动配置选择提供方，传入时须是已加载的线程。查询不产生模型回合。
+
+```json
+{"id":21,"method":"account/rateLimits/read","params":{"threadId":"THREAD_ID","excludeResetCreditDetails":true}}
+```
+
+主额度在 `rateLimits`，全部额度在 `rateLimitsByLimitId`，各时间窗口的 `usedPercent` 表示已经使用的整数百分比。服务可能只提供月度 `individualLimit`。模型流也会发送 `account/rateLimits/updated` 通知，每次只包含一个 `rateLimits` 快照。按 `limitId` 区分，字段可能为空。支持通过初始化选项关闭通知，独立查询仍然可用。
+
+ChatGPT 后端可提供重置积分数量，暂不查询逐条积分、兑换积分或启用 Luna Reserve。自定义提供方需要同源的 `usage_url`，缺少配置时返回 `-32600` 和 `data.reason: "usageUnavailable"`。仅有 OpenAI API Key 时不查询 ChatGPT 账户。请勿把返回的账户信息写入模型历史。
+
 - 用 `account/login/start` 传入 `type: "chatgpt"`，客户端在浏览器中打开返回的 `authUrl`。无浏览器环境可用 `type: "chatgptDeviceCode"`，向用户展示返回的 `verificationUrl` 和 `userCode`。两种请求都返回 `loginId`。
 - 用 `account/login/cancel` 携带 `loginId` 取消。客户端断开连接同样会终止待处理登录。最多等待十分钟。
 - `type: "apiKey"` 需要随请求传入 `apiKey`。成功后 `account/login/completed` 的 `loginId` 为空。收到 `account/updated` 后可重新查询状态。退出使用 `account/logout`。环境变量提供的密钥须在启动进程的环境里移除。
@@ -215,6 +225,7 @@
 | 方案交接 | 实验接口 `thread/prepareApprovedPlan`，`item/plan/delta` 与 `plan` 条目 |
 | 协作模式 | 实验接口 `collaborationMode/list`，`turn/start` 与 `thread/settings/update` 的 `collaborationMode` |
 | 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |
+| 额度 | `account/rateLimits/read`、`account/rateLimits/updated`（通知） |
 | 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout` |
 | 后台终端 | `thread/backgroundTerminals/list`、`thread/backgroundTerminals/terminate`、`thread/backgroundTerminals/clean`（实验） |
 | 用户命令 | `thread/shellCommand`，客户端须确认沙盒外执行 |

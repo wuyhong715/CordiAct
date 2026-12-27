@@ -102,6 +102,7 @@ impl Host {
             method @ ("config/mcp" | "config/trust" | "config/skill" | "config/batch") => {
                 storage::edit(&self.home, &self.root, method, params)
             }
+            "account/limits" => api::usage::read(&self.home, config).await,
             "memory/scope" => api::memory_scope(&self.home, config).await,
             "redact" => {
                 let values: Vec<String> = serde_json::from_value(params)?;

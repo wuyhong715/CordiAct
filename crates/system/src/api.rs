@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/cli/src/login.rs and
 // codex-rs/codex-api/src/endpoint/responses.rs (Apache-2.0).
+pub(super) mod usage;
 use crate::{Host, Reply, config::Settings, websocket};
 use anyhow::{Context, Result, bail, ensure};
 use codex_api::{
@@ -266,6 +267,26 @@ pub(super) fn translate(err: ApiError) -> anyhow::Error {
     }
 }
 
+fn transport_provider(config: &Settings, base_url: String) -> Provider {
+    Provider {
+        name: config.public["provider"]
+            .as_str()
+            .unwrap_or("openai")
+            .into(),
+        base_url,
+        query_params: None,
+        headers: HeaderMap::new(),
+        retry: RetryConfig {
+            max_attempts: config.retries,
+            base_delay: Duration::from_millis(200),
+            retry_429: false,
+            retry_5xx: true,
+            retry_transport: true,
+        },
+        stream_idle_timeout: Duration::from_millis(config.idle_ms),
+    }
+}
+
 pub async fn stream(
     host: &Host,
     config: &Settings,
@@ -285,23 +306,7 @@ pub async fn stream(
         "invalid Responses request"
     );
     let (base_url, auth) = authorize(&host.home, config).await?;
-    let provider = Provider {
-        name: config.public["provider"]
-            .as_str()
-            .unwrap_or("openai")
-            .into(),
-        base_url,
-        query_params: None,
-        headers: HeaderMap::new(),
-        retry: RetryConfig {
-            max_attempts: config.retries,
-            base_delay: Duration::from_millis(200),
-            retry_429: false,
-            retry_5xx: true,
-            retry_transport: true,
-        },
-        stream_idle_timeout: Duration::from_millis(config.idle_ms),
-    };
+    let provider = transport_provider(config, base_url);
     let headers = response_headers(&body)?;
     if websocket {
         ensure!(
@@ -329,6 +334,9 @@ pub async fn stream(
 pub(super) async fn forward(mut stream: ResponseStream, reply: &Reply) -> Result<Value> {
     while let Some(event) = stream.next().await {
         let event = match event.map_err(translate)? {
+            ResponseEvent::RateLimits(snapshot) => {
+                json!({"type":"limits", "snapshot":snapshot})
+            }
             ResponseEvent::Created { response_id } => json!({"type":"created", "id":response_id}),
             ResponseEvent::ServerModel(model) => json!({"type":"model", "model":model}),
             ResponseEvent::OutputItemAdded(item) => {

@@ -6,8 +6,8 @@ import type { AccountLoginCompletedNotification } from "@codex-v2/AccountLoginCo
 import type { AccountUpdatedNotification } from "@codex-v2/AccountUpdatedNotification";
 import type { GetAccountResponse } from "@codex-v2/GetAccountResponse";
 import type { LoginAccountResponse } from "@codex-v2/LoginAccountResponse";
-import { string, type System, type Dict } from "@cordiact/agent";
-import { answer, type Connection } from "./connection.ts";
+import { string, accountLimits, type System, type Dict } from "@cordiact/agent";
+import { answer, RpcError, type Connection } from "./connection.ts";
 
 type Identity = Pick<GetAccountResponse, "account" | "userId">;
 type Challenge =
@@ -63,6 +63,37 @@ export class Accounts {
       requiresOpenaiAuth: this.#openai,
     };
     return answer({ ...result, workspaceRouting: null });
+  }
+
+  limits(p: Dict, system: System, provider: string) {
+    flag(p.excludeResetCreditDetails);
+    flag(p.supportsLunaReserve);
+    // Return the promise to the RPC dispatcher so a slow meter cannot block
+    // command termination, turn interrupts, or an account change.
+    return answer(
+      accountLimits(system).then((result) => {
+        switch (result.status) {
+          case "ok":
+            return result.response;
+          case "apiKey":
+            throw new RpcError(
+              -32600,
+              "chatgpt authentication required to read rate limits",
+            );
+          case "noAccount":
+            throw new RpcError(
+              -32600,
+              "codex account authentication required to read rate limits",
+            );
+          case "unavailable":
+            throw new RpcError(
+              -32600,
+              "usage is unavailable for model provider `" + provider + "`",
+              { reason: "usageUnavailable" },
+            );
+        }
+      }),
+    );
   }
 
   async #updated() {
