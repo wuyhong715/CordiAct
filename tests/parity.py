@@ -16,8 +16,6 @@ BIN = Path(os.environ.get("CORDIACT_BIN", ROOT / "target/debug")) / "cordiact"
 REFERENCE = Path(os.environ.get("CODEX_ORACLE", "/usr/local/bin/codex"))
 PATCH = "*** Begin Patch\n*** Add File: note.txt\n+Hello\n*** End Patch"
 COMMAND = "printf ported"
-VERSION = json.loads((ROOT / "upstream/codex/release.json").read_text())["version"]
-SCHEMA = json.loads((ROOT / "upstream/codex/tools.json").read_text())
 
 
 def code(script, call_id):
@@ -93,6 +91,8 @@ def run_case(binary, mode):
 class Parity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        VERSION = json.loads((ROOT / "upstream/codex/release.json").read_text())["version"]
+        cls.schema = json.loads((ROOT / "upstream/codex/tools.json").read_text())
         with Api(lambda *_: 500) as api:
             assert api.run(REFERENCE, "--version").stdout.strip() == "codex-cli "+VERSION
             assert api.run(BIN, "--version").stdout.strip().endswith("(Codex "+VERSION+" port)")
@@ -103,7 +103,7 @@ class Parity(unittest.TestCase):
         tools = reference.pop("tools")
         actual = current.pop("tools")
         self.assertEqual(reference, current)
-        self.assertEqual(tools, SCHEMA["code" if mode == "code" else "direct"])
+        self.assertEqual(tools, self.schema["code" if mode == "code" else "direct"])
         if mode == "code":
             # The port describes its actual interpreter and only its available tools.
             self.assertEqual([s["name"] for s in tools], [s["name"] for s in actual])

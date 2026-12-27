@@ -8,7 +8,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "node scripts/build.mjs",
-    "test": "vitest run --maxWorkers=1",
+    "test": "vitest run --maxWorkers=1 --dir packages",
     "format": "prettier --write 'packages/**/*.ts' 'examples/**/*.ts' 'scripts/*.mjs' --ignore-path .gitignore"
   },
   "devDependencies": {
