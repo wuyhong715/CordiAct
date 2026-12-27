@@ -278,6 +278,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
         items: turn.planItems,
       });
     await history.complete(turn.id, turn.last, turn.usage);
+    if (turn.diff?.latest) turn.ui.diff?.(turn.diff.latest);
     turn.emit({ type: "turn.completed", usage: turn.usage });
     return turn.last;
   } catch (e) {

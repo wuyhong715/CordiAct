@@ -103,6 +103,7 @@ export interface DisplayDetails {
   cwd?: string;
 }
 export interface Interaction {
+  diff?(value: string): void;
   dynamic?(
     request: import("@codex-v2/DynamicToolCallParams").DynamicToolCallParams,
     signal: AbortSignal,

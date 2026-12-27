@@ -22,6 +22,7 @@ import {
   errorText,
 } from "@cordiact/agent";
 import type { Args } from "./args.ts";
+import { gitDiff } from "./git-diff.ts";
 
 // Strip untrusted terminal control bytes, OSC, and bidirectional overrides even
 // when an escape sequence has been split across stream deltas.
@@ -153,6 +154,9 @@ export class Terminal implements Interaction {
   #break() {
     if (this.#partial) process.stderr.write("\n");
     this.#partial = false;
+  }
+  protected async showDiff(value: string) {
+    this.notice(value);
   }
   notice(s: string) {
     this.#break();
@@ -631,22 +635,12 @@ export class Terminal implements Interaction {
           this.notice(r.id + "  " + line(r.name ?? r.title ?? ""));
         break;
       case "/diff": {
-        const diff = await agent.state.system.call<{ output: string }>(
-          "process/exec",
-          {
-            argv: [
-              "/usr/bin/git",
-              "--no-pager",
-              "diff",
-              "--no-ext-diff",
-              "--no-textconv",
-              "HEAD",
-            ],
-            yield_time_ms: 10000,
-          },
-          signal,
-        );
-        this.notice(diff.output || "暂无已跟踪文件的改动");
+        const diff = await gitDiff(agent.state.system, signal);
+        if (diff) await this.showDiff(diff);
+        else
+          this.notice(
+            diff === null ? "当前目录不在 Git 工作区" : "工作区没有改动",
+          );
         break;
       }
       case "/compact":

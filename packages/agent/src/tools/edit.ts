@@ -2,6 +2,7 @@
 // apply_patch.rs, view_image.rs, plan.rs and plan_spec.rs (Apache-2.0).
 import { directSpec } from "../assets.ts";
 import { object, string } from "../types.ts";
+import type { Edit } from "../loop/diff.ts";
 import type { Turn } from "../turn.ts";
 import { functionSpec, type Definition } from "./router.ts";
 import type { Execution } from "./shell.ts";
@@ -47,6 +48,8 @@ export function editTools(turn: Turn): Definition[] {
           details,
         );
         let success = false;
+        let attempted = false;
+        let diff: string | undefined;
         try {
           const escalated = changes.some((c) => !c.writable);
           if (
@@ -67,18 +70,28 @@ export function editTools(turn: Turn): Definition[] {
           ) {
             throw Error("approval request failed");
           }
-          const result = await turn.system.call<Execution>(
+          attempted = true;
+          const result = await turn.system.call<
+            Execution & { delta: Edit[] | null }
+          >(
             "patch/apply",
-            { patch, escalated, grants: turn.permissions },
+            { patch, escalated, grants: turn.permissions, report: !!turn.diff },
             inv.signal,
           );
           success = result.exit_code === 0;
+          attempted = false;
+          diff = await turn.diff?.track(
+            result.delta,
+            details.changes,
+            inv.signal,
+          );
           return {
             output: `Exit code: ${result.exit_code}\nWall time: ${result.wall_time.toFixed(1)} seconds\nOutput:\n${result.output}`,
             value: {},
             failed: !success,
           };
         } finally {
+          if (attempted) diff = turn.diff?.invalidate();
           turn.item(
             "item.completed",
             {
@@ -88,6 +101,7 @@ export function editTools(turn: Turn): Definition[] {
             inv.callId,
             details,
           );
+          if (diff !== undefined) turn.ui.diff?.(diff);
         }
       },
     },

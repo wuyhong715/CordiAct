@@ -26,6 +26,7 @@ codex-http-client = { path = "../../.upstream/codex-rs/http-client" }
 codex-rmcp-client = { path = "../../.upstream/codex-rs/rmcp-client" }
 codex-secrets = { path = "../../.upstream/codex-rs/secrets" }
 sha2 = "0.10"
+similar = "2.7"
 codex-config = { path = "../../.upstream/codex-rs/config" }
 codex-exec-server = { path = "../../.upstream/codex-rs/exec-server" }
 codex-file-search = { path = "../../.upstream/codex-rs/file-search" }

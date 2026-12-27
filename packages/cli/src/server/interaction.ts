@@ -134,6 +134,14 @@ export class ThreadUI implements Interaction {
       completedAtMs,
     });
   }
+  diff(diff: string) {
+    if (!this.active) return;
+    this.rpc.notify("turn/diff/updated", {
+      threadId: this.id,
+      turnId: this.active.id,
+      diff,
+    } satisfies import("@codex-v2/TurnDiffUpdatedNotification").TurnDiffUpdatedNotification);
+  }
   delta(value: string, id?: string) {
     this.#answer = id ?? this.#answer ?? randomUUIDv7();
     this.#streamIds.add(this.#answer);

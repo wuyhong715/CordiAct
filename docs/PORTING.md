@@ -27,6 +27,8 @@ cordiact (Rust 启动器)
 | `ext/guardian-reviewer/src`、`core/src/guardian`、`prompts/templates/guardian` | [guardian.ts](../packages/agent/src/loop/guardian.ts) | 同步独立审核，使用官方策略、结构化输出、只读工具和拒绝计数。Rust 对权限取只读交集 |
 | `core/src/config/{permissions,permission_path}.rs`、`sandboxing/src/policy_transforms.rs`、`core/src/tools/handlers/request_permissions.rs` | [permissions](../crates/system/src/permissions)、[permissions.ts](../packages/agent/src/tools/permissions.ts) | Linux 权限编译和授权交集复用上游逻辑。TS 独立处理审批、单命令、回合与会话期限 |
 | `cli/src/debug_sandbox.rs`、`app-server/src/command_exec.rs` | [command.rs](../crates/system/src/command.rs)、[command.ts](../packages/cli/src/command.ts) | 沙盒命令、二进制输入、独立输出流、PTY 和超时控制 |
+| `core/src/turn_diff_tracker.rs`、`core/src/tools/events.rs` | [diff.ts](../packages/agent/src/loop/diff.ts)、[patch.rs](../crates/system/src/patch.rs) | TS 按提交顺序跟踪净改动、连续移动和撤销。Rust 从沙盒内的 `AppliedPatchDelta` 取得文本，复用 `similar` 计算差异 |
+| `tui/src/get_git_diff.rs` | [git-diff.ts](../packages/cli/src/git-diff.ts)、[diff-pager.ts](../packages/cli/src/tui/diff-pager.ts) | 当前沙盒内查看暂存、工作树和未跟踪文件。只读本地 Git 数据，禁用外部差异程序、可执行过滤器和延迟抓取 |
 | `arg0`、`linux-sandbox`、`sandboxing`、`utils/pty`、`apply-patch`、`execpolicy` | [process.rs](../crates/system/src/process.rs) | 原始 crate 加边界适配，固定启动工作区 |
 | `login`、`codex-api`、`http-client` | [api.rs](../crates/system/src/api.rs) | 复用登录、HTTP、SSE 和事件解码 |
 | `core/src/client.rs`、`codex-api` | [websocket.rs](../crates/system/src/websocket.rs)、[model.ts](../packages/agent/src/loop/model.ts) | TS 比对请求参数、上下文与已完成输出。Rust 核对账号绑定和连接后只发送新增输入。握手失败回退到 HTTP |
@@ -60,11 +62,13 @@ cordiact (Rust 启动器)
 13. `tests/configuration.py` 对照配置来源、版本冲突、覆写、合并、删除和错误码。另测两台客户端写入、注释保留、权限隔离和局部刷新。
 14. `tests/workspaces.py` 对照 CLI 附加目录和编辑器工作区替换，验证跨目录命令与补丁、元数据保护和权限收回。
 15. `tests/dynamic_tools.py` 核对动态工具事件、回执和显式隔离指令，覆盖恢复、取消、延迟发现、Code Mode 和无效输入。
-16. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+16. `tests/diffs.py` 对照应用结果、回合累计差异与撤销，另测大补丁、敏感上下文隔离和部分写入。`tests/tui.py` 使用 PTY 测试 `/diff` 翻页与过滤器处理。
+17. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 
 - 本次是逐步移植的第一条可执行基线。命令行和 JSONL 优先覆盖日常编码流程。尚未覆盖全部斜杠命令、Vim 编辑模式、图像粘贴、所有编辑器接口、远程环境和后台任务。已支持的 v2 方法见[本地协议](APP_SERVER.md)。
+- 文件改动通知在开始时显示原始提议的补丁段，完成时使用实际文本差异。终端 `/diff` 的暂存和工作区预览各限制在 4 MiB，最多比较 256 个未跟踪文件，遇到截断会提示。
 - 本地技能限定为普通文件，拒绝符号链接。每个技能根目录最多遍历 1,024 个目录、6 层，最多发现 256 个有效技能，点名读入前 8,000 字节。暂不加载云端目录、插件市场和随原版安装的系统技能。
 - 支持 HTTP Responses 和 WebSocket。WebSocket 仅在同一连接、相同采样选项及完整前缀一致时使用 `previous_response_id`。未启用原版的预热请求、Responses Lite 专有优化、Hosted Tools 全集和全部商业账户策略。自定义模型服务使用独立的 `env_key`。登录使用 CordiAct 的私有目录。
 - MCP 使用用户选择的私有配置。尚未提供完整的 MCP OAuth 登录、交互式 elicitation 或动态 HTTP 请求头助手。子代理共享工作区，当前仅主线程可创建子线程，子线程状态随进程结束。目标用量按本线程的未缓存输入和输出统计。

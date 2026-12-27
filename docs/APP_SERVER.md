@@ -34,6 +34,12 @@
 
 规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
 
+## 文件差异
+
+`item/started` 的 `fileChange` 展示提议的改动。应用补丁后，`item/completed` 按文件报告状态与改动。编辑器可用 `turn/diff/updated` 接收当前回合的完整统一差异，按 `threadId` 和 `turnId` **替换**上一次显示的文本。收到空字符串时清除预览。成功回合结束前可能再次收到最后一份非空差异。
+
+这一视图只跟踪补丁程序实际完成的文本编辑。普通命令、用户和其他工具直接写入的文件不自动计入。内容来源是沙盒内的应用结果，含有文件原文，编辑器应当按工作区内容保护。单次改动报告超过 8 MiB、回合中跟踪的文本或差异超过 16 MiB、或无法确认完整结果时停止显示本回合的汇总，避免显示错误结果。中断后请检查工作区状态。
+
 ## 账号与登录
 
 `account/read` 返回当前账号和 `requiresOpenaiAuth`。自定义提供方的 `account` 和 `userId` 均为空。ChatGPT 账号支持 `refreshToken: true`。任何客户端都不应记录认证参数、回调链接或设备码。
@@ -89,6 +95,7 @@
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
 | 历史与归档 | `thread/items/list`、`thread/name/set`、`thread/revert`、`thread/archive`、`thread/unarchive` |
 | 生成与补充指令 | `turn/start`、`turn/steer`、`turn/interrupt`、`thread/compact/start` |
+| 文件改动 | `turn/diff/updated`、`item/fileChange/requestApproval` |
 | 代码审查 | `review/start`，支持 `inline` |
 | 目标 | `thread/goal/get`、`thread/goal/set`、`thread/goal/clear` |
 

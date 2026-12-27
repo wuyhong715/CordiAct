@@ -282,6 +282,57 @@ class Terminal(unittest.TestCase):
             self.assertIn("<action>review</action>", "".join(users(api.requests[1])))
             ui.exit()
 
+    def test_diff_pager_resize_navigation_and_close(self):
+        with Api(reply) as api:
+            (api.ws/"base.txt").write_text("line 1\n")
+            subprocess.run(["git","add","base.txt"],cwd=api.ws,env=api.env,check=True)
+            (api.ws/"base.txt").write_text("line 2\n")
+            (api.ws/"文件 tag.txt").write_text("hi\n"+"\n".join("more "+str(i) for i in range(30))+"\nend\n")
+            with Tty(api) as ui:
+                ui.expect("开始编程对话")
+                ui.send("/diff\r")
+                ui.expect("工作区差异")
+                ui.expect("已暂存")
+                ui.expect("未暂存与未跟踪")
+                ui.send("n")
+                ui.expect("文件 tag.txt")
+                ui.size(65,14)
+                ui.send("G")
+                ui.expect("+end")
+                ui.send("g")
+                ui.expect("已暂存")
+                ui.send("\x1b")
+                ui.expect("默认模式")
+                ui.exit()
+            self.assertFalse(api.requests)
+
+    def test_inline_diff_from_subdir_is_local_and_ignores_filters(self):
+        with Api(reply) as api:
+            sub=api.ws/"sub"
+            sub.mkdir()
+            (api.ws/"test.txt").write_text("before\n")
+            (api.ws/".gitignore").write_text("excluded\n")
+            (api.ws/"excluded").write_text("ignored-marker\n")
+            def git(*args):
+                subprocess.run(["git",*args],cwd=api.ws,env=api.env,check=True)
+            git("add","test.txt",".gitignore")
+            git("config","filter.normalize.clean","sed s/ORIGINAL/FILTERED/g")
+            (api.ws/".gitattributes").write_text("*.txt filter=normalize\n")
+            (api.ws/"test.txt").write_text("ORIGINAL\n")
+            (api.ws/"-name with space.txt").write_text("untracked-marker\n")
+            with Tty(api,"--no-alt-screen","-C",str(sub)) as ui:
+                ui.expect("›")
+                ui.send("/diff\r")
+                ui.expect("已暂存")
+                ui.expect("+ORIGINAL")
+                ui.expect("untracked-marker")
+                ui.expect("›")
+                self.assertNotIn(b"ignored-marker",ui.raw)
+                self.assertNotIn(b"FILTERED",ui.raw)
+                ui.send("/exit\r")
+                self.assertEqual(ui.proc.wait(timeout=8),0)
+            self.assertFalse(api.requests)
+
     def test_no_alt_screen(self):
         with Api(reply) as api,Tty(api,"--no-alt-screen") as ui:
             ui.expect("›")

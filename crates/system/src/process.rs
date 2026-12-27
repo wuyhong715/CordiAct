@@ -6,7 +6,7 @@ use crate::{
     permissions::{effective, uri},
 };
 use anyhow::{Context, Result, bail, ensure};
-use codex_apply_patch::{CODEX_CORE_APPLY_PATCH_ARG1, Hunk, parse_patch};
+use codex_apply_patch::{Hunk, parse_patch};
 use codex_execpolicy::Decision;
 use codex_protocol::{
     config_types::WindowsSandboxLevel,
@@ -206,6 +206,10 @@ impl Running {
     }
 
     async fn poll(&mut self, ms: u64) -> Result<Value> {
+        self.poll_with_limit(ms, MAX_OUTPUT).await
+    }
+
+    async fn poll_with_limit(&mut self, ms: u64, limit: usize) -> Result<Value> {
         let started = Instant::now();
         let mut deadline = started + Duration::from_millis(ms.clamp(1, 3_600_000));
         let mut output = Vec::<u8>::new();
@@ -230,13 +234,13 @@ impl Running {
             };
             if let Some(bytes) = part {
                 count = count.saturating_add(bytes.len());
-                let keep = bytes.len().min(MAX_OUTPUT.saturating_sub(output.len()));
+                let keep = bytes.len().min(limit.saturating_sub(output.len()));
                 output.extend_from_slice(&bytes[..keep]);
             }
         }
         let mut text = String::from_utf8_lossy(&output).into_owned();
-        if count > MAX_OUTPUT {
-            text.push_str(&format!("\n[{} bytes truncated]", count - MAX_OUTPUT));
+        if count > limit {
+            text.push_str(&format!("\n[{} bytes truncated]", count - limit));
         }
         Ok(json!({"output":text,"bytes":count,"exit_code":self.code,
             "wall_time":started.elapsed().as_secs_f64()}))
@@ -411,15 +415,37 @@ pub async fn apply(host: &Host, config: &Settings, params: Value) -> Result<Valu
             "patch outside writable roots"
         );
     }
-    let argv = vec![
-        exe.to_string_lossy().to_string(),
-        CODEX_CORE_APPLY_PATCH_ARG1.into(),
-        text.into(),
-    ];
-    let mut task = Running::new(spawn(host, profile, &host.root, argv, false).await?, false);
-    let result = task.poll(120_000).await?;
+    let mut argv = vec![exe.to_string_lossy().to_string(), crate::patch::ARG.into()];
+    if params["report"] == true {
+        argv.push("--report".into());
+    }
+    let child = launch(host, profile, &host.root, argv, false, true, HashMap::new()).await?;
+    child
+        .session
+        .writer_sender()
+        .try_send(text.as_bytes().to_vec())
+        .map_err(|_| anyhow::anyhow!("patch input unavailable"))?;
+    child.session.close_stdin();
+    let mut task = Running::new(child, false);
+    let result = task
+        .poll_with_limit(120_000, crate::patch::REPORT_LIMIT)
+        .await?;
     ensure!(task.code.is_some(), "patch timed out");
-    Ok(result)
+    // The helper's raw stream can contain private file contents. Only forward
+    // a validated report. Do not echo malformed frames into a model receipt.
+    ensure!(task.code == Some(0), "sandboxed patch helper failed");
+    let mut report: Value = serde_json::from_str(result["output"].as_str().unwrap_or_default())
+        .map_err(|_| {
+            anyhow::anyhow!("patch report unavailable, check workspace before retrying")
+        })?;
+    let ok = report["ok"].as_bool().context("missing patch status")?;
+    let length = report["output"]
+        .as_str()
+        .context("missing patch output")?
+        .len();
+    Ok(json!({"output":report["output"].take(), "bytes":length,
+        "exit_code": if ok {0} else {1}, "wall_time":result["wall_time"],
+        "delta":report["delta"].take()}))
 }
 
 pub async fn image(host: &Host, config: &Settings, params: Value) -> Result<Value> {

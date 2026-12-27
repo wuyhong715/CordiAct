@@ -4,6 +4,7 @@ mod api;
 mod command;
 mod config;
 mod mcp;
+mod patch;
 mod permissions;
 mod process;
 mod search;
@@ -125,6 +126,7 @@ impl Host {
             "process/write" => self.processes.write(params).await,
             "process/close" => self.processes.close(params).await,
             "permissions/intersect" => permissions::intersect(self, config, params),
+            "text/diff" => patch::lines(params).await,
             "patch/parse" => process::changes(self, config, params),
             "patch/apply" => process::apply(self, config, params).await,
             "image/read" => process::image(self, config, params).await,
@@ -213,5 +215,9 @@ async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == patch::ARG) {
+        return patch::child(args.next().is_some_and(|a| a == "--report"));
+    }
     codex_arg0::arg0_dispatch_or_else(serve)
 }

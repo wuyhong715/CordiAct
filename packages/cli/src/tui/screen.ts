@@ -20,6 +20,7 @@ import { Terminal, safe, line, hints } from "../terminal.ts";
 import type { Args } from "../args.ts";
 import { Mentions } from "./mentions.ts";
 import { Composer } from "./composer.ts";
+import { DiffPager } from "./diff-pager.ts";
 import { Keys, type Key } from "./keys.ts";
 import { render, inputColumns, type Block, type Picker } from "./frame.ts";
 
@@ -70,6 +71,8 @@ export class Screen extends Terminal {
   #oldRaw = false;
   #nextInput?: (s?: string) => void;
   #dialog?: Dialog;
+  #viewer?: { pager: DiffPager; done: () => void };
+  #readingDiff?: AbortController;
   #questions = Promise.resolve();
   #popupIndex = 0;
   #dismissed = false;
@@ -102,6 +105,8 @@ export class Screen extends Terminal {
     this.#running?.();
     this.#nextInput?.();
     this.#dialog?.done();
+    this.#viewer?.done();
+    this.#readingDiff?.abort();
   };
   #resize = () => {
     this.#lastFrames = [];
@@ -259,49 +264,51 @@ export class Screen extends Terminal {
     const data = [tokens ? tokens.toLocaleString() + " tokens" : "", remaining]
       .filter(Boolean)
       .join("  ·  ");
-    const frame = render({
-      columns,
-      rows,
-      color: this.color,
-      title:
-        "CordiAct" +
-        (c && columns > 50
-          ? "  /  " + (agent?.history.meta.name || basename(c.root) || "/")
-          : ""),
-      directory: c?.root ?? this.args.root,
-      policy: c
-        ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
-          " · " +
-          (c.approval !== "never" && c.reviewer === "auto_review"
-            ? "独立审核"
-            : c.approval)
-        : "",
-      model,
-      feed: this.#feed,
-      composer: dialog?.editor ?? this.#draft,
-      status,
-      info: dialog ? "" : data,
-      footer: dialog
-        ? "Enter 确认   Esc 取消"
-        : picker
-          ? picker.source === "mention"
-            ? "↑↓ 选择   Enter / Tab 插入   Esc 关闭"
-            : "↑↓ 选择   Tab 补全   Enter 使用   Esc 关闭"
+    const frame =
+      this.#viewer?.pager.render(columns, rows, this.color) ??
+      render({
+        columns,
+        rows,
+        color: this.color,
+        title:
+          "CordiAct" +
+          (c && columns > 50
+            ? "  /  " + (agent?.history.meta.name || basename(c.root) || "/")
+            : ""),
+        directory: c?.root ?? this.args.root,
+        policy: c
+          ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
+            " · " +
+            (c.approval !== "never" && c.reviewer === "auto_review"
+              ? "独立审核"
+              : c.approval)
+          : "",
+        model,
+        feed: this.#feed,
+        composer: dialog?.editor ?? this.#draft,
+        status,
+        info: dialog ? "" : data,
+        footer: dialog
+          ? "Enter 确认   Esc 取消"
+          : picker
+            ? picker.source === "mention"
+              ? "↑↓ 选择   Enter / Tab 插入   Esc 关闭"
+              : "↑↓ 选择   Tab 补全   Enter 使用   Esc 关闭"
+            : busy
+              ? "Esc 中断   Enter 补充   Tab 排队   PgUp 回看"
+              : "/ 命令   Ctrl+R 历史   Shift+Tab 模式   Ctrl+T 详情   Esc Esc 回退   Ctrl+D 退出",
+        hint: dialog
+          ? dialog.question
+            ? "输入答复"
+            : "搜索"
           : busy
-            ? "Esc 中断   Enter 补充   Tab 排队   PgUp 回看"
-            : "/ 命令   Ctrl+R 历史   Shift+Tab 模式   Ctrl+T 详情   Esc Esc 回退   Ctrl+D 退出",
-      hint: dialog
-        ? dialog.question
-          ? "输入答复"
-          : "搜索"
-        : busy
-          ? "补充当前任务，或按 Tab 排队"
-          : "描述要完成的编程任务，或输入 / 查看命令",
-      picker,
-      question: dialog?.question,
-      expanded: this.#details,
-      offset: this.#offset,
-    });
+            ? "补充当前任务，或按 Tab 排队"
+            : "描述要完成的编程任务，或输入 / 查看命令",
+        picker,
+        question: dialog?.question,
+        expanded: this.#details,
+        offset: this.#offset,
+      });
     let buffer = "";
     for (const [i, value] of frame.output.entries()) {
       if (value !== this.#lastFrames[i])
@@ -309,7 +316,7 @@ export class Screen extends Terminal {
     }
     this.#lastFrames = frame.output;
     buffer += "\x1b[" + (frame.y + 1) + ";" + (frame.x + 1) + "H";
-    if (!out.write("\x1b[?25l" + buffer + "\x1b[?25h")) {
+    if (!out.write("\x1b[?25l" + buffer + (this.#viewer ? "" : "\x1b[?25h"))) {
       this.#blocked = true;
       out.once("drain", this.#onDrain);
     }
@@ -318,6 +325,15 @@ export class Screen extends Terminal {
   #key(key: Key) {
     if (!this.#started || this.#signal.aborted) return;
     this.#schedule();
+    if (this.#viewer) {
+      if (this.#viewer.pager.handle(key)) this.#viewer.done();
+      return;
+    }
+    if (this.#readingDiff) {
+      if (key.name === "ctrl-c" || key.name === "escape")
+        this.#readingDiff.abort();
+      return;
+    }
     let name = key.name;
     if (name !== "escape") this.#primedUntil = 0;
     if (this.#backtracking) {
@@ -588,9 +604,32 @@ export class Screen extends Terminal {
     );
   }
 
+  protected override async showDiff(value: string) {
+    this.#signal.throwIfAborted();
+    const pending = Promise.withResolvers<void>();
+    this.#viewer = { pager: new DiffPager(value), done: pending.resolve };
+    this.#schedule();
+    await pending.promise;
+    this.#viewer = undefined;
+    this.#schedule();
+  }
   override async command(agent: Agent, value: string, signal: AbortSignal) {
     const options = agent.state.options;
     const key = value.trim();
+    if (key === "/diff") {
+      this.#readingDiff = new AbortController();
+      this.#flash("读取工作区差异  ·  Esc 取消", 30000);
+      try {
+        return await super.command(
+          agent,
+          value,
+          AbortSignal.any([signal, this.#readingDiff.signal]),
+        );
+      } finally {
+        this.#readingDiff = undefined;
+        this.#flash("", 0);
+      }
+    }
     if (key === "/rewind") {
       const { history } = agent.state;
       if (!history.path) throw Error("临时会话不支持回退");

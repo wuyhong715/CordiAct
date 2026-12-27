@@ -2,6 +2,7 @@
 // and codex-rs/exec/src/event_processor_with_jsonl_output.rs (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
 import { modelInfo } from "./assets.ts";
+import { TurnDiff } from "./loop/diff.ts";
 import type { Requests } from "./system.ts";
 import type { History } from "./loop/history.ts";
 import type { Plugins } from "./plugins.ts";
@@ -43,6 +44,7 @@ export interface SessionState {
 export class Turn {
   readonly id: string;
   readonly grants: Permissions[] = [];
+  readonly diff?: TurnDiff;
   readonly scopedProcesses = new Set<number>();
   get permissions() {
     return [...this.state.grants, ...this.grants];
@@ -74,6 +76,8 @@ export class Turn {
     this.id = id;
     this.state = state;
     this.signal = signal;
+    if (state.interaction.diff)
+      this.diff = new TurnDiff(state.settings.root, state.system);
   }
   get history() {
     return this.state.history;
