@@ -735,6 +735,7 @@ async function main() {
       "sandbox",
       "migrate-rollouts",
       "migrate-nfs-db",
+      "update",
       "sessions",
       "doctor",
       "models",
@@ -760,6 +761,11 @@ async function main() {
       process.off("SIGINT", cancel);
       process.off("SIGTERM", cancel);
     }
+    return;
+  }
+  if (args.command === "update") {
+    const result = await daemon(args, binary, controller.signal);
+    if (result) print(result);
     return;
   }
   if (args.command === "app-server") {
