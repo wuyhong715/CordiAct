@@ -112,6 +112,8 @@ cordiact exec --approve-for-me "运行测试并分析结果"
 
 ### 权限档案
 
+对话中用 `/permissions` 选择档案，用 `/approve` 选择人工审批、独立审核模型或审批策略。也可以直接输入 `/permissions :workspace`、`/permissions :read-only` 或 `/approve auto_review`。切换前会列出权限范围，需要手动输入 `yes`。切换将停止当前子代理和后台命令，清空代码单元和临时授权。所选档案在本次终端进程内有效，打开新对话仍会保留，退出后恢复启动配置。用 `/permissions status` 查看详情。
+
 内置档案有 `:read-only`、`:workspace` 和 `:danger-full-access`。可以在用户配置里为不同项目任务定义权限，使用 `--permission-profile 名称` 或顶层的 `default_permissions` 选中。不能同时指定 `-s` 和 `--permission-profile`。
 
 ```toml

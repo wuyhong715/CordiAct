@@ -1,6 +1,7 @@
 // Port of the session-facing subset of app-server/src/codex_message_processor
 // and app-server/src/turn_state.rs from OpenAI Codex rust-v0.180.0 (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { realpath } from "node:fs/promises";
 import type { UserInput } from "@codex-v2/UserInput";
 import {
@@ -15,6 +16,7 @@ import {
   addUsage,
   zeroUsage,
   type Dict,
+  type PermissionChange,
   type Content,
   type Settings,
   type Resume,
@@ -207,35 +209,42 @@ export class Session {
       throw new RpcError(-32600, "thread already has an active turn");
     await this.#job;
   }
+  async access(p: Dict, resume = false) {
+    if (
+      p.permissions == null &&
+      p.sandboxPolicy == null &&
+      p.sandbox == null &&
+      p.approvalPolicy == null &&
+      p.approvalsReviewer == null
+    )
+      return;
+    if ((resume && p.sandboxPolicy != null) || (!resume && p.sandbox != null))
+      throw Error(resume ? "expected sandbox" : "expected sandboxPolicy");
+    if (p.permissions != null && (p.sandbox != null || p.sandboxPolicy != null))
+      throw Error("select either permissions or a sandbox policy");
+    const c = this.agent.state.settings;
+    const change: PermissionChange = {
+      permission_profile: optional(p.permissions),
+      approval: optional(p.approvalPolicy) as PermissionChange["approval"],
+      reviewer: optional(p.approvalsReviewer) as PermissionChange["reviewer"],
+    };
+    // A named profile can contain deny rules the legacy wire type cannot
+    // express. An editor echo of that projection must not discard them.
+    if (p.sandbox != null && p.sandbox !== c.sandbox)
+      change.sandbox = string(p.sandbox) as PermissionChange["sandbox"];
+    if (p.sandboxPolicy != null) {
+      const policy = object(p.sandboxPolicy);
+      const active = started(this.agent, this.ui.describe(false)).sandbox;
+      if (!isDeepStrictEqual(policy, active))
+        change.sandbox_policy = policy as PermissionChange["sandbox_policy"];
+    }
+    await this.agent.changePermissions(change);
+  }
   async start(p: Dict) {
     await this.ready();
     const { settings: c, options, history } = this.agent.state;
     if (p.cwd != null && (await realpath(string(p.cwd))) !== c.root)
       throw Error("start a new thread to change the working directory");
-    if (p.permissions != null && p.permissions !== c.permissions?.active?.id)
-      throw Error("permission changes require a new thread");
-    if (p.approvalPolicy != null && p.approvalPolicy !== c.approval)
-      throw Error("approval changes require a new thread");
-    if (
-      p.approvalsReviewer != null &&
-      (p.approvalsReviewer === "guardian_subagent"
-        ? "auto_review"
-        : p.approvalsReviewer) !== c.reviewer
-    )
-      throw Error("reviewer changes require a new thread");
-    if (p.sandboxPolicy != null) {
-      const policy = object(p.sandboxPolicy);
-      const active = started(this.agent, this.ui.describe(false)).sandbox;
-      if (
-        policy.type !== active.type ||
-        Object.entries(policy).some(
-          ([key, value]) =>
-            !(key in active) ||
-            JSON.stringify(value) !== JSON.stringify((active as Dict)[key]),
-        )
-      )
-        throw Error("sandbox changes require a new thread");
-    }
     const input = inputItems(p.input);
     const model = optional(p.model) ?? options.model;
     const effort = optional(p.effort) ?? options.effort;
@@ -245,6 +254,7 @@ export class Session {
       optional(p.serviceTier) ??
       options.serviceTier;
     const current = turn(randomUUIDv7(), optional(p.clientTurnId) ?? null);
+    await this.access(p);
     const previousTier = options.serviceTier;
     options.model = history.meta.model = model;
     options.effort = effort;

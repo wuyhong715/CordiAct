@@ -176,6 +176,97 @@ enabled = false
             self.assertNotEqual(api.run(BIN, "doctor", "-s", "workspace-write",
                                "--permission-profile", "limited", check=False).returncode, 0)
 
+    def test_turn_override_matches_release_and_persists(self):
+        def switch(binary):
+            tasks = [cmd("write", "printf yes > allowed"), message("done"),
+                     cmd("again", "printf ok > again"), message("done", item="two"),
+                     cmd("deny", "printf no > rejected"), message("done", item="three")]
+            with Api(sequence(*tasks)) as api, Editor(api, binary) as e:
+                e.initialize()
+                tid = e.start()
+                rw = dict(type="workspaceWrite", writableRoots=[], networkAccess=False,
+                          excludeTmpdirEnvVar=True, excludeSlashTmp=True)
+                e.turn(tid, "write", sandboxPolicy=rw)
+                e.complete()
+                e.turn(tid, "same permissions")
+                e.complete()
+                e.turn(tid, "read only", sandboxPolicy=dict(type="readOnly",networkAccess=False))
+                e.complete()
+                return [(api.ws / name).exists() for name in ("allowed", "again", "rejected")]
+        result = switch(BIN)
+        self.assertEqual(result, [True, True, False])
+        self.assertEqual(result, switch(REFERENCE))
+
+    def test_bad_changes_are_atomic_and_do_not_run_the_model(self):
+        with Api(sequence(cmd("check", "printf no > rejected"), message("done"))) as api, Editor(api) as e:
+            e.initialize()
+            tid = e.start()
+            for change in [
+                dict(sandboxPolicy=dict(type="externalSandbox",networkAccess="enabled")),
+                dict(sandboxPolicy=dict(type="dangerFullAccess", unknown=True)),
+                dict(sandboxPolicy=dict(type="workspaceWrite",writableRoots=["relative"])),
+                dict(sandboxPolicy=dict(type="dangerFullAccess"),approvalPolicy="unknown"),
+                dict(sandboxPolicy=dict(type="dangerFullAccess"),permissions=":read-only"),
+                dict(permissions="not-a-profile",approvalsReviewer="auto_review"),
+            ]:
+                e.call("turn/start", threadId=tid, input=[dict(type="text", text="bad")],
+                       expected_error=-32602, **change)
+            self.assertEqual(api.requests, [])
+            e.turn(tid)
+            e.complete()
+            self.assertFalse((api.ws/"rejected").exists())
+            data=e.call("thread/resume",threadId=tid)
+            self.assertEqual(data["sandbox"], {"type":"readOnly","networkAccess":False})
+            self.assertEqual(data["approvalsReviewer"], "user")
+            self.assertEqual(data["approvalPolicy"], "never")
+
+    def test_change_revokes_grants_and_old_pty(self):
+        wait = cmd("old", "read -r word; printf ok > leak", tty=True, yield_time_ms=150)
+        feed = function("write_stdin","write",session_id=1,chars="yes\\n",yield_time_ms=2000)
+        tasks = [request("."), wait, message("first"), feed,
+                 cmd("after", "printf no > leaked"), message("second",item="last")]
+        with Api(sequence(*tasks)) as api, Editor(api) as e:
+            e.initialize()
+            tid = e.start(approvalPolicy="on-request", config=FEATURES)
+            e.turn(tid)
+            req = e.wait("item/permissions/requestApproval")
+            e.send({"id":req["id"],"result":{"permissions":req["params"]["permissions"],"scope":"session"}})
+            e.complete()
+            self.assertIn("session ID", reply(api, "old")["output"])
+            e.turn(tid, "change", permissions=":read-only", approvalsReviewer="guardian_subagent")
+            e.complete()
+            self.assertFalse((api.ws/"leak").exists())
+            self.assertFalse((api.ws/"leaked").exists())
+            data = e.call("thread/resume",threadId=tid)
+            self.assertEqual(data["approvalsReviewer"],"auto_review")
+            self.assertEqual(data["activePermissionProfile"]["id"],":read-only")
+
+    def test_subdirectory_policy_survives_roundtrip_and_invalid_changes(self):
+        tasks = [cmd("named", "printf yes > out/allowed; printf no > rejected"), message("first"),
+                 cmd("echo", "printf no > rejected"), message("second", item="two"),
+                 cmd("legacy", "printf ok > extra"), message("third",item="three")]
+        with Api(sequence(*tasks)) as api:
+            (api.ws/"out").mkdir()
+            with (api.codex/"config.toml").open("a") as f:
+                f.write('\n[permissions.limited]\nextends=":read-only"\n'
+                        '[permissions.limited.filesystem]\n":workspace_roots"={"out"="write"}\n')
+            with Editor(api) as e:
+                e.initialize()
+                tid = e.start()
+                e.turn(tid, permissions="limited")
+                e.complete()
+                self.assertEqual((api.ws/"out/allowed").read_text(),"yes")
+                self.assertFalse((api.ws/"rejected").exists())
+                data=e.call("thread/resume",threadId=tid)
+                e.turn(tid, sandboxPolicy=data["sandbox"])
+                e.complete()
+                self.assertFalse((api.ws/"rejected").exists())
+                data=e.call("thread/resume",threadId=tid,permissions=":workspace",approvalPolicy="never")
+                self.assertEqual(data["activePermissionProfile"]["id"], ":workspace")
+                e.turn(tid)
+                e.complete()
+                self.assertEqual((api.ws/"extra").read_text(),"ok")
+
     def test_named_config_and_no_silent_network_expansion(self):
         with Api(None) as api:
             config = api.codex / "config.toml"

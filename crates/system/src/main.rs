@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{OnceCell, mpsc};
 use tokio::task::JoinSet;
@@ -34,7 +34,7 @@ struct Host {
     paths: Arg0DispatchPaths,
     root: PathBuf,
     home: PathBuf,
-    settings: OnceCell<config::Settings>,
+    settings: OnceCell<Mutex<Arc<config::Settings>>>,
     processes: process::Processes,
     terminal: command::Terminal,
     writers: storage::Writers,
@@ -62,7 +62,7 @@ impl Host {
                 let settings = config::Settings::load(&self.home, &self.root, params)?;
                 let res = settings.public.clone();
                 self.settings
-                    .set(settings)
+                    .set(Mutex::new(Arc::new(settings)))
                     .map_err(|_| anyhow::anyhow!("already initialized"))?;
                 return Ok(res);
             }
@@ -71,7 +71,27 @@ impl Host {
             "auth/status" => return api::status(&self.home).await,
             _ => {}
         }
-        let config = self.settings.get().context("initialize must run first")?;
+        let settings = self.settings.get().context("initialize must run first")?;
+        // Snapshot one coherent set of rules per primitive. Never hold a
+        // synchronous lock while streaming a response or awaiting a child.
+        let snapshot = {
+            let mut current = settings
+                .lock()
+                .map_err(|_| anyhow::anyhow!("settings unavailable"))?;
+            if matches!(
+                req.method.as_str(),
+                "permissions/preview" | "permissions/select"
+            ) {
+                let changed = current.changed(&self.root, params)?;
+                let res = changed.permission_settings();
+                if req.method == "permissions/select" {
+                    *current = Arc::new(changed);
+                }
+                return Ok(res);
+            }
+            Arc::clone(&current)
+        };
+        let config = &snapshot;
         match req.method.as_str() {
             method @ ("config/mcp" | "config/trust") => {
                 storage::edit(&self.home, &self.root, method, params)
@@ -172,7 +192,12 @@ async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
     }
     jobs.shutdown().await;
     if let Some(settings) = host.settings.get() {
-        settings.mcp.close().await
+        let mcp = settings
+            .lock()
+            .map_err(|_| anyhow::anyhow!("settings unavailable"))?
+            .mcp
+            .clone();
+        mcp.close().await
     }
     drop(host);
     drop(tx);

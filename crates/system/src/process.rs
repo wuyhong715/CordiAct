@@ -332,11 +332,26 @@ impl Processes {
 
     pub async fn close(&self, params: Value) -> Result<Value> {
         let mut sessions = self.sessions.lock().await;
-        if let Some(id) = params["session_id"].as_u64() {
-            sessions.remove(&u32::try_from(id)?);
+        let mut closing: Vec<_> = if let Some(id) = params["session_id"].as_u64() {
+            sessions.remove(&u32::try_from(id)?).into_iter().collect()
         } else {
-            sessions.clear();
+            sessions.drain().map(|(_, session)| session).collect()
+        };
+        drop(sessions);
+        // Keep PTY masters open while signalling the process groups. Dropping
+        // the master first can deliver EOF to a blocked shell and let it run
+        // the rest of its script with the old permissions.
+        for session in &closing {
+            session.child.session.request_terminate();
         }
+        let results = futures::future::join_all(closing.iter_mut().map(|s| s.poll(3000))).await;
+        for result in results {
+            result?;
+        }
+        ensure!(
+            closing.iter().all(|s| s.code.is_some()),
+            "timed out terminating a session"
+        );
         Ok(Value::Null)
     }
 }

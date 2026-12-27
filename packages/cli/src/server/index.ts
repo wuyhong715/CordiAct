@@ -120,18 +120,7 @@ class Server {
         (await realpath(string(p.cwd))) !== active.agent.state.settings.root
       )
         throw Error("different working directory");
-      const { settings: c } = active.agent.state;
-      if (
-        (p.approvalPolicy != null && p.approvalPolicy !== c.approval) ||
-        (p.approvalsReviewer != null &&
-          (p.approvalsReviewer === "guardian_subagent"
-            ? "auto_review"
-            : p.approvalsReviewer) !== c.reviewer) ||
-        (p.permissions != null &&
-          p.permissions !== c.permissions?.active?.id) ||
-        (p.sandbox != null && p.sandbox !== c.sandbox)
-      )
-        throw Error("unsubscribe before changing thread permissions");
+      await active.access(p, true);
       return answer(active.response(!p.excludeTurns, true));
     }
     if (id && active?.ephemeral)

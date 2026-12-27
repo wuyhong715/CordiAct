@@ -28,6 +28,8 @@
 
 启动线程时可用 `permissions` 选择命名档案。它与 `sandbox` 互斥。启用 `request_permissions_tool` 后，`item/permissions/requestApproval` 请求里的 `permissions.fileSystem` 包含读写路径。回复的 `permissions` 只应包含用户批准的子集，`scope` 取 `turn` 或 `session`。空权限对象代表拒绝。授权不会写入恢复日志。
 
+在空闲线程的 `turn/start` 中传入 `sandboxPolicy`、`approvalPolicy` 或 `approvalsReviewer`，变更对本次和后续回合生效。支持 `readOnly`、`workspaceWrite` 和 `dangerFullAccess`，拒绝外部沙盒与不支持的审批策略。也可以用 `permissions` 选择命名档案，与 `sandboxPolicy` 互斥。已加载线程的 `thread/resume` 可携带 `permissions` 或 `sandbox`。客户端负责在变更前确认用户意图。生效时会收回原有授权、关闭后台进程与子代理。选项非法时整组变更失败，原有权限继续生效。
+
 设置 `approvalsReviewer: "auto_review"` 后，独立审核通过 `item/autoApprovalReview/started` 和 `item/autoApprovalReview/completed` 通知进度，使用 `reviewId` 配对。它们是通知，无需应答。`targetItemId` 对应被审核的动作。
 
 规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
@@ -49,5 +51,5 @@
 - `thread/turns/list` 默认倒序，`thread/items/list` 默认正序，均支持 `limit`、`cursor`、`sortDirection`。按回合读取条目时可以提供 `turnId` 和排除指定条目的 `{"type":"item","itemId":"..."}` 游标。已归档的会话需要在 `thread/list` 指定 `archived: true` 后才会列出。
 - `turn/start` 接受文本、本地图片和内嵌图片。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
 - 日志按 CordiAct 私有目录隔离。CLI 会话可恢复用户及助手消息，编辑器会话还保留工具条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。
-- 支持 v2 的这部分字段与事件。原版的账户工作区信息、远程 WebSocket 监听、部分订阅通知、实验性参数和批量管理接口仍未移植。变更线程的沙盒或审批模式需要重新建立会话。未知请求方法返回 `-32601`。
+- 支持 v2 的这部分字段与事件。原版的账户工作区信息、远程 WebSocket 监听、部分订阅通知、实验性参数和批量管理接口仍未移植。变更工作目录需要创建新会话。未知请求方法返回 `-32601`。
 - 可运行示例见 [tests/app_server.py](../tests/app_server.py)。测试使用同一发布版的 [协议定义](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/app-server-protocol/schema) 和独立的原版进程，仅连接回环地址。

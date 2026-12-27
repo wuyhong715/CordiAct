@@ -8,6 +8,7 @@ use codex_protocol::models::PermissionProfile;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 use std::{env, fs};
 use url::{Host, Url};
 
@@ -33,7 +34,10 @@ struct Init {
     interactive: bool,
 }
 
+#[derive(Clone)]
 pub struct Settings {
+    interactive: bool,
+    permission_config: Arc<Value>,
     pub public: Value,
     pub endpoint: Option<String>,
     pub key_env: Option<String>,
@@ -41,9 +45,9 @@ pub struct Settings {
     pub idle_ms: u64,
     pub profile: PermissionProfile,
     pub can_prompt: bool,
-    pub policy: Policy,
+    pub policy: Arc<Policy>,
     pub http: reqwest::Client,
-    pub mcp: crate::mcp::Servers,
+    pub mcp: Arc<crate::mcp::Servers>,
 }
 
 fn get_config(home: &Path) -> Result<Value> {
@@ -137,7 +141,75 @@ fn memories(home: &Path, config: &Value) -> Result<Option<MemoriesConfig>> {
     Ok(Some(options.into()))
 }
 
+fn validate_approval(approval: &str) -> Result<()> {
+    ensure!(
+        matches!(
+            approval,
+            "never" | "on-request" | "on-failure" | "untrusted"
+        ),
+        "unsupported approval policy"
+    );
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    permission_profile: Option<String>,
+    sandbox: Option<Sandbox>,
+    sandbox_policy: Option<crate::permissions::SandboxPolicy>,
+    approval: Option<String>,
+    reviewer: Option<ApprovalsReviewer>,
+}
+
 impl Settings {
+    // Compile against the original trusted permission table. In particular,
+    // changing a profile must not reload credentials, MCP servers, or rules.
+    pub fn changed(&self, root: &Path, params: Value) -> Result<Self> {
+        let change: Change = serde_json::from_value(params)?;
+        let selection = if let Some(policy) = change.sandbox_policy {
+            ensure!(
+                change.permission_profile.is_none() && change.sandbox.is_none(),
+                "cannot combine sandboxPolicy with another permission selection"
+            );
+            Some(policy.compile(&self.permission_config, root)?)
+        } else if change.sandbox.is_some() || change.permission_profile.is_some() {
+            Some(crate::permissions::load(
+                &self.permission_config,
+                root,
+                change.sandbox,
+                change.permission_profile.as_deref(),
+            )?)
+        } else {
+            None
+        };
+        let mut next = self.clone();
+        if let Some(selection) = selection {
+            next.profile = selection.profile;
+            next.public["sandbox"] = json!(selection.mode);
+            next.public["permissions"] = selection.summary;
+        }
+        if let Some(value) = change.approval {
+            validate_approval(&value)?;
+            next.public["approval"] = json!(value);
+        }
+        if let Some(value) = change.reviewer {
+            next.public["reviewer"] = json!(value);
+        }
+        next.can_prompt = (self.interactive || next.public["reviewer"] == "auto_review")
+            && next.public["approval"] != "never";
+        Ok(next)
+    }
+
+    pub fn permission_settings(&self) -> Value {
+        json!({
+            "sandbox": self.public["sandbox"],
+            "permissions": self.public["permissions"],
+            "approval": self.public["approval"],
+            "reviewer": self.public["reviewer"],
+        })
+    }
+
     pub fn load(home: &Path, root: &Path, params: Value) -> Result<Self> {
         let init: Init = serde_json::from_value(params)?;
         let mut c = get_config(home)?;
@@ -214,13 +286,7 @@ impl Settings {
             } else {
                 "never"
             });
-        ensure!(
-            matches!(
-                approval,
-                "never" | "on-request" | "on-failure" | "untrusted"
-            ),
-            "unsupported approval policy"
-        );
+        validate_approval(approval)?;
         let trusted = c["projects"][root.to_string_lossy().as_ref()]["trust_level"].as_str()
             == Some("trusted");
         let mcp = crate::mcp::Servers::parse(&c["mcp_servers"])?;
@@ -251,11 +317,16 @@ impl Settings {
             .build()?;
         Ok(Self {
             public,
-            mcp,
+            interactive: init.interactive,
+            permission_config: Arc::new(json!({
+                "permissions":c["permissions"],
+                "sandbox_workspace_write":c["sandbox_workspace_write"]
+            })),
+            mcp: Arc::new(mcp),
             endpoint: base_url,
             key_env,
             profile: permissions.profile,
-            policy: rules(home)?,
+            policy: Arc::new(rules(home)?),
             http,
             can_prompt: (init.interactive || automatic) && approval != "never",
             retries: p["request_max_retries"].as_u64().unwrap_or(4).min(10),

@@ -259,7 +259,9 @@ export class Screen extends Terminal {
       policy: c
         ? (c.permissions?.active?.id ?? modes[c.sandbox] ?? c.sandbox) +
           " · " +
-          (c.reviewer === "auto_review" ? "独立审核" : c.approval)
+          (c.approval !== "never" && c.reviewer === "auto_review"
+            ? "独立审核"
+            : c.approval)
         : "",
       model,
       feed: this.#feed,
@@ -602,6 +604,56 @@ export class Screen extends Terminal {
         this.#backtracking = false;
       }
       return;
+    }
+    if (key === "/permissions" || key === "/approve" || key === "/approvals") {
+      const c = agent.state.settings;
+      const profiles = key === "/permissions";
+      const builtin: Record<string, string> = {
+        ":read-only": "只读 · 禁止写入",
+        ":workspace": "允许写入工作区和临时目录",
+        ":danger-full-access": "完全访问 · 关闭沙盒",
+      };
+      const choices: Choice[] = [
+        {
+          label: "查看当前权限",
+          hint: (c.permissions?.active?.id ?? c.sandbox) + " · " + c.approval,
+          value: "status",
+        },
+        ...(profiles
+          ? (c.permissions?.profiles ?? [])
+              .filter((p) => p.allowed)
+              .map((p) => ({
+                label: (c.permissions?.active?.id === p.id ? "● " : "") + p.id,
+                hint: p.description || builtin[p.id] || "自定义档案",
+                value: p.id,
+              }))
+          : [
+              { label: "人工审批", value: "user", hint: "由你确认每次审批" },
+              {
+                label: "独立模型审核",
+                value: "auto_review",
+                hint: "交由 Guardian 评估风险",
+              },
+              {
+                label: "按需请求",
+                value: "on-request",
+                hint: "仅在需要时发起审批",
+              },
+              {
+                label: "严格审批",
+                value: "untrusted",
+                hint: "非受信任命令须经确认",
+              },
+              { label: "禁止请求", value: "never", hint: "拒绝额外授权" },
+            ]),
+      ];
+      const selected = await this.#choose(
+        profiles ? "选择权限档案" : "选择审批方式",
+        choices,
+        signal,
+      );
+      if (!selected) return;
+      value = key + " " + selected;
     }
     if (key === "/model" || key === "/effort") {
       const model = modelInfo(options.model);

@@ -161,6 +161,37 @@ class Terminal(unittest.TestCase):
             self.assertEqual((api.ws/"note.txt").read_text().strip(),"Hello")
             ui.exit()
 
+    def test_permission_picker_confirm_cancel_and_restrict(self):
+        def model(req,n):
+            return sse([patch(PATCH, "edit"+str(n))],n) if n in (1,3) else reply(req,n)
+        with Api(model) as api,Tty(api,"-s","read-only","-a","never") as ui:
+            ui.expect("开始编程对话")
+            ui.send("/permissions\r")
+            ui.expect("选择权限档案")
+            ui.send(":danger\r")
+            ui.expect("命令将脱离沙盒")
+            ui.expect("输入 yes 确认切换")
+            ui.send("\r")
+            ui.expect("已保留原权限")
+            ui.send("first\r")
+            ui.expect("中文回答2")
+            self.assertFalse((api.ws/"note.txt").exists())
+            ui.send("/permissions :workspace\r")
+            ui.expect("输入 yes 确认切换")
+            ui.send("yes\r")
+            ui.expect(":workspace")
+            ui.send("second\r")
+            ui.expect("中文回答4")
+            self.assertEqual((api.ws/"note.txt").read_text().strip(), "Hello")
+            ui.send("/approve\r")
+            ui.expect("选择审批方式")
+            ui.send("auto_review\r")
+            ui.expect("可自动批准")
+            ui.send("yes\r")
+            ui.expect("独立审核")
+            ui.exit()
+        self.assertEqual(len(api.requests),4)
+
     def test_slash_model_picker_and_cancel(self):
         with Api(reply) as api,Tty(api) as ui:
             ui.expect("开始编程对话")
@@ -186,6 +217,10 @@ class Terminal(unittest.TestCase):
                 ui.expect("中文回答1")
                 ui.send("wrong approach\r")
                 ui.expect("中文回答2")
+                # The streamed message can arrive a frame before turn/completed.
+                # Esc is deliberately bound to interrupt while still streaming.
+                ui.size(93,24)
+                ui.expect("Esc Esc 回退")
                 ui.send("\x1b\x1b")
                 ui.expect("回退到所选消息之前")
                 ui.send("\r")

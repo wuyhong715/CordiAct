@@ -4,6 +4,8 @@ import { createInterface } from "node:readline/promises";
 import { stripVTControlCharacters } from "node:util";
 import { relative } from "node:path";
 import {
+  type Access,
+  type PermissionChange,
   type Agent,
   type ApprovalRequest,
   type PermissionRequest,
@@ -48,6 +50,7 @@ const slash = [
   "/plan",
   "/default",
   "/permissions",
+  "/approve",
   "/exit",
   "/quit",
 ];
@@ -59,7 +62,8 @@ export const hints = [
   ["/usage", "查看本次会话用量"],
   ["/model [名称]", "查看或切换模型"],
   ["/status", "会话、模型与权限"],
-  ["/permissions", "查看沙盒和审批策略"],
+  ["/permissions [档案]", "查看或切换沙盒权限"],
+  ["/approve [方式]", "人工审批、独立模型审核或审批策略"],
   ["/review", "审查当前改动"],
   ["/diff", "查看 Git 差异"],
   ["/compact", "压缩会话上下文"],
@@ -77,6 +81,17 @@ export const hints = [
   ["/plugins", "已加载的插件"],
   ["/exit", "退出"],
 ];
+function describeAccess(c: Access) {
+  return [
+    c.permissions?.active?.id ?? c.sandbox,
+    "审批  " + c.approval + " · " + (c.reviewer ?? "user"),
+    "网络  " + (c.permissions?.network_access ? "允许" : "受限"),
+    ...(c.sandbox === "danger-full-access"
+      ? ["完全访问 · 命令将脱离沙盒，可读写整个系统"]
+      : (c.permissions?.writable_roots ?? []).map((p) => "可写  " + line(p))),
+  ];
+}
+
 export class Terminal implements Interaction {
   readonly args: Args;
   readonly color: boolean;
@@ -454,20 +469,86 @@ export class Terminal implements Interaction {
         }
         break;
       }
-      case "/permissions":
+      case "/approve":
+      case "/approvals":
+      case "/permissions": {
+        const profile = key === "/permissions";
+        if (rest && rest !== "status") {
+          let change: PermissionChange;
+          if (profile) {
+            const id =
+              rest === "workspace-write"
+                ? ":workspace"
+                : ["danger-full-access", "read-only"].includes(rest)
+                  ? ":" + rest
+                  : rest;
+            if (
+              !c.permissions?.profiles.some(
+                (row) => row.id === id && row.allowed,
+              )
+            )
+              throw Error("未知或不可用的权限档案  " + id);
+            change = { permission_profile: id };
+          } else if (rest === "auto_review" || rest === "user") {
+            change = {
+              reviewer: rest,
+              approval: c.approval === "never" ? "on-request" : c.approval,
+            };
+          } else if (
+            ["never", "untrusted", "on-request", "on-failure"].includes(rest)
+          ) {
+            change = { approval: rest as PermissionChange["approval"] };
+          } else
+            throw Error(
+              "可选 user / auto_review / on-request / untrusted / never",
+            );
+          const changed = await agent.changePermissions(
+            change,
+            async (next) => {
+              const response = await this.ask(
+                [
+                  "变更权限 · 当前终端进程内有效，退出后还原",
+                  ...describeAccess(next),
+                  ...(next.reviewer === "auto_review" &&
+                  next.approval !== "never"
+                    ? ["独立审核模型可自动批准沙盒外的操作"]
+                    : []),
+                  "将关闭子代理和后台命令，撤销临时授权",
+                  "输入 yes 确认切换，直接回车取消",
+                ].join("\n"),
+                [],
+                signal,
+              );
+              return !signal.aborted && response?.trim() === "yes";
+            },
+          );
+          if (!changed) {
+            this.notice("已保留原权限");
+            break;
+          }
+        }
         this.notice(
           [
-            c.permissions?.active?.id ?? c.sandbox,
-            "审批  " + c.approval + " · " + (c.reviewer ?? "user"),
-            "网络  " + (c.permissions?.network_access ? "允许" : "受限"),
-            ...(c.permissions?.writable_roots ?? []).map((p) => "可写  " + p),
+            ...describeAccess(c),
             ...agent.state.grants.map(describePermissions),
+            ...(!rest && profile
+              ? [
+                  "可选档案  " +
+                    c.permissions?.profiles
+                      .filter((row) => row.allowed)
+                      .map((row) => row.id)
+                      .join("  "),
+                ]
+              : !rest
+                ? ["可选 user / auto_review / on-request / untrusted / never"]
+                : []),
           ].join("\n  "),
         );
         break;
+      }
       case "/status":
         this.notice(
-          `  ${agent.id}\n  ${options.model} · ${c.provider}\n  ${c.sandbox} · ${c.approval}\n  ${c.root}`,
+          `  ${agent.id}\n  ${options.model} · ${c.provider}\n  ${c.permissions?.active?.id ?? c.sandbox} · ${c.approval} · ${c.reviewer ?? "user"}\n  ${c.root}`,
         );
         break;
       case "/plan":

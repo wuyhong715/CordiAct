@@ -47,7 +47,7 @@ cordiact (Rust 启动器)
 4. `tests/agents.py`、`tests/goals.py`、`tests/mcp.py` 对照两个版本的多代理接口、目标续跑、工具搜索和资源结果。`tests/websocket.py` 在回环地址测试连接复用和拒绝升级。
 5. `tests/integration.py` 和 `tests/tui.py` 额外覆盖模拟登录、环境隔离、流中断、重复调用、恢复、分叉、压缩、沙盒、终端交互和代码单元。测试不需要网络模型、真实账户或付费凭据。
 6. `tests/app_server.py` 使用 Python `jsonschema` 对照官方 stdio 服务，检查请求与通知结构、命令、拒绝、提问、中断、插话、分页、跨工作区恢复和并发线程。
-7. `tests/permissions.py` 对照权限工具声明与拒绝回执，验证受限路径、命名档案、网络策略、授权交集与过期。
+7. `tests/permissions.py` 对照权限工具声明与拒绝回执，对照会话内沙盒切换与跨回合行为，验证受限路径、命名档案、网络策略、授权交集、切换回收和过期。
 8. `tests/commands.py` 直接对照原版沙盒与编辑器命令的输出和退出状态。额外覆盖字节流、终端缩放、中止与超时。
 9. `tests/guardian.py` 比较原版审核指令、工具、判断及 v2 通知。验证沙盒只读、历史隔离、超时、非法回复、连续拒绝和显式人工覆盖。
 10. `tests/memories.py` 对照四个官方记忆工具，覆盖默认关闭、空闲筛选、跨进程互斥、v1 与 v2、隐私隔离和失败后恢复。

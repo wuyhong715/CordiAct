@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUIDv7 } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,6 +21,8 @@ import { permissionTools } from "./tools/permissions.ts";
 import { shellTools } from "./tools/shell.ts";
 import { Turn, type SessionState } from "./turn.ts";
 import {
+  type PermissionChange,
+  type Access,
   type Interaction,
   type Content,
   type Settings,
@@ -205,16 +208,51 @@ export class Agent {
     if (value) await userGoal(this.state.history, value);
     return this.state.history.goal;
   }
+  async #resetTools() {
+    const { system, group, processes, storage, grants } = this.state;
+    await group.close();
+    this.state.group = new AgentGroup(this.id);
+    // There is one transport per active root. Reap remaining PTYs, including
+    // any that were still yielding when a subagent was cancelled.
+    await system.call("process/close", {});
+    processes.clear();
+    storage.clear();
+    grants.length = 0;
+  }
+  // Only the trusted terminal and editor invoke this, never a model tool.
+  async changePermissions(
+    change: PermissionChange,
+    confirm?: (preview: Access) => Promise<boolean>,
+  ) {
+    if (this.#busy) throw Error("a turn is already active");
+    if (!this.state.options.interactive)
+      throw Error("requires an interactive session");
+    this.#busy = true;
+    try {
+      const { system, settings } = this.state;
+      const preview = await system.call<Access>("permissions/preview", change);
+      const { sandbox, permissions, reviewer, approval } = settings;
+      if (
+        isDeepStrictEqual(preview, { sandbox, permissions, reviewer, approval })
+      )
+        return true;
+      if (confirm && !(await confirm(preview))) return false;
+      await this.#resetTools();
+      // Do not cancel between the Rust commit and updating the next turn's
+      // context. An invalid selection fails before modifying either side.
+      const result = await system.call<Access>("permissions/select", change);
+      Object.assign(settings, result);
+      return true;
+    } finally {
+      this.#busy = false;
+    }
+  }
   async revert(beforeTurnId: string) {
     if (this.#busy) throw Error("a turn is already active");
     this.#busy = true;
     try {
       const prompt = await this.state.history.revert(beforeTurnId);
-      await this.state.group.close();
-      await closeSessions(this.state);
-      this.state.group = new AgentGroup(this.id);
-      this.state.storage.clear();
-      this.state.grants.length = 0;
+      await this.#resetTools();
       return prompt;
     } finally {
       this.#busy = false;

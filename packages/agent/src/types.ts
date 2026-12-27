@@ -164,6 +164,18 @@ export interface Memories {
   consolidation_model: string | null;
   consolidation_service_tier: string;
 }
+export type PermissionChange = {
+  permission_profile?: string;
+  sandbox?: Sandbox;
+  sandbox_policy?: import("@codex-v2/SandboxPolicy").SandboxPolicy;
+  approval?: Approval;
+  reviewer?: Settings["reviewer"] | "guardian_subagent";
+};
+export type Access = Pick<
+  Settings,
+  "approval" | "reviewer" | "permissions" | "sandbox"
+>;
+
 export interface Settings {
   memories?: Memories | null;
   root: string;

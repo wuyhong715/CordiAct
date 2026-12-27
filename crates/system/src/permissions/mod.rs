@@ -16,7 +16,7 @@ use codex_protocol::models::{
 };
 use codex_protocol::permissions::{
     FileSystemAccessMode, FileSystemPath, FileSystemSandboxEntry, FileSystemSandboxPolicyContext,
-    FileSystemSpecialPath,
+    FileSystemSpecialPath, NetworkSandboxPolicy,
 };
 use codex_sandboxing::policy_transforms::{
     effective_permission_profile, intersect_permission_profiles_with_context,
@@ -43,6 +43,71 @@ pub struct Selection {
     pub profile: PermissionProfile,
     pub mode: Sandbox,
     pub summary: Value,
+}
+
+// The v2 wire type is camelCase and uses a discriminant. External sandboxes
+// are not a usable substitute for a managed sandbox on this local transport.
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SandboxPolicy {
+    ReadOnly {
+        #[serde(default)]
+        network_access: bool,
+    },
+    WorkspaceWrite {
+        #[serde(default)]
+        writable_roots: Vec<PathBuf>,
+        #[serde(default)]
+        network_access: bool,
+        #[serde(default)]
+        exclude_tmpdir_env_var: bool,
+        #[serde(default)]
+        exclude_slash_tmp: bool,
+    },
+    DangerFullAccess {},
+}
+
+impl SandboxPolicy {
+    pub fn compile(self, config: &Value, root: &Path) -> Result<Selection> {
+        match self {
+            Self::ReadOnly { network_access } => {
+                let mut selection = load(config, root, Some(Sandbox::ReadOnly), None)?;
+                if network_access {
+                    let PermissionProfile::Managed { network, .. } = &mut selection.profile else {
+                        bail!("expected a managed read-only profile");
+                    };
+                    *network = NetworkSandboxPolicy::Enabled;
+                    selection.summary["network_access"] = json!(true);
+                }
+                Ok(selection)
+            }
+            Self::WorkspaceWrite {
+                writable_roots,
+                network_access,
+                exclude_tmpdir_env_var,
+                exclude_slash_tmp,
+            } => {
+                ensure!(
+                    writable_roots.iter().all(|p| p.is_absolute()),
+                    "expected absolute writable roots"
+                );
+                let mut config = config.clone();
+                config["sandbox_workspace_write"] = json!({
+                    "writable_roots": writable_roots,
+                    "network_access": network_access,
+                    "exclude_tmpdir_env_var": exclude_tmpdir_env_var,
+                    "exclude_slash_tmp": exclude_slash_tmp
+                });
+                load(&config, root, Some(Sandbox::WorkspaceWrite), None)
+            }
+            Self::DangerFullAccess {} => load(config, root, Some(Sandbox::DangerFullAccess), None),
+        }
+    }
 }
 
 pub fn load(
