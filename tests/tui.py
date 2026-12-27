@@ -309,7 +309,8 @@ class Terminal(unittest.TestCase):
                 ui.send("n")
                 ui.expect("文件 tag.txt")
                 ui.size(65,14)
-                ui.send("G")
+                # Contiguous navigation keys can arrive in one PTY read.
+                ui.send("nG")
                 ui.expect("+end")
                 ui.send("g")
                 ui.expect("已暂存")

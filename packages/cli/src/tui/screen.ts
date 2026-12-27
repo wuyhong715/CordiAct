@@ -340,7 +340,17 @@ export class Screen extends Terminal {
     if (!this.#started || this.#signal.aborted) return;
     this.#schedule();
     if (this.#viewer) {
-      if (this.#viewer.pager.handle(key)) this.#viewer.done();
+      const { pager, done } = this.#viewer;
+      // Printable keystrokes may share one PTY read. Only the composer
+      // inserts them as a group. Bracketed paste stays a single event.
+      if (key.name === "text") {
+        for (const value of key.value ?? "") {
+          if (pager.handle({ name: "text", value })) {
+            done();
+            break;
+          }
+        }
+      } else if (pager.handle(key)) done();
       return;
     }
     if (this.#readingDiff) {
