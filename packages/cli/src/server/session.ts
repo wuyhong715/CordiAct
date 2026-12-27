@@ -8,6 +8,7 @@ import type { UserInput } from "@codex-v2/UserInput";
 import {
   Agent,
   InvalidReview,
+  InvalidFork,
   dynamicCatalog,
   reviewHint,
   reviewTarget,
@@ -285,6 +286,7 @@ export class Session {
     } catch (e) {
       await agent?.close();
       await system.close();
+      if (e instanceof InvalidFork) throw new RpcError(-32600, e.message);
       throw e;
     }
   }

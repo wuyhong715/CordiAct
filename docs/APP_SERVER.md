@@ -36,6 +36,19 @@
 
 规划问题使用 `item/tool/requestUserInput`，MCP 调用审批使用 `mcpServer/elicitation/request`。结束时关闭输入管道。未处理的审批会被中止。运行中的回合可以用 `turn/interrupt` 中断。
 
+## 从指定回合分叉
+
+`thread/fork` 以 `threadId` 为来源创建独立的会话。默认复制当前历史。来源正在运行时，副本中尚未结束的回合标记为中断，来源继续运行。要精确选择位置，可使用以下两种方式之一。
+
+- `lastTurnId` 保留所选回合及之前的历史。正在运行的回合不可选。
+- `beforeTurnId` 排除所选回合及之后的历史，需要 `experimentalApi`。
+
+```jsonl
+{"id":10,"method":"thread/fork","params":{"threadId":"THREAD_ID","lastTurnId":"TURN_ID","excludeTurns":true}}
+```
+
+`excludeTurns: true` 仅省略响应中的回合列表，模型仍会收到所选范围的上下文。临时分叉须设置这个选项。通过 `thread/turns/list` 读取新线程的回合。分叉不会还原文件，也不转移来源会话的临时授权或后台进程。
+
 ## 独立审核工具调用
 
 启用 `experimentalApi` 后，向已加载的空闲线程发送 `thread/guardianReview`。传入明文、已完成的 `toolCall`。支持 `exec_command`、自定义 `apply_patch`、已启用的 `request_permissions` 及目录中的 MCP 工具。受限环境、命令策略、工具是否可用和参数都在采样前检查。

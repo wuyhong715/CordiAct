@@ -29,6 +29,7 @@ import {
 import type { Injection, Retention } from "./injection.ts";
 import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
+import { forkPrefix, startOfTurn, type ForkBoundary } from "./fork.ts";
 
 interface Meta {
   no_environment?: boolean;
@@ -390,6 +391,8 @@ export async function readTranscript(entry: Summary) {
 export interface Resume {
   id: string;
   fork: boolean;
+  boundary?: ForkBoundary;
+  crossRoot?: boolean;
 }
 export class History {
   readonly id: string;
@@ -532,7 +535,12 @@ export class History {
     if (!resume) return new History(system, meta, save ? path : undefined);
     const byId = /^[0-9a-f-]{36}$/.test(resume.id);
     const previous = (
-      await listSessions(c, byId ? 1 : 5000, byId ? resume.id : "")
+      await listSessions(
+        c,
+        byId ? 1 : 5000,
+        byId ? resume.id : "",
+        byId && resume.fork && resume.crossRoot === true,
+      )
     )
       .filter((s) => byId || resume.id === "last" || s.name === resume.id)
       .sort((a, b) => b.updatedAt! - a.updatedAt!)[0];
@@ -557,8 +565,36 @@ export class History {
     try {
       if (!resume.fork && save) await history.#open(false);
       if (history.#file) await repairTail(oldPath, history.#file);
-      const rows = await readRows(oldPath);
+      const source = await readRows(oldPath);
+      const rows =
+        resume.fork && resume.boundary
+          ? forkPrefix(source, resume.boundary)
+          : source;
+      if (resume.fork && !resume.boundary) {
+        const last = rows.findLast(
+          (r) =>
+            r.type === "event_msg" &&
+            record(r.payload) &&
+            ["task_started", "task_complete", "turn_aborted"].includes(
+              String(r.payload.type),
+            ),
+        )?.payload;
+        // A live parent keeps running. Close its incomplete turn solely in
+        // the fork, so it can itself be a stable fork point on later reads.
+        if (record(last) && last.type === "task_started")
+          rows.push({
+            type: "event_msg",
+            timestamp: now,
+            payload: {
+              type: "turn_aborted",
+              turn_id: last.turn_id,
+              reason: interrupted,
+            },
+          });
+      }
       history.#restore(rows);
+      if (resume.boundary && !history.savedTurns.length)
+        history.meta.title = undefined;
       // A fork retains turn boundaries and compaction records. Its goal,
       // writer lease and temporary grants belong to the new thread only.
       if (resume.fork && save)
@@ -842,24 +878,8 @@ export class History {
       throw Error("ephemeral threads do not support thread/revert");
     if (!this.#file) throw Error("turn not found: " + beforeTurnId);
     const rows = await readRows(this.#path);
-    const start = rows.findIndex(
-      (r) =>
-        r.type === "event_msg" &&
-        record(r.payload) &&
-        r.payload.type === "task_started" &&
-        r.payload.turn_id === beforeTurnId,
-    );
-    if (start < 1) throw Error("turn not found: " + beforeTurnId);
-    // The launcher writes the user message immediately before task_started.
-    // A steer inside a turn never constitutes a separate backtrack target.
-    const input = rows[start - 1];
-    if (
-      input?.type !== "response_item" ||
-      !record(input.payload) ||
-      input.payload.role !== "user"
-    )
-      throw Error("missing turn input boundary");
-    const prefix = rows.slice(1, start - 1);
+    const { index, input } = startOfTurn(rows, beforeTurnId);
+    const prefix = rows.slice(1, index - 1);
     const first = !prefix.some(
       (r) =>
         r.type === "event_msg" &&
@@ -869,7 +889,7 @@ export class History {
     const meta = { ...this.meta, title: first ? undefined : this.meta.title };
     await this.#replace(prefix, meta);
     this.#restore(prefix);
-    return input.payload as InputItem;
+    return input;
   }
   async saveGoal() {
     await this.flush({ type: "thread_goal_updated", goal: this.goal ?? null });

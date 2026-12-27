@@ -41,6 +41,7 @@ cordiact (Rust 启动器)
 | `core/src/session/multi_agents.rs`、`prompts/src/multi_agent_instructions.rs` | [agent-policy.ts](../packages/agent/src/loop/agent-policy.ts)、[agents.ts](../packages/agent/src/tools/agents.ts) | 根据模型目录选择协作版本、角色与可用工具。TS 管理多层代理、线程容量、任务队列和父子消息 |
 | `core/src/tools/handlers`、`ext/goal` | [agents.ts](../packages/agent/src/tools/agents.ts)、[control.ts](../packages/agent/src/tools/control.ts) | 子线程、消息、等待、状态、目标、预算、自动续跑与规划提问 |
 | `core/src/config/edit.rs`、`rollout` | [storage.rs](../crates/system/src/storage.rs) | 原子写入选定配置，系统文件锁保护同一会话的写入 |
+| `thread-store/src/local/paginated_fork.rs`、`core/src/thread_rollout_truncation.rs` | [fork.ts](../packages/agent/src/loop/fork.ts) | 按回合定位到原始记录，选择模型和编辑器共同使用的前缀 |
 | `protocol/src/turn_input.rs`、`core/src/session/inject.rs` | [injection.ts](../packages/agent/src/loop/injection.ts)、[history.ts](../packages/agent/src/loop/history.ts) | TS 按批校验并持久化客户端历史，压缩和代理继承按条目选择内容 |
 | `context-fragments/src/side_conversation.rs`、`tui/src/app_server_session.rs` | [side.ts](../packages/agent/src/loop/side.ts)、[screen.ts](../packages/cli/src/tui/screen.ts) | 复用原版指令和历史分界。TS 隔离临时旁聊的上下文、输入队列与工具状态 |
 | `core/src/session/approved_plan.rs`、`app-server/src/request_processors/turn_processor.rs` | [approved-plan.ts](../packages/cli/src/server/approved-plan.ts)、[process.rs](../crates/system/src/process.rs) | 在目标线程沙盒内比对附件。TS 按模型预算和 UTF-8 边界加入已批准正文 |
@@ -86,7 +87,8 @@ cordiact (Rust 启动器)
 27. `tests/history.py` 和 `tests/tui.py` 检查命令与摘要的回放、跨压缩导出、临时会话、剪贴板、冲突以及确认后目标变动。
 28. `tests/children.py` 对比两代协作协议的回合归属、子线程读取、控制权限和活动通知，实测终端概览、问题跟进和审批切换。
 29. `tests/side.py` 逐字核对官方指令和边界，验证两种终端中的临时旁聊、压缩、草稿与排队内容隔离。
-30. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
+30. `tests/forks.py` 对照官方完整和指定回合的分叉、活动回合状态、实验权限和错误响应。检查压缩前的截断、重新加载和二次分叉。
+31. `scripts/reference.py` 下载的原版程序只用于对照。安装包只从这些资产中选取已核验的独立 `bwrap`，其摘要在编译时写入官方沙盒组件。
 
 ## 已知差异与后续顺序
 

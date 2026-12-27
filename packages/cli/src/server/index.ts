@@ -20,6 +20,7 @@ import {
   History,
   type Dict,
   type Settings,
+  type Resume,
 } from "@cordiact/agent";
 import { Searches } from "../search.ts";
 import { childAction, children, resumeChild } from "./children.ts";
@@ -152,6 +153,36 @@ class Server {
     const { rpc } = this.host;
     const id = kind === "start" ? undefined : string(p.threadId, "threadId");
     const active = id ? this.sessions.get(id) : undefined;
+    let boundary: Resume["boundary"];
+    if (kind === "fork") {
+      if (p.beforeTurnId != null && !rpc.experimental)
+        throw new RpcError(
+          -32600,
+          "thread/fork.beforeTurnId requires experimentalApi capability",
+        );
+      if (p.beforeTurnId != null && p.lastTurnId != null)
+        throw new RpcError(
+          -32600,
+          "`beforeTurnId` cannot be combined with `lastTurnId`",
+        );
+      if (p.ephemeral === true && p.excludeTurns !== true)
+        throw new RpcError(
+          -32600,
+          "ephemeral paginated thread/fork requires `excludeTurns: true`",
+        );
+      if (p.beforeTurnId != null)
+        boundary = {
+          mode: "before",
+          turnId: string(p.beforeTurnId, "beforeTurnId"),
+        };
+      if (p.lastTurnId != null)
+        boundary = {
+          mode: "through",
+          turnId: string(p.lastTurnId, "lastTurnId"),
+        };
+      // turn/completed can arrive before app_turn reaches the rollout.
+      if (active && !active.ui.active && active.running) await active.ready();
+    }
     if (kind === "resume" && !active && id) {
       const child = children(this.sessions.values()).get(id);
       if (child) return resumeChild(child, p);
@@ -180,7 +211,9 @@ class Server {
     const session = await Session.open(
       this.host,
       { ...p, cwd },
-      id ? { id, fork: kind === "fork" } : undefined,
+      id
+        ? { id, fork: kind === "fork", boundary, crossRoot: p.cwd != null }
+        : undefined,
     );
     this.sessions.set(session.id, session);
     const payload = await session.response(!p.excludeTurns, kind === "resume");
