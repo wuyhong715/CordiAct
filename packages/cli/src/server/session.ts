@@ -25,7 +25,12 @@ import {
   type Resume,
 } from "@cordiact/agent";
 import type { Args } from "../args.ts";
-import { answer, RpcError, type Connection } from "./connection.ts";
+import {
+  answer,
+  RpcError,
+  validateInputText,
+  type Connection,
+} from "./connection.ts";
 import { McpEditor } from "./mcp.ts";
 import { ThreadUI } from "./interaction.ts";
 import { replay, goal, started, turn } from "./protocol.ts";
@@ -34,7 +39,7 @@ const optional = (v: unknown) => (v == null ? undefined : string(v));
 function inputItems(raw: unknown): UserInput[] {
   if (!Array.isArray(raw) || !raw.length)
     throw Error("input must contain at least one item");
-  return raw.map((item): UserInput => {
+  const items = raw.map((item): UserInput => {
     const value = object(item);
     switch (value.type) {
       case "text":
@@ -68,6 +73,10 @@ function inputItems(raw: unknown): UserInput[] {
         throw Error("unsupported input type");
     }
   });
+  validateInputText(
+    items.flatMap((item) => (item.type === "text" ? [item.text] : [])),
+  );
+  return items;
 }
 function sessionOptions(p: Dict) {
   const mode =

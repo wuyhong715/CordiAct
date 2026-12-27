@@ -75,7 +75,19 @@
 
 默认在新线程使用新配置。批量写入时 `reloadUserConfig: true` 会刷新已有线程的技能、压缩提示词、审查模型和项目指令文件选项。账号、模型服务、信任和权限的修改请在新会话使用，服务级账号状态在重启编辑器服务后更新。
 
+## 规划和方案交接
+
 规划模式下，模型用独占一行的 `<proposed_plan>` 和 `</proposed_plan>` 标记方案。编辑器会收到类型为 `plan` 的条目，按 `item/plan/delta` 流式展示。最终以 `item/completed` 的 `text` 为准，可能只保留最后一版。普通文本仍走消息事件。任务清单的 `turn/plan/updated` 是另一类通知。
+
+客户端可在用户批准后将方案交给一个空闲的执行线程。声明 `experimentalApi`，对目标线程调用 `thread/prepareApprovedPlan`，传入完整的 `markdown`，可选 `attachmentPath` 必须是绝对路径。方法会返回 `prompt`。编辑器再用这一文本调用 `turn/start` 才会开始执行。
+
+```jsonl
+{"id":6,"method":"thread/prepareApprovedPlan","params":{"threadId":"THREAD_ID","markdown":"# 更新文档\n核对示例。","attachmentPath":"/home/me/project/plan.md"}}
+```
+
+在当前沙盒中能读取普通文件且内容逐字节一致时，提示中包含文件路径。校验只反映准备时的状态。请在发送前保持附件不变。无环境、符号链接、内容不符、缺失或不可读时使用请求中的正文，保留 UTF-8 字符边界，按当前模型预算分片存入会话。过长时拒绝整个请求，不截断方案。每次正文回退都会追加上下文，避免重复提交。
+
+`turn/start`、`turn/steer` 的文本总量以及方案正文分别限制为 1,048,576 个 Unicode 标量。超限返回 `-32602` 和 `data.input_error_code: "input_too_large"`。方案回退还有独立的上下文上限，最多约 10,000 token。
 
 ## MCP 请求
 
@@ -120,6 +132,7 @@
 | 本地配置 | `config/read`、`configRequirements/read`、`config/value/write`、`config/batchWrite` |
 | 文件搜索 | `fuzzyFileSearch`，实验接口 `fuzzyFileSearch/sessionStart`、`sessionUpdate`、`sessionStop` |
 | 权限 | `permissionProfile/list`、`item/permissions/requestApproval` |
+| 方案交接 | 实验接口 `thread/prepareApprovedPlan`，`item/plan/delta` 与 `plan` 条目 |
 | 协作模式 | 实验接口 `collaborationMode/list`，`turn/start` 与 `thread/settings/update` 的 `collaborationMode` |
 | 初始化和目录 | `initialize`、`initialized`、`model/list`、`skills/list`、`skills/config/write`、`skills/changed` |
 | 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout` |

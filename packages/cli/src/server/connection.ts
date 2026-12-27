@@ -37,6 +37,27 @@ export class RpcError extends Error {
     this.data = data;
   }
 }
+// protocol/src/user_input.rs and turn_processor.rs count Unicode scalars
+// across text parts. Avoid materializing an array of scalars for large frames.
+export function validateInputText(parts: string[]) {
+  const max = 1 << 20;
+  let count = 0;
+  for (const part of parts) {
+    if (!part.isWellFormed())
+      throw new RpcError(-32602, "invalid Unicode input");
+    for (const _ of part) count++;
+  }
+  if (count > max)
+    throw new RpcError(
+      -32602,
+      `Input exceeds the maximum length of ${max} characters.`,
+      {
+        input_error_code: "input_too_large",
+        max_chars: max,
+        actual_chars: count,
+      },
+    );
+}
 export interface Response {
   result: unknown;
   after?: () => void;

@@ -116,6 +116,7 @@ impl Host {
             method @ ("responses/stream" | "responses/websocket") => {
                 api::stream(self, config, params, reply, method == "responses/websocket").await
             }
+            "files/matchText" => process::match_text(self, config, params).await,
             "files/search" => search::search(params).await,
             "files/watch" => self.searches.watch(params, reply).await,
             "files/update" => self.searches.update(params),
@@ -216,8 +217,13 @@ async fn serve(paths: Arg0DispatchPaths) -> Result<()> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == patch::ARG) {
-        return patch::child(args.next().is_some_and(|a| a == "--report"));
+    if let Some(arg) = args.next() {
+        if arg == patch::ARG {
+            return patch::child(args.next().is_some_and(|a| a == "--report"));
+        }
+        if arg == process::MATCH_TEXT {
+            return process::match_text_child();
+        }
     }
     codex_arg0::arg0_dispatch_or_else(serve)
 }

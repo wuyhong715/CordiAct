@@ -77,10 +77,10 @@ export function normalize(items: readonly InputItem[]): InputItem[] {
     } else if (
       item.type === "function_call_output" &&
       item.namespace === "agent" &&
-      item.name === "goal_objective" &&
+      (item.name === "goal_objective" || item.name === "proposed_plan") &&
       !item.call_id
     ) {
-      // An untrusted goal objective has its own input item and no tool call id.
+      // Goal objectives and approved plans are unpaired context items.
     } else if (results.has(item.type)) {
       if (!item.call_id || item.type !== outputType(pending.get(item.call_id)))
         continue;

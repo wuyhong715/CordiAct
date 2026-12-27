@@ -23,6 +23,7 @@ import {
 import { Searches } from "../search.ts";
 import { Accounts } from "./accounts.ts";
 import { configuration } from "./configuration.ts";
+import { prepareApprovedPlan } from "./approved-plan.ts";
 import { McpEditor } from "./mcp.ts";
 import { Commands } from "../command.ts";
 import type { Args } from "../args.ts";
@@ -465,6 +466,7 @@ class Server {
         "turn/steer",
         "thread/settings/update",
         "thread/compact/start",
+        "thread/prepareApprovedPlan",
         "thread/revert",
         "thread/goal/get",
         "thread/goal/set",
@@ -474,6 +476,15 @@ class Server {
       throw new RpcError(-32601, "Unknown method " + method);
     const s = this.sessions.get(string(p.threadId, "threadId"));
     if (!s) throw Error("thread is not loaded");
+    if (method === "thread/prepareApprovedPlan") {
+      if (!rpc.experimental)
+        throw new RpcError(
+          -32600,
+          "thread/prepareApprovedPlan requires experimentalApi capability",
+        );
+      await s.ready();
+      return answer(await prepareApprovedPlan(s.agent, p));
+    }
     if (method === "turn/start") return s.start(p);
     if (method === "thread/settings/update") return s.update(p);
     if (method === "review/start") return s.review(p);

@@ -448,6 +448,68 @@ pub async fn apply(host: &Host, config: &Settings, params: Value) -> Result<Valu
         "delta":report["delta"].take()}))
 }
 
+// File equality primitive for the approved-plan handoff. The bytes are compared
+// by a helper in the existing permission profile. Only the boolean leaves it.
+pub const MATCH_TEXT: &str = "--cordiact-match-text";
+pub fn match_text_child() -> Result<()> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let input: Value = serde_json::from_reader(std::io::stdin().lock().take(8 * 1024 * 1024))?;
+    let path = input["path"].as_str().context("missing path")?;
+    let text = input["text"].as_str().context("missing text")?.as_bytes();
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_file() && meta.len() == text.len() as u64 {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if file.metadata()?.is_file() {
+            let mut data = Vec::new();
+            file.take(text.len() as u64 + 1).read_to_end(&mut data)?;
+            if data == text {
+                println!("match");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn match_text(host: &Host, config: &Settings, params: Value) -> Result<Value> {
+    let path = Path::new(params["path"].as_str().context("missing path")?);
+    let profile = effective(host, config, false, &patch_grants(&params)?)?;
+    ensure!(
+        path.is_absolute()
+            && profile
+                .file_system_sandbox_policy()
+                .can_read_local_path_with_cwd(path, &host.root),
+        "cannot read attachment"
+    );
+    let exe = host
+        .paths
+        .codex_self_exe
+        .as_ref()
+        .context("cannot locate system binary")?;
+    let argv = vec![exe.to_string_lossy().to_string(), MATCH_TEXT.into()];
+    let child = launch(host, profile, &host.root, argv, false, true, HashMap::new()).await?;
+    child
+        .session
+        .writer_sender()
+        .try_send(serde_json::to_vec(
+            &json!({"path":path,"text":params["text"]}),
+        )?)
+        .map_err(|_| anyhow::anyhow!("helper input unavailable"))?;
+    child.session.close_stdin();
+    let mut task = Running::new(child, false);
+    let report = task.poll_with_limit(5000, 1024).await?;
+    Ok(Value::Bool(
+        task.code == Some(0)
+            && report["output"]
+                .as_str()
+                .is_some_and(|s| s.trim() == "match"),
+    ))
+}
+
 pub async fn image(host: &Host, config: &Settings, params: Value) -> Result<Value> {
     let path = host
         .root

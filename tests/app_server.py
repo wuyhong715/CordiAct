@@ -57,6 +57,10 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
+    if response and method=="thread/prepareApprovedPlan":
+        if set(payload)!={"prompt"} or not isinstance(payload["prompt"],str):
+            raise AssertionError((method,payload))
+        return
     if response and method=="collaborationMode/list":
         if set(payload)!={"data"} or any(set(row)!={"name","mode","model","reasoning_effort"}
                                          for row in payload["data"]):
