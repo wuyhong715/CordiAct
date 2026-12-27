@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from responses import Api, message, sse
+from responses import Api, message, sse, system_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ def main():
         assert (current/"share/licenses/codex/NOTICE").exists()
         assert (current/"lib/cordiact/codex-resources/bwrap").is_file()
         # The client must work with no Node, npm, external Codex, or development overrides on PATH.
-        api.env.update(PATH="/usr/bin:/bin", NODE_OPTIONS="--require=missing.cjs")
+        api.env.update(PATH=system_path(), NODE_OPTIONS="--require=missing.cjs")
         binary=prefix/"bin/cordiact"
         assert "0.180.0" in api.run(binary, "--version").stdout
         p=api.run(binary, "exec", "--json", "--ephemeral", "-m", "gpt-6.3-astra", "installed")

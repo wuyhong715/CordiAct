@@ -84,6 +84,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(500)
 
 
+def system_path():
+    helper = os.environ.get("CORDIACT_TEST_BWRAP_DIR")
+    return ((helper+":") if helper else "")+"/usr/bin:/bin"
+
+
 class Api:
     """Use distinct temporary homes. Never read caller accounts or Codex configuration."""
     def __init__(self, callback):
@@ -121,7 +126,7 @@ trust_level = "trusted"
         bindir.mkdir()
         (bindir/"node").symlink_to(os.environ.get("CORDIACT_NODE") or shutil.which("node"))
         self.env={'HOME':str(self.home),'CODEX_HOME':str(self.codex),'CORDIACT_HOME':str(self.codex),
-                  'PATH':str(bindir)+':/usr/bin:/bin','LANG':'C.UTF-8','NO_COLOR':'1',
+                  'PATH':str(bindir)+':'+system_path(),'LANG':'C.UTF-8','NO_COLOR':'1',
                   'TERM':'xterm-256color','SHELL':'/bin/bash','RUST_LOG':'off'}
         subprocess.run(['git','init','-q'],cwd=self.ws,check=True,env=self.env)
 

@@ -31,6 +31,7 @@ jobs:
       CARGO_BUILD_JOBS: 3
       CORDIACT_BIN: ${{ github.workspace }}/target/release
       CORDIACT_NODE_DIR: ${{ github.workspace }}/../runtime-node
+      CORDIACT_TEST_BWRAP_DIR: /opt/cordiact-ci/bin
       CODEX_ORACLE: ${{ github.workspace }}/../reference/codex
       CORDIACT_BWRAP: ${{ github.workspace }}/../reference/bwrap
       RUSTUP_TOOLCHAIN: "1.101.0"
@@ -62,6 +63,19 @@ jobs:
         run: |
           bwrap --version
           "$CORDIACT_BWRAP" --version
+          # Only this checksum-pinned root-owned executable gets Ubuntu's
+          # per-application userns permission on the disposable CI VM.
+          sudo install -D -o root -g root -m 0755 "$CORDIACT_BWRAP" "$CORDIACT_TEST_BWRAP_DIR/bwrap"
+          if test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1; then
+            sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile cordiact-ci-bwrap /opt/cordiact-ci/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+          "$CORDIACT_TEST_BWRAP_DIR/bwrap" --ro-bind / / --unshare-net -- /usr/bin/true
           PYTHONPATH=tests python3 - <<'PY'
           from parity import REFERENCE, run_case
           run_case(REFERENCE,"direct")
