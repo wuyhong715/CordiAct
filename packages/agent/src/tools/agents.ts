@@ -351,6 +351,9 @@ export class AgentGroup {
       options,
       history,
       path,
+      agentRole:
+        typeof request.agent_type === "string" ? request.agent_type : "default",
+      parentTranscript: parent.history.path,
       rootTurnId: parent.state.rootTurnId ?? parent.id,
       interaction: agentUI(parent, path, () => this.#members.get(history.id)),
       processes: new Map(),

@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
   Catalog,
+  hookList,
   collaborationModes,
   injections,
   projectPath,
@@ -475,6 +476,37 @@ class Server {
           method,
           p,
         );
+      case "hooks/list": {
+        const session =
+          p.threadId == null
+            ? undefined
+            : this.sessions.get(string(p.threadId));
+        if (p.threadId != null && !session)
+          throw new RpcError(-32600, "unknown thread");
+        const active = session?.agent.state.settings ?? this.settings;
+        const paths =
+          Array.isArray(p.cwds) && p.cwds.length ? p.cwds : [active.root];
+        const data = [];
+        for (const raw of paths) {
+          const cwd = await realpath(string(raw));
+          if (session && active.root === cwd) {
+            data.push(await hookList(active, this.mcp.signal));
+            continue;
+          }
+          const system = new System(this.host.binary, cwd, this.host.home);
+          try {
+            const c = await system.call<Settings>(
+              "initialize",
+              this.host.args.init,
+              this.mcp.signal,
+            );
+            data.push(await hookList(c, this.mcp.signal));
+          } finally {
+            await system.close();
+          }
+        }
+        return answer({ data });
+      }
       case "skills/list":
         return this.#skills(p);
       case "skills/config/write": {

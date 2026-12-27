@@ -1,6 +1,7 @@
 // Port of OpenAI Codex rust-v0.180.0 app-server plugin and marketplace
 // processors. Resolve user-selected manifests in the same catalog as the CLI.
 import { join, relative, resolve, isAbsolute } from "node:path";
+import { realpath } from "node:fs/promises";
 import type { PluginSummary } from "@codex-v2/PluginSummary";
 import type { PluginInterface } from "@codex-v2/PluginInterface";
 import type { PluginDetail } from "@codex-v2/PluginDetail";
@@ -9,6 +10,7 @@ import type { PluginMarketplaceEntry } from "@codex-v2/PluginMarketplaceEntry";
 import type { PluginHookSummary } from "@codex-v2/PluginHookSummary";
 import {
   Catalog,
+  hookDeclarations,
   record,
   string,
   skills,
@@ -115,41 +117,13 @@ function summary({ entry, row }: Listed): PluginSummary {
   };
 }
 
-function hooks(id: string, path: string, config?: Dict) {
-  const entries = record(config?.hooks) ? config.hooks : (config ?? {});
-  const result: PluginHookSummary[] = [];
-  for (const [event, groups] of Object.entries(entries)) {
-    if (!Array.isArray(groups)) continue;
-    const eventName = (event.slice(0, 1).toLowerCase() +
-      event.slice(1)) as PluginHookSummary["eventName"];
-    if (
-      ![
-        "preModelRequest",
-        "postModelRequest",
-        "preToolUse",
-        "permissionRequest",
-        "postToolUse",
-        "preCompact",
-        "postCompact",
-        "sessionStart",
-        "sessionEnd",
-        "userPromptSubmit",
-        "subagentStart",
-        "subagentStop",
-        "stop",
-        "interrupt",
-      ].includes(eventName)
-    )
-      continue;
-    const snake = eventName.replace(/[A-Z]/g, (s) => "_" + s.toLowerCase());
-    groups.forEach((group, n) => {
-      if (record(group) && Array.isArray(group.hooks))
-        group.hooks.forEach((_, i) => {
-          result.push({ key: [id, path, snake, n, i].join(":"), eventName });
-        });
-    });
-  }
-  return result;
+function hooks(id: string, path: string, config?: Dict): PluginHookSummary[] {
+  return hookDeclarations(
+    record(config?.hooks) ? config.hooks : (config ?? {}),
+  ).map(({ eventName, suffix }) => ({
+    key: id + ":" + path + ":" + suffix,
+    eventName,
+  }));
 }
 async function detail(
   c: Settings,
@@ -208,13 +182,7 @@ async function detail(
         (x) => x.path === file || x.path === join(file, "SKILL.md"),
       ) ?? null;
   }
-  result.hooks = hooks(
-    entry.pluginId,
-    typeof info.hooks === "string"
-      ? relative(root, join(root, info.hooks))
-      : "hooks/hooks.json",
-    features.hooks,
-  );
+  result.hooks = hooks(entry.pluginId, features.hookFile, features.hooks);
   result.mcpServers = pkg.servers;
   return result;
 }
@@ -263,8 +231,12 @@ export async function pluginRequest(manager: Catalog, method: string, p: Dict) {
   const roots: string[] = [];
   for (const dir of strings(p.cwds)) {
     if (!isAbsolute(dir)) throw Error("expected an absolute marketplace cwd");
-    if (c.trusted && (dir === c.root || dir.startsWith(c.root + "/")))
-      roots.push(...(await projectPath(dir)));
+    if (!c.trusted) continue;
+    const path = await realpath(dir);
+    const scope = relative(c.root, path);
+    if (scope === ".." || scope.startsWith("../") || isAbsolute(scope))
+      continue;
+    roots.push(...(await projectPath(path)));
   }
   const local =
     p.marketplaceKinds == null || strings(p.marketplaceKinds).includes("local");

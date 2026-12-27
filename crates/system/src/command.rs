@@ -99,13 +99,27 @@ impl Terminal {
         params: Value,
         reply: &Reply,
     ) -> Result<Value> {
-        let req: Launch = serde_json::from_value(params)?;
+        self.launch(host, config, serde_json::from_value(params)?, reply, None)
+            .await
+    }
+    async fn launch(
+        &self,
+        host: &Host,
+        config: &Settings,
+        req: Launch,
+        reply: &Reply,
+        hook: Option<(Vec<u8>, Option<std::path::PathBuf>)>,
+    ) -> Result<Value> {
         let policy = process::evaluate(&req.argv, config)?;
         ensure!(
             policy["decision"] == "allow",
             "command denied by execution policy"
         );
-        let profile = permissions::effective(host, config, false, &[])?;
+        let profile = if let Some((_, Some(root))) = &hook {
+            permissions::plugin_hook(host, config, root)?
+        } else {
+            permissions::effective(host, config, false, &[])?
+        };
         let mut active = self.0.lock().await;
         ensure!(
             active.upgrade().is_none(),
@@ -127,7 +141,15 @@ impl Terminal {
         }
         *active = Arc::downgrade(&handle);
         drop(active);
-        reply.event(json!({"type":"ready"})).await?;
+        if let Some((data, _)) = hook {
+            handle
+                .writer_sender()
+                .try_send(data)
+                .map_err(|_| anyhow::anyhow!("hook input unavailable"))?;
+            handle.close_stdin();
+        } else {
+            reply.event(json!({"type":"ready"})).await?;
+        }
         let mut stdout_open = true;
         let mut stderr_open = true;
         let mut code = None;
@@ -157,4 +179,41 @@ impl Terminal {
         }
         Ok(json!({"exitCode":code.context("missing exit code")?}))
     }
+}
+
+// A hook gets a one-shot stream so neither it nor its input can race another
+// live command's PTY. The caller has already checked the declaration and
+// package fingerprints. Enforce the active thread policy independently.
+pub(super) async fn hook(
+    host: &Host,
+    config: &Settings,
+    params: Value,
+    reply: &Reply,
+) -> Result<Value> {
+    ensure!(
+        config.public["trusted"] == true && config.public["features"]["hooks"] != false,
+        "hooks require a trusted project"
+    );
+    let command = params["command"].as_str().context("missing hook command")?;
+    let root = params["plugin"].as_str().map(std::path::PathBuf::from);
+    let mut env = HashMap::new();
+    if let Some(root) = root.as_deref() {
+        let path = root.to_str().context("invalid hook root")?;
+        for key in ["CODEX_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"] {
+            env.insert(key.to_string(), Some(path.to_owned()));
+        }
+    }
+    let mut input = serde_json::to_vec(&params["input"])?;
+    ensure!(input.len() <= 8 * 1024 * 1024, "hook input too large");
+    input.push(b'\n');
+    let req = Launch {
+        argv: vec!["/bin/bash".into(), "-c".into(), command.into()],
+        tty: false,
+        stdin_open: true,
+        size: None,
+        env: Some(env),
+    };
+    Terminal::default()
+        .launch(host, config, req, reply, Some((input, root)))
+        .await
 }

@@ -178,6 +178,13 @@ export class ThreadUI implements Interaction {
       completedAtMs,
     });
   }
+  hook(
+    method: "hook/started" | "hook/completed",
+    turnId: string | null,
+    run: Dict,
+  ) {
+    this.rpc.notify(method, { threadId: this.id, turnId, run });
+  }
   rateLimits(
     rateLimits: import("@codex-v2/RateLimitSnapshot").RateLimitSnapshot,
   ) {

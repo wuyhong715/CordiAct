@@ -38,6 +38,8 @@ struct Init {
     #[serde(default)]
     ignore_rules: bool,
     #[serde(default)]
+    bypass_hook_trust: bool,
+    #[serde(default)]
     trust: bool,
     #[serde(default)]
     oss: bool,
@@ -539,6 +541,7 @@ impl Settings {
             "memories":memories(home, &c)?, "mcp_servers":mcp.describe(),
             "extensionConfig":document::extension_config(&c),
             "hookConfig":c["hooks"],"ignoreUserConfig":init.ignore_user_config,
+            "bypassHookTrust":init.bypass_hook_trust,
             "websockets":p["supports_websockets"].as_bool().unwrap_or(name=="openai") && c["features"]["responses_websockets"]!=false,
             "shell":env::var("SHELL").ok().filter(|s| matches!(s.as_str(),"/bin/bash"|"/bin/sh"|"/usr/bin/bash"|"/bin/zsh"|"/usr/bin/zsh")).unwrap_or_else(|| "/bin/bash".into()),
         });

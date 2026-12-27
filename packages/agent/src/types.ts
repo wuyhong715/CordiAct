@@ -130,6 +130,11 @@ export interface Interaction {
     state: import("./turn.ts").SessionState,
     nickname: string,
   ): Interaction;
+  hook?(
+    method: "hook/started" | "hook/completed",
+    turnId: string | null,
+    run: Dict,
+  ): void;
   childInput?(task: string): void;
   commandDelta?(itemId: string, delta: string): void;
   agentActivity?(
@@ -320,6 +325,9 @@ export interface Settings {
   mcp_servers: McpServer[] | null;
   packages?: import("./market/activation.ts").Package[];
   disabledPluginIds?: string[];
+  hookConfig?: Dict | null;
+  ignoreUserConfig?: boolean;
+  bypassHookTrust?: boolean;
 }
 export interface Goal {
   threadId: string;

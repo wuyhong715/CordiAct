@@ -1,5 +1,11 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/session/turn.rs,
 // core/src/stream_events_utils.rs and core/src/compact.rs (Apache-2.0).
+import {
+  beginHooks,
+  stopHook,
+  interruptHook,
+  compactHook,
+} from "../hooks/runtime.ts";
 import { turnPreferences } from "./preferences.ts";
 import { agentContext } from "./agent-policy.ts";
 import { proposalParts } from "./proposal.ts";
@@ -79,7 +85,11 @@ function threshold(turn: Turn) {
   );
 }
 
-export async function compact(turn: Turn, keepCurrent = false) {
+export async function compact(
+  turn: Turn,
+  keepCurrent = false,
+  trigger: "auto" | "manual" = "manual",
+) {
   const { history, settings } = turn;
   if (!history.items.length) return;
   turn.ui.notice("正在压缩会话上下文…");
@@ -87,6 +97,7 @@ export async function compact(turn: Turn, keepCurrent = false) {
   const source = history.items.slice();
   const tail = keepCurrent ? source.splice(-turn.currentInputs) : [];
   if (!source.length) return;
+  await compactHook(turn, true, trigger);
   const original = source.slice();
   const instruction = message(
     "user",
@@ -130,6 +141,7 @@ export async function compact(turn: Turn, keepCurrent = false) {
   }
   const keep = original.filter((i) => history.retained(i) || recent.has(i));
   await history.compact(summary, prefix, tail, keep);
+  await compactHook(turn, false, trigger, summary);
   turn.lastTokens = 0;
 }
 
@@ -176,6 +188,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
   turn.emit({ type: "turn.started" });
   let started = false;
   try {
+    const hookInputs = await beginHooks(turn, input);
     await prepare(turn);
     const priorMail = turn.state.group.drain(history.id);
     history.markContext(priorMail);
@@ -199,6 +212,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
             )
           ).map((v) => message("user", text(v)))
         : [];
+    injections.unshift(...hookInputs);
     turn.currentInputs = 1 + injections.length;
     await history.start(
       turn.initial ?? message("user", ...input),
@@ -221,7 +235,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
         history.items.length > 1 &&
         Math.max(turn.lastTokens, estimate(history.items)) >= threshold(turn)
       ) {
-        await compact(turn, step === 0);
+        await compact(turn, step === 0, "auto");
         compacted = true;
       }
       turn.steps++;
@@ -236,7 +250,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
           history.items.length < 2
         )
           throw err;
-        await compact(turn, step === 0);
+        await compact(turn, step === 0, "auto");
         compacted = true;
         batch = await sample(turn, history.items);
       }
@@ -280,6 +294,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
         !mail.length &&
         !changed.length
       ) {
+        if (await stopHook(turn)) continue;
         if (turn.auxiliary) turn.auxiliary.accepting = false;
         turn.signal.throwIfAborted();
         if (!turn.last && items.length === 0)
@@ -315,6 +330,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
         .catch(() => {});
     }
     if (turn.signal.aborted) {
+      await interruptHook(turn).catch(() => {});
       await closeSessions(turn.state);
     }
     turn.emit({ type: "error", message: reason });

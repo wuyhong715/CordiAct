@@ -5,6 +5,7 @@ import { activity } from "./loop/activities.ts";
 import { modelInfo } from "./assets.ts";
 import { TurnDiff } from "./loop/diff.ts";
 import type { Requests } from "./system.ts";
+import { approvalHook } from "./hooks/runtime.ts";
 import type { History } from "./loop/history.ts";
 import type { Plugins } from "./plugins.ts";
 import type { AgentGroup } from "./tools/agents.ts";
@@ -37,6 +38,8 @@ export interface SessionState {
   readonly installation: string;
   group: AgentGroup;
   readonly path: string;
+  readonly agentRole?: string;
+  readonly parentTranscript?: string;
   readonly rootTurnId?: string;
 }
 export class Turn {
@@ -141,6 +144,8 @@ export class Turn {
     if (this.settings.approval === "never" || this.options.reviewerFor)
       return false;
     signal.throwIfAborted();
+    const decision = await approvalHook(this, request);
+    if (decision != null) return decision;
     if (this.automatic && !request.userOnly)
       return this.state.plugins.get("guardian")(this, request, signal);
     if (!this.options.interactive) return false;

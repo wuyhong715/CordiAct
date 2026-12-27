@@ -167,7 +167,15 @@ export class Catalog {
         continue;
       await add(this.#marketRoot(name, src), name, src);
     }
-    for (const root of new Set([this.home, ...additional])) {
+    const approved = this.settings.trusted
+      ? additional.filter(
+          (root) =>
+            inside(this.settings.root, root) ||
+            inside(root, this.settings.root),
+        )
+      : [];
+    for (const root of new Set([this.home, ...approved])) {
+      if (!(await directory(root).catch(() => null))) continue;
       for (const file of marketplacePaths)
         if (await lstat(join(root, file)).catch(() => false)) {
           await add(root);

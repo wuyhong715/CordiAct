@@ -203,6 +203,12 @@ export async function configuration(
   };
   // An edit never silently replaces the transport, identity, startup
   // instructions or sandbox of a running thread.
+  const active = [...sessions];
+  if (result.paths.some((path) => path[0] === "hooks")) {
+    settings.hookConfig = result.preview.hookConfig;
+    for (const session of active)
+      session.agent.state.settings.hookConfig = result.preview.hookConfig;
+  }
   if (!single && p.reloadUserConfig) {
     const {
       skills,
@@ -219,7 +225,7 @@ export async function configuration(
       project_doc_fallback_filenames,
     };
     Object.assign(settings, changes);
-    for (const session of sessions)
+    for (const session of active)
       Object.assign(session.agent.state.settings, changes);
     if (result.paths.some((path) => path[0] === "skills"))
       return answer(response, () => host.rpc.notify("skills/changed", {}));

@@ -632,3 +632,55 @@ fn protect(
     }
     Ok(profile)
 }
+
+// Only the selected package is readable. A nested read grant is masked by
+// the parent deny on Linux, so reconstruct the restricted checkout view first.
+pub(super) fn plugin_hook(
+    host: &Host,
+    config: &Settings,
+    path: &Path,
+) -> Result<PermissionProfile> {
+    let parent = host.home.join("plugins/cache");
+    let suffix = path.strip_prefix(&parent)?;
+    ensure!(
+        suffix.components().count() == 3
+            && suffix
+                .components()
+                .all(|p| matches!(p, std::path::Component::Normal(_)))
+            && path.canonicalize()? == path
+            && path.is_dir(),
+        "invalid hook package"
+    );
+    let mut profile = config.resolved.profile.clone();
+    if let PermissionProfile::Managed { file_system, .. } = &mut profile {
+        let ManagedFileSystemPermissions::Restricted { entries, .. } = file_system else {
+            bail!("cannot isolate plugin package");
+        };
+        ensure!(
+            !host.home.starts_with(&host.root),
+            "hook workspace contains private state"
+        );
+        // Do not remove any configured deny. Split only the private-state
+        // mask we normally add ourselves in protect().
+        for private in private_dirs(host) {
+            if private != host.home {
+                entries.push(FileSystemSandboxEntry::new(
+                    FileSystemPath::Path {
+                        path: uri(&private)?,
+                    },
+                    FileSystemAccessMode::Deny,
+                ));
+            }
+        }
+        let (checkout, main) = config.private_checkout.as_ref().map_or(
+            (host.root.as_path(), host.root.as_path()),
+            |(base, main)| (base.as_path(), main.as_path()),
+        );
+        checkout_view(host, entries, checkout, main)?;
+        entries.push(FileSystemSandboxEntry::new(
+            FileSystemPath::Path { path: uri(path)? },
+            FileSystemAccessMode::Read,
+        ));
+    }
+    Ok(profile)
+}

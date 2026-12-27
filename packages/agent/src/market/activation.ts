@@ -1,6 +1,6 @@
 // Port of OpenAI Codex rust-v0.180.0 core-plugins/src/loader.rs. Marketplace
 // packages are declarative. Never import package JavaScript as a TS extension.
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { record, type Dict, type Settings } from "../types.ts";
 import type { Requests } from "../system.ts";
 import {
@@ -23,6 +23,7 @@ export interface Package {
   skills: string[];
   servers: string[];
   hooks?: Dict;
+  hookFile?: string;
 }
 export async function capabilities(root: string, info: Dict) {
   const dirs =
@@ -87,7 +88,13 @@ export async function capabilities(root: string, info: Dict) {
         root,
         typeof info.hooks === "string" ? info.hooks : "hooks/hooks.json",
       );
-  return { skills: [...new Set(skills)].sort(), servers, hooks };
+  const hookFile =
+    typeof info.hooks === "string"
+      ? relative(root, under(root, info.hooks))
+      : record(info.hooks)
+        ? ".codex-plugin/plugin.json"
+        : "hooks/hooks.json";
+  return { skills: [...new Set(skills)].sort(), servers, hooks, hookFile };
 }
 export async function activate(
   system: Requests,
@@ -126,6 +133,7 @@ export async function activate(
         skills: features.skills,
         servers: names,
         hooks: features.hooks,
+        hookFile: features.hookFile,
       });
     } catch {
       // A missing, damaged or removed package does not disable the other packages.

@@ -1,5 +1,10 @@
+import { beginHooks, endHooks } from "./hooks/runtime.ts";
 import { resolveContent } from "./loop/user-input.ts";
 export { resolveContent };
+export {
+  hookList,
+  declarations as hookDeclarations,
+} from "./hooks/discovery.ts";
 export { Catalog, marketplaceSource } from "./market/catalog.ts";
 export {
   selection as pluginSelection,
@@ -554,6 +559,7 @@ export class Agent {
   }
   async compact(signal: AbortSignal) {
     return this.#run(signal, async (turn) => {
+      await beginHooks(turn, []);
       await prepare(turn);
       try {
         await compact(turn);
@@ -585,6 +591,7 @@ export class Agent {
     );
   }
   async close() {
+    await endHooks(this.state);
     await this.state.memory?.close();
     await this.state.group.close();
     await closeSessions(this.state);

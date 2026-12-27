@@ -153,6 +153,16 @@ impl Host {
             "files/watch" => self.searches.watch(params, reply).await,
             "files/update" => self.searches.update(params),
             "files/export" => tokio::task::spawn_blocking(move || export::save(params)).await?,
+            "hook/match" => {
+                let pattern = params["pattern"].as_str().context("missing hook matcher")?;
+                let targets: Vec<String> = serde_json::from_value(params["targets"].clone())?;
+                let re = regex::RegexBuilder::new(pattern)
+                    .size_limit(1024 * 1024)
+                    .build()
+                    .context("invalid hook matcher")?;
+                Ok(json!(targets.iter().any(|value| re.is_match(value))))
+            }
+            "hook/execute" => command::hook(self, config, params, reply).await,
             "process/stream" => self.terminal.run(self, config, params, reply).await,
             "process/control" => self.terminal.control(params).await,
             "process/inspect" => process::inspect(params, config),

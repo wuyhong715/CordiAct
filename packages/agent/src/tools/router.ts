@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/tools/
 // router.rs, parallel.rs, and orchestrator.rs (Apache-2.0).
+import { toolHook } from "../hooks/runtime.ts";
 import { directSpec } from "../assets.ts";
 import { searchTools, namespaceDescription } from "./search.ts";
 import { receipt } from "../loop/history.ts";
@@ -290,7 +291,9 @@ export class Router {
     const fn = () => {
       inv.signal.throwIfAborted();
       if (this.turn.reviewBlock) throw Error(this.turn.reviewBlock);
-      return def.run(input, inv);
+      return def.code
+        ? def.run(input, inv)
+        : toolHook(this.turn, def, input, inv);
     };
     // An orchestration cell awaits its own nested calls. It must not hold the lane.
     if (def.code) return fn();

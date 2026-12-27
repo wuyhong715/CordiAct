@@ -38,6 +38,7 @@ codex-file-search = { path = "../../.upstream/codex-rs/file-search" }
 codex-execpolicy = { path = "../../.upstream/codex-rs/execpolicy" }
 futures = "0.3"
 libc = "0.2"
+regex = "1"
 tempfile = "3"
 toml_edit = "0.24"
 http = "1"

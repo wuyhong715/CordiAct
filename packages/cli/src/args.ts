@@ -297,6 +297,7 @@ export function parse(argv: string[]) {
     strict_config: v["strict-config"],
     ignore_user_config: v["ignore-user-config"],
     ignore_rules: v["ignore-rules"],
+    bypass_hook_trust: v["dangerously-bypass-hook-trust"],
   };
   return {
     v,

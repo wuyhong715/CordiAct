@@ -1,5 +1,6 @@
 // Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/model_request.rs
 // and core/src/session/turn.rs::try_run_sampling_request (Apache-2.0).
+import { modelHook } from "../hooks/runtime.ts";
 import { observeLimits } from "./rate-limits.ts";
 import { ProposalStream } from "./proposal.ts";
 import { assets } from "../assets.ts";
@@ -210,6 +211,7 @@ export async function sample(
     let phase: string | undefined;
     let plan: ProposalStream | undefined;
     const planning = !compact && turn.options.planMode && turn.ui.plan;
+    const hook = await modelHook(turn, attempt, compact);
     try {
       const complete = await turn.system.call<Complete, StreamEvent>(
         ws ? "responses/websocket" : "responses/stream",
@@ -321,8 +323,10 @@ export async function sample(
       turn.lastTokens =
         (complete.usage?.input_tokens ?? 0) +
         (complete.usage?.output_tokens ?? 0);
+      await hook?.(complete);
       return { items, complete };
     } catch (err) {
+      if (!turn.signal.aborted) await hook?.(undefined, err);
       turn.signal.throwIfAborted();
       if (
         ws &&
