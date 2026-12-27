@@ -4,6 +4,8 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
   Catalog,
+  Receipts,
+  eligibleThread,
   hookList,
   collaborationModes,
   injections,
@@ -54,6 +56,7 @@ import { type Host, Session } from "./session.ts";
 
 class Server {
   readonly host: Host;
+  readonly receipts: Receipts;
   readonly commands = new Commands();
   readonly queue: Queue;
   readonly mcp: McpEditor;
@@ -70,6 +73,7 @@ class Server {
     readonly pool?: SessionPool,
   ) {
     this.host = host;
+    this.receipts = new Receipts(host.home);
     this.sessions = pool?.sessions ?? new Map<string, Session>();
     this.queue = new Queue(
       host.home,
@@ -168,7 +172,19 @@ class Server {
           ? a.createdAt - b.createdAt
           : a.updatedAt - b.updatedAt) || a.id.localeCompare(b.id)),
     );
-    return { ...page(rows, p), backwardsCursor: null, readStates: {} };
+    const slice = page(rows, p);
+    const ids = slice.data
+      .filter(
+        (t) =>
+          eligibleThread(t) &&
+          this.sessions.get(t.id)?.agent.state.history.persisted !== false,
+      )
+      .map((t) => t.id);
+    return {
+      ...slice,
+      backwardsCursor: null,
+      readStates: this.receipts.list(ids),
+    };
   }
   async #find(id: string) {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw Error("invalid thread id");
@@ -266,7 +282,12 @@ class Server {
     const { cwd } = await this.#find(id);
     const channel = new Channel(this.pool!, this.host.rpc);
     channel.detach(this.host.rpc);
-    const s = await Session.open(this.host, { cwd }, { id, fork: false }, channel);
+    const s = await Session.open(
+      this.host,
+      { cwd },
+      { id, fork: false },
+      channel,
+    );
     this.sessions.set(id, s);
     this.queue.bind(s);
     s.mcp.start();
@@ -584,8 +605,49 @@ class Server {
             p,
           ),
         );
-      case "thread/read":
-        return answer({ thread: await this.#read(p), readState: null });
+      case "thread/read": {
+        const thread = await this.#read(p);
+        const state =
+          eligibleThread(thread) &&
+          this.sessions.get(thread.id)?.agent.state.history.persisted !== false
+            ? (this.receipts.list([thread.id])?.[thread.id] ?? null)
+            : null;
+        return answer({ thread, readState: state });
+      }
+      case "thread/readState/update": {
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        const id = string(p.threadId);
+        const operation = object(p.operation).type;
+        if (operation !== "read" && operation !== "unread")
+          throw Error("unknown read state operation");
+        const expected = string(p.expectedRevision);
+        const thread = await this.#read({ threadId: id });
+        if (
+          !eligibleThread(thread) ||
+          this.sessions.get(id)?.agent.state.history.persisted === false
+        )
+          throw new RpcError(-32600, "thread read state unavailable");
+        const { conflict, readState } = this.receipts.mark(
+          id,
+          expected,
+          operation,
+        );
+        if (conflict)
+          throw new RpcError(-32600, "read state changed", {
+            reason: "readStateConflict",
+            readState,
+          });
+        return answer({ readState }, () =>
+          this.broadcast("thread/readState/changed", {
+            threadId: id,
+            readState,
+          }),
+        );
+      }
       case "thread/items/list":
       case "thread/turns/list": {
         const { turns } = await this.#read({ ...p, includeTurns: true });

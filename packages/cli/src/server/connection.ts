@@ -98,6 +98,7 @@ export class Connection {
     else process.stdout.write(body + "\n");
   }
   notify(method: string, params: unknown) {
+    if (method === "thread/readState/changed" && !this.experimental) return;
     if (!this.blockedNotifications.has(method))
       this.#write({ method, params, emittedAtMs: Date.now() });
   }

@@ -145,6 +145,7 @@ jobs:
           python3 tests/remote.py || failed=1
           /usr/bin/python3 tests/subscriptions.py || failed=1
           /usr/bin/python3 tests/daemon.py || failed=1
+          /usr/bin/python3 tests/read_state.py || failed=1
           python3 tests/agents.py || failed=1
           /usr/bin/python3 tests/delegation.py || failed=1
           /usr/bin/python3 tests/children.py || failed=1

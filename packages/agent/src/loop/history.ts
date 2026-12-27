@@ -28,6 +28,7 @@ import {
   summaryParts,
   type Goal,
 } from "../types.ts";
+import { Receipts } from "./receipts.ts";
 import type { Injection, Retention } from "./injection.ts";
 import type { TurnPreferences } from "./preferences.ts";
 import type { Requests } from "../system.ts";
@@ -315,6 +316,7 @@ export async function deleteSession(
     )
       throw Error("session changed during delete");
     await unlink(path);
+    new Receipts(settings.home).remove(id);
   } finally {
     await system.call("session/release", { path });
   }

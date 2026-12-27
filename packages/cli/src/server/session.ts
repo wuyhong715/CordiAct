@@ -7,6 +7,7 @@ import { realpath } from "node:fs/promises";
 import type { UserInput } from "@codex-v2/UserInput";
 import {
   Agent,
+  Receipts,
   InvalidReview,
   InvalidFork,
   dynamicCatalog,
@@ -749,12 +750,23 @@ export class Session {
       throw Error("turn not found: " + before);
     this.#cancel?.abort();
     await this.#job;
+    const db = new Receipts(this.agent.state.settings.home);
+    const state = db.list([this.id])?.[this.id];
     await this.agent.revert(before);
     this.ui.turns.length = 0;
     Object.assign(this.ui.cumulative, zeroUsage());
     for (const saved of this.agent.state.history.savedTurns) {
       this.ui.turns.push(replay(saved));
       addUsage(this.ui.cumulative, saved.usage);
+    }
+    const cursor = state?.firstUnread;
+    if (
+      state &&
+      cursor?.type === "turn" &&
+      !this.ui.turns.some((t) => t.id === cursor.turnId)
+    ) {
+      const retired = db.mark(this.id, state.revision, "read");
+      if (!retired.conflict) this.ui.readState(retired.readState);
     }
     const available = this.ui.turns.length > 0;
     return answer(

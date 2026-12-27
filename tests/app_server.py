@@ -71,6 +71,11 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
+    if response and method=="thread/readState/update":
+        # This experimental response has no standalone generated schema.
+        # The published notification references exactly the same ReadState.
+        if set(payload)!={"readState"}: raise AssertionError((method,payload))
+        return check_schema("thread/readState/changed",{"threadId":"00000000-0000-0000-0000-000000000000",**payload})
     if response and method=="thread/backgroundTerminals/list":
         fields={"itemId","processId","command","cwd","osPid","cpuPercent","rssKb"}
         if (set(payload)!={"data","nextCursor"} or not isinstance(payload["data"],list)

@@ -43,7 +43,10 @@ export class Channel implements Endpoint {
     return true;
   }
   notify(method: string, p: unknown) {
-    if (method === "thread/status/changed") {
+    if (
+      method === "thread/status/changed" ||
+      method === "thread/readState/changed"
+    ) {
       this.#pool.broadcast(method, p);
       return;
     }

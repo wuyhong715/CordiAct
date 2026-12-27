@@ -1,9 +1,9 @@
 // Port of Codex rust-v0.180.0 state/src/runtime/queued_items and
 // app-server/src/request_processors/thread_queue_processor.rs (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { privateDatabase } from "./database.ts";
 import type { QueuedSubmission } from "@codex-v2/QueuedSubmission";
 import type { UserInput } from "@codex-v2/UserInput";
 import { record, type Dict } from "../types.ts";
@@ -59,30 +59,10 @@ export class Submissions {
   ): T {
     if (!/^[0-9a-f-]{36}$/.test(thread)) throw Error("invalid thread id");
     if (!write && !existsSync(this.path)) return action([]);
-    const fd = openSync(
-      this.path,
-      constants.O_RDWR |
-        constants.O_NOFOLLOW |
-        constants.O_CREAT |
-        constants.O_NONBLOCK,
-      0o600,
-    );
-    try {
-      const file = fstatSync(fd);
-      if (
-        !file.isFile() ||
-        file.nlink !== 1 ||
-        file.uid !== process.getuid?.() ||
-        (file.mode & 0o077) !== 0
-      )
-        throw Error("invalid queue database");
-    } finally {
-      closeSync(fd);
-    }
-    const db = new DatabaseSync(this.path, { timeout: 3000 });
+    const db = privateDatabase(this.path);
     try {
       db.exec(
-        "PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS submissions (thread TEXT NOT NULL, id TEXT PRIMARY KEY, position INTEGER NOT NULL, body TEXT NOT NULL); CREATE INDEX IF NOT EXISTS submission_order ON submissions(thread,position)",
+        "CREATE TABLE IF NOT EXISTS submissions (thread TEXT NOT NULL, id TEXT PRIMARY KEY, position INTEGER NOT NULL, body TEXT NOT NULL); CREATE INDEX IF NOT EXISTS submission_order ON submissions(thread,position)",
       );
       if (write) db.exec("BEGIN IMMEDIATE");
       const rows = db

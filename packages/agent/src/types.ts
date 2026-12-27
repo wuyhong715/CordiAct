@@ -126,6 +126,7 @@ export type McpInput = Extract<
 export type McpField =
   import("@codex-v2/McpElicitationPrimitiveSchema").McpElicitationPrimitiveSchema;
 export interface Interaction {
+  readState?(state: import("@codex-v2/ThreadReadState").ThreadReadState): void;
   child?(
     state: import("./turn.ts").SessionState,
     nickname: string,

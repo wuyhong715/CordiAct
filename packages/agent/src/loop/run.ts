@@ -6,6 +6,7 @@ import {
   interruptHook,
   compactHook,
 } from "../hooks/runtime.ts";
+import { publish } from "./receipts.ts";
 import { turnPreferences } from "./preferences.ts";
 import { agentContext } from "./agent-policy.ts";
 import { proposalParts } from "./proposal.ts";
@@ -313,6 +314,7 @@ export async function runTurn(turn: Turn, input: Content[]) {
         items: turn.planItems,
       });
     await history.complete(turn.id, turn.last, turn.usage);
+    publish(turn);
     if (turn.diff?.latest) turn.ui.diff?.(turn.diff.latest);
     turn.emit({ type: "turn.completed", usage: turn.usage });
     return turn.last;
@@ -327,6 +329,9 @@ export async function runTurn(turn: Turn, input: Content[]) {
       history.items = normalize(history.items);
       await history
         .flush({ type: "turn_aborted", turn_id: turn.id, reason })
+        .then(() => {
+          if (!turn.signal.aborted || turn.last) publish(turn, true);
+        })
         .catch(() => {});
     }
     if (turn.signal.aborted) {

@@ -178,6 +178,12 @@ export class ThreadUI implements Interaction {
       completedAtMs,
     });
   }
+  readState(readState: import("@codex-v2/ThreadReadState").ThreadReadState) {
+    this.rpc.notify("thread/readState/changed", {
+      threadId: this.id,
+      readState,
+    });
+  }
   hook(
     method: "hook/started" | "hook/completed",
     turnId: string | null,
