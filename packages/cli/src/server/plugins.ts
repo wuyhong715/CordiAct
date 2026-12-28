@@ -92,15 +92,27 @@ function display(entry: PluginEntry): PluginInterface | null {
 type Listed = Awaited<
   ReturnType<Catalog["list"]>
 >["catalogs"][number]["plugins"][number];
-function summary({ entry, row }: Listed): PluginSummary {
-  const { pluginId, name, installed, enabled, installPolicy, authPolicy } = row;
+function summary(home: string, { entry, row }: Listed): PluginSummary {
+  const {
+    pluginId,
+    name,
+    installed,
+    enabled,
+    installPolicy,
+    authPolicy,
+    version,
+    marketplaceName,
+  } = row;
   const local = entry.manifest?.version ?? entry.fallback.version;
   return {
     id: pluginId,
     remotePluginId: null,
     version: null,
     localVersion: typeof local === "string" ? local : null,
-    installedPath: null,
+    installedPath:
+      installed && typeof version === "string"
+        ? join(home, "plugins", "cache", marketplaceName, name, version)
+        : null,
     name,
     shareContext: null,
     source: source(entry.source),
@@ -138,7 +150,7 @@ async function detail(
   const result: PluginDetail = {
     marketplaceName: entry.marketplaceName,
     marketplacePath: path,
-    summary: summary(item),
+    summary: summary(c.home, item),
     shareUrl: null,
     description: typeof info.description === "string" ? info.description : null,
     skills: [],
@@ -335,7 +347,7 @@ export async function pluginRequest(
           p.row.installed ||
           suggestions.has(p.entry.name),
       )
-      .map(summary);
+      .map((item) => summary(c.home, item));
     if (method === "plugin/installed" && !rows.length) continue;
     marketplaces.push({
       name: market.name,
