@@ -327,9 +327,11 @@ function connectBridge() {
   if (bridgeConnected || !bridge) return;
   bridgeConnected = true;
   const loadPlugins = async () => {
-    const value = await bridge
-      .request?.("plugin/list", { cwds: [], marketplaceKinds: ["local"] })
-      .catch(() => undefined);
+    const value = bridge.request
+      ? await bridge
+          .request("plugin/list", { cwds: [], marketplaceKinds: ["local"] })
+          .catch(() => undefined)
+      : undefined;
     if (!value || typeof value !== "object") return;
     const marketplaces = (value as { marketplaces?: unknown }).marketplaces;
     if (!Array.isArray(marketplaces)) return;
