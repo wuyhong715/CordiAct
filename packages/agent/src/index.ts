@@ -55,6 +55,12 @@ export type {
 } from "./tools/pipeline.ts";
 export { EventBus } from "./event-bus.ts";
 export type { EventMap, EventName, EventListener } from "./event-bus.ts";
+export {
+  ApprovalLifecycle,
+  type ApprovalLifecycleEvent,
+  type ApprovalLifecycleListener,
+  type ApprovalLifecycleStatus,
+} from "./approval-lifecycle.ts";
 export type { AgentEventMap } from "./plugins.ts";
 export type { AgentCapabilityMap } from "./plugins.ts";
 export {

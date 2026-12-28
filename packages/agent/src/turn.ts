@@ -143,16 +143,44 @@ export class Turn {
     );
   }
   async approve(request: ApprovalRequest, signal = this.signal) {
-    if (this.settings.approval === "never" || this.options.reviewerFor)
-      return false;
-    signal.throwIfAborted();
-    const decision = await approvalHook(this, request);
-    if (decision != null) return decision;
-    if (this.automatic && !request.userOnly)
-      return this.state.plugins.get("guardian")(this, request, signal);
-    if (!this.options.interactive) return false;
-    const answer = await this.ui.approve(request, signal);
-    signal.throwIfAborted();
-    return answer;
+    const id = randomUUIDv7();
+    this.state.plugins.approvals.request(id, request);
+    const finish = (
+      status: Exclude<
+        import("./approval-lifecycle.ts").ApprovalLifecycleStatus,
+        "requested"
+      >,
+      reason?: string,
+    ) => {
+      this.state.plugins.approvals.transition(id, status, reason);
+      return status === "approved";
+    };
+    try {
+      if (this.settings.approval === "never" || this.options.reviewerFor)
+        return finish("denied", "approval policy");
+      signal.throwIfAborted();
+      const decision = await approvalHook(this, request);
+      if (decision != null)
+        return finish(decision ? "approved" : "denied", "hook");
+      if (this.automatic && !request.userOnly) {
+        const answer = await this.state.plugins.get("guardian")(
+          this,
+          request,
+          signal,
+        );
+        return finish(answer ? "approved" : "denied", "automatic reviewer");
+      }
+      if (!this.options.interactive)
+        return finish("denied", "non-interactive session");
+      const answer = await this.ui.approve(request, signal);
+      signal.throwIfAborted();
+      return finish(answer ? "approved" : "denied", "user");
+    } catch (error) {
+      finish(
+        signal.aborted ? "cancelled" : "failed",
+        error instanceof Error ? error.message : String(error),
+      );
+      throw error;
+    }
   }
 }

@@ -15,6 +15,11 @@ import type { Definition } from "./tools/router.ts";
 import { EventBus, type EventMap } from "./event-bus.ts";
 import { CapabilityRegistry } from "./capabilities.ts";
 import { ToolPipeline } from "./tools/pipeline.ts";
+import {
+  ApprovalLifecycle,
+  type ApprovalLifecycleEvent,
+  type ApprovalLifecycleStatus,
+} from "./approval-lifecycle.ts";
 
 export interface AgentEventMap extends EventMap {
   turn: ThreadEvent;
@@ -34,7 +39,13 @@ export interface AgentEventMap extends EventMap {
     phase: "started" | "completed" | "failed";
     error?: string;
   };
-  approval: { id: string; approved: boolean; kind: string };
+  approval: {
+    id: string;
+    approved: boolean;
+    kind: string;
+    status?: ApprovalLifecycleStatus;
+    reason?: string;
+  };
   llm: {
     id: string;
     phase: "started" | "completed" | "failed";
@@ -70,11 +81,23 @@ export class Plugins {
   readonly events = new EventBus<AgentEventMap>();
   readonly capabilities = new CapabilityRegistry<AgentCapabilityMap>();
   readonly toolPipeline = new ToolPipeline();
+  readonly approvals = new ApprovalLifecycle();
   readonly #ids = new Set<string>();
   readonly #tools = new Map<string, Tool>();
   readonly #listeners = new Set<Listener>();
   readonly #providers = new Map<string, ToolFactory>();
   readonly #disposers: (() => void | Promise<void>)[] = [];
+  constructor() {
+    this.approvals.on((event: ApprovalLifecycleEvent) => {
+      this.events.emit("approval", {
+        id: event.id,
+        approved: event.status === "approved",
+        kind: event.kind,
+        status: event.status,
+        ...(event.reason ? { reason: event.reason } : {}),
+      });
+    });
+  }
   #register(id: string) {
     if (
       typeof id !== "string" ||
@@ -232,6 +255,7 @@ export class Plugins {
     this.#listeners.clear();
     this.events.clear();
     this.toolPipeline.clear();
+    this.approvals.clear();
     const cleanup = this.#disposers.splice(0).reverse();
     cleanup.push(() => this.#ctx.fiber.dispose());
     const errors: unknown[] = [];
