@@ -92,7 +92,7 @@ function display(entry: PluginEntry): PluginInterface | null {
 type Listed = Awaited<
   ReturnType<Catalog["list"]>
 >["catalogs"][number]["plugins"][number];
-function summary(home: string, { entry, row }: Listed): PluginSummary {
+function summary({ entry, row }: Listed): PluginSummary {
   const {
     pluginId,
     name,
@@ -100,8 +100,6 @@ function summary(home: string, { entry, row }: Listed): PluginSummary {
     enabled,
     installPolicy,
     authPolicy,
-    version,
-    marketplaceName,
   } = row;
   const local = entry.manifest?.version ?? entry.fallback.version;
   return {
@@ -109,10 +107,6 @@ function summary(home: string, { entry, row }: Listed): PluginSummary {
     remotePluginId: null,
     version: null,
     localVersion: typeof local === "string" ? local : null,
-    installedPath:
-      installed && typeof version === "string"
-        ? join(home, "plugins", "cache", marketplaceName, name, version)
-        : null,
     name,
     shareContext: null,
     source: source(entry.source),
@@ -150,7 +144,7 @@ async function detail(
   const result: PluginDetail = {
     marketplaceName: entry.marketplaceName,
     marketplacePath: path,
-    summary: summary(c.home, item),
+    summary: summary(item),
     shareUrl: null,
     description: typeof info.description === "string" ? info.description : null,
     skills: [],
@@ -284,7 +278,7 @@ export async function pluginRequest(
       );
     case "plugin/uninstall":
       await run(method, () => manager.remove(string(p.pluginId)));
-      return completed({ pluginId: string(p.pluginId) });
+      return completed({});
     case "plugin/reconcile": {
       // Local installs take effect synchronously. Report changed remote packages
       // only when there is a remote reconciler for this provider.
@@ -347,7 +341,7 @@ export async function pluginRequest(
           p.row.installed ||
           suggestions.has(p.entry.name),
       )
-      .map((item) => summary(c.home, item));
+      .map(summary);
     if (method === "plugin/installed" && !rows.length) continue;
     marketplaces.push({
       name: market.name,
