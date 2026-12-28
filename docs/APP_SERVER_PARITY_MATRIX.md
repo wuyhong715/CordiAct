@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | `initialize`、`initialized` | 迁移中 | clientInfo、capabilities 和通知选择 |
 | `thread/start` | 迁移中 | cwd、模型、沙盒、审批、环境和动态工具 |
-| `thread/resume` | 迁移中 | 未完成 item replay、sequence cursor 和权限恢复 |
+| `thread/resume` | 迁移中 | 未完成 item replay 已接入，sequence cursor 和权限恢复仍需对照 |
 | `thread/read` | 迁移中 | metadata、turns、items 和分页 |
-| `thread/loaded/list` | 待实现 | 当前连接中的线程和子线程 |
+| `thread/loaded/list` | 已对齐 | 当前连接中的线程和子线程 |
 | `thread/closed` | 迁移中 | 登录、daemon 关闭和显式关闭原因 |
 | `turn/start`、`turn/steer` | 迁移中 | 输入、队列、设置快照和回合归属 |
 | `turn/interrupt` | 迁移中 | 幂等取消和未完成工具回执 |
@@ -20,11 +20,11 @@
 
 | 方法或通知 | CordiAct 状态 | 对齐重点 |
 | --- | --- | --- |
-| `thread/metadata/list` | 待实现 | 名称、更新时间、分页 cursor |
-| `thread/memory/read` | 待实现 | 线程摘要和默认关闭的记忆能力 |
+| `thread/metadata/list` | 迁移中 | 已返回持久化元数据，名称、更新时间和分页 cursor 仍需对照 |
+| `thread/memory/read` | 迁移中 | 已读取已加载线程的 memory snapshot，默认关闭和未加载线程语义仍需对照 |
 | `thread/settings/update` | 迁移中 | 模型、effort、summary、serviceTier、权限和环境 |
-| `turn/settings/update` | 待实现 | 当前回合可变设置和拒绝并发变更 |
-| `thread/search/stream` | 待实现 | 增量结果、取消和跨日志检索 |
+| `turn/settings/update` | 迁移中 | 复用线程设置校验，当前回合可变设置和拒绝并发变更仍需对照 |
+| `thread/search/stream` | 迁移中 | 已提供最终页和 partial 通知，取消和跨日志检索仍需对照 |
 | `experimentalFeature/list` | 已对齐 | 顺序、默认值、过滤和紧凑分页 |
 | `config/read` | 已对齐 | layers、version 和敏感字段过滤 |
 | `config/value/write`、`config/batchWrite` | 已对齐 | expectedVersion、原子批量和冲突错误 |
@@ -55,7 +55,7 @@
 | `account/read`、`account/logout` | 迁移中 | 账号隔离和敏感字段过滤 |
 | `account/rateLimits/read` | 待实现 | limitId、分页和更新通知 |
 | `account/login/start`、`cancel` | 待实现 | 浏览器、设备码和超时 |
-| `daemon/start`、`daemon/status`、`daemon/stop` | 待实现 | 本地宿主生命周期和认证 token |
+| `daemon/start`、`daemon/status`、`daemon/stop` | 迁移中 | daemon 生命周期已有，Web 静态宿主、一次性 token 和 Origin allowlist 已接入 |
 
 ## 事件一致性要求
 
