@@ -12,6 +12,33 @@ import type { sample } from "./loop/model.ts";
 import type { autoReview } from "./loop/guardian.ts";
 import type { runTurn } from "./loop/run.ts";
 import type { Definition } from "./tools/router.ts";
+import { EventBus, type EventMap } from "./event-bus.ts";
+
+export interface AgentEventMap extends EventMap {
+  turn: ThreadEvent;
+  step: {
+    id: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+  tool: {
+    id: string;
+    name: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+  session: {
+    id: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+  approval: { id: string; approved: boolean; kind: string };
+  llm: {
+    id: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+}
 
 export interface Services {
   context: typeof initialContext;
@@ -33,6 +60,7 @@ type Listener = (
 ) => void | Promise<void>;
 export class Plugins {
   readonly #ctx = new Context();
+  readonly events = new EventBus<AgentEventMap>();
   readonly #ids = new Set<string>();
   readonly #tools = new Map<string, Tool>();
   readonly #listeners = new Set<Listener>();
@@ -97,6 +125,7 @@ export class Plugins {
     return [...this.#ids];
   }
   emit(event: ThreadEvent) {
+    this.events.emit("turn", event);
     for (const listener of this.#listeners) {
       try {
         // Observers cannot delay a turn or terminate it via an unhandled
@@ -143,6 +172,20 @@ export class Plugins {
           if (typeof fn !== "function") throw Error("invalid plugin listener");
           this.#listeners.add(fn);
         },
+        on: (name, fn) => {
+          check();
+          if (
+            typeof name !== "string" ||
+            !/^[a-z][a-z0-9_.-]{0,63}$/.test(name) ||
+            typeof fn !== "function"
+          )
+            throw Error("invalid plugin event listener");
+          const remove = this.events.on(
+            name as keyof AgentEventMap,
+            fn as (event: AgentEventMap[keyof AgentEventMap]) => unknown,
+          );
+          this.#disposers.push(remove);
+        },
         dispose: (fn) => {
           check();
           if (typeof fn !== "function") throw Error("invalid plugin disposer");
@@ -155,6 +198,7 @@ export class Plugins {
   }
   async close() {
     this.#listeners.clear();
+    this.events.clear();
     const cleanup = this.#disposers.splice(0).reverse();
     cleanup.push(() => this.#ctx.fiber.dispose());
     const errors: unknown[] = [];

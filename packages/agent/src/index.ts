@@ -43,6 +43,9 @@ import { memoryTools } from "./memories/tools.ts";
 import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
+export { EventBus } from "./event-bus.ts";
+export type { EventMap, EventName, EventListener } from "./event-bus.ts";
+export type { AgentEventMap } from "./plugins.ts";
 import type { Requests } from "./system.ts";
 import {
   userShell,

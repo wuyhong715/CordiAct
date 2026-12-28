@@ -28,6 +28,11 @@ export interface Tool {
 export interface Activation {
   tool(tool: Tool): void;
   onEvent(listener: (event: Readonly<Record<string, unknown>>) => void): void;
+  /** Subscribe to a named runtime event. The host owns event ordering. */
+  on(
+    name: string,
+    listener: (event: unknown) => unknown | Promise<unknown>,
+  ): void;
   dispose(handler: () => void | Promise<void>): void;
 }
 export interface Plugin {
