@@ -1,4 +1,4 @@
-// Public TS extension surface for the 0.180.0 port. Plugins are trusted client code.
+// Public TS extension surface for the 0.181.0-alpha.32 port. Plugins are trusted client code.
 export type Json =
   null | boolean | string | number | Json[] | { [key: string]: Json };
 export type Parameters = {
@@ -35,3 +35,28 @@ export interface Plugin {
   activate(activation: Activation): void | Promise<void>;
 }
 export const definePlugin = (plugin: Plugin): Plugin => plugin;
+
+export type BundleCapability =
+  | "llm"
+  | "sessions"
+  | "systemPrompt"
+  | "tools"
+  | "agents"
+  | "agentLoop"
+  | "approvals"
+  | "ui";
+export interface BundleManifest {
+  readonly format: "cordiact.bundle/v1";
+  readonly id: string;
+  readonly version: string;
+  readonly source?: Readonly<Record<string, unknown>>;
+  readonly compatibility?: Readonly<{
+    node?: string;
+    sdk?: string;
+    cordex?: string;
+  }>;
+  readonly capabilities?: readonly BundleCapability[];
+  readonly entry: string;
+  readonly files?: readonly { path: string; sha256: string }[];
+}
+export const defineBundle = (bundle: BundleManifest): BundleManifest => bundle;
