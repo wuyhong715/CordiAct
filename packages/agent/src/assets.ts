@@ -21,6 +21,7 @@ export interface Model {
   input_modalities: ("text" | "image" | "audio")[];
   experimental_supported_tools?: string[] | null;
   multi_agent_version?: "v1" | "v2" | "disabled";
+  multi_agent_tools_in_code_mode?: boolean | null;
   additional_speed_tiers?: string[];
   service_tiers?: { id: string; name: string; description: string }[];
   default_service_tier?: string | null;

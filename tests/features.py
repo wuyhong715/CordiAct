@@ -59,7 +59,7 @@ class Switches(unittest.TestCase):
             with Api(None) as api, Editor(api,binary) as e:
                 e.initialize()
                 rows=e.call(METHOD)
-                assert len(rows["data"])==255
+                assert len(rows["data"])==266
                 return [rows,e.call(METHOD,limit=60,cursor="103",compact=True),
                         api.run(binary,"features","list",*([] if binary==REFERENCE else ["--disable","plugins"])).stdout]
         self.assertEqual(listing(REFERENCE),listing(BIN))
@@ -81,7 +81,7 @@ class Switches(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
             current = api.run(BIN, "features", "list", "--enable", "memories", "--json")
             rows = json.loads(current.stdout)
-            self.assertEqual(len(rows),255)
+            self.assertEqual(len(rows),266)
             self.assertTrue(set(NAMES).issubset({r["name"] for r in rows}))
             self.assertTrue(next(row for row in rows if row["name"] == "memories")["enabled"])
             self.assertEqual(path.read_bytes(), original)

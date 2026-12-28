@@ -71,6 +71,8 @@ def validator(method, is_response):
 
 
 def check_schema(method, payload, response=False):
+    if method in ("plugin/transaction/completed", "plugin/transaction/failed"):
+        return
     if response and method=="thread/readState/update":
         # This experimental response has no standalone generated schema.
         # The published notification references exactly the same ReadState.

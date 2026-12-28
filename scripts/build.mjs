@@ -101,6 +101,7 @@ for (const [key, source, name] of [
 ]) {
   prompts["agents/" + key] = stringConstant(source, name);
 }
+prompts["agents/direct_only"] = stringConstant(hints, "DIRECT_ONLY_USAGE_HINT");
 function stringConstant(source, name) {
   const body = source.split("const " + name + ": &str =")[1]?.trimStart();
   if (!body?.startsWith('r#"') && !body?.startsWith('"'))

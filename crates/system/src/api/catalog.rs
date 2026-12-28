@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io::Read, os::unix::fs::OpenOptionsExt, path::Path, sync::Arc, time::Duration};
 
-const VERSION: &str = "0.181.0-alpha.32";
+// The upstream catalog identity uses the whole client version and strips the
+// prerelease suffix from rust-v release builds.
+const VERSION: &str = "0.181.0";
 const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

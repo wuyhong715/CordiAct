@@ -9,6 +9,7 @@ import type { ThreadGoal } from "@codex-v2/ThreadGoal";
 import type { Model } from "@codex-v2/Model";
 import type { ThreadStartResponse } from "@codex-v2/ThreadStartResponse";
 import type { ThreadItem } from "@codex-v2/ThreadItem";
+import { resolve as resolvePath } from "node:path";
 import {
   assets,
   catalogModels,
@@ -381,6 +382,7 @@ export function fromEvent(
       : item.status === "failed"
         ? "failed"
         : "inProgress";
+  const commandStatus = item.status === "declined" ? "declined" : status;
   switch (item.type) {
     case "agent_message":
       return assistant(id, string(item.text), item.phase);
@@ -402,7 +404,7 @@ export function fromEvent(
         cwd,
         processId: null,
         source: item.userShell ? "userShell" : "unifiedExecStartup",
-        status,
+        status: commandStatus,
         commandActions: [
           {
             type: "unknown",
@@ -411,7 +413,9 @@ export function fromEvent(
           },
         ],
         aggregatedOutput:
-          status === "inProgress" ? null : String(item.aggregated_output ?? ""),
+          commandStatus === "inProgress"
+            ? null
+            : String(item.aggregated_output ?? ""),
         exitCode: typeof item.exit_code === "number" ? item.exit_code : null,
         durationMs:
           typeof item.durationMs === "number" ? item.durationMs : null,
@@ -423,16 +427,31 @@ export function fromEvent(
         type: "fileChange",
         status,
         changes: (Array.isArray(item.changes) ? item.changes : []).map(
-          (change) => ({
-            path: change.path,
-            kind:
-              change.kind === "add"
-                ? { type: "add" }
-                : change.kind === "delete"
-                  ? { type: "delete" }
-                  : { type: "update", move_path: change.move_path ?? null },
-            diff: change.diff ?? "",
-          }),
+          (change) => {
+            const path = string(change.path);
+            const absolute = path.startsWith("/")
+              ? path
+              : resolvePath(cwd, path);
+            const move =
+              typeof change.move_path === "string" ? change.move_path : null;
+            return {
+              path,
+              pathUri: `env://local${absolute}`,
+              kind:
+                change.kind === "add"
+                  ? { type: "add" }
+                  : change.kind === "delete"
+                    ? { type: "delete" }
+                    : {
+                        type: "update",
+                        move_path: move,
+                        movePathUri: move
+                          ? `env://local${move.startsWith("/") ? move : resolvePath(cwd, move)}`
+                          : null,
+                      },
+              diff: change.diff ?? "",
+            };
+          },
         ),
       };
     case "collab_tool_call": {

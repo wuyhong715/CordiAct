@@ -42,10 +42,22 @@ function role(turn: Turn) {
   const concurrency = `There are ${slots} available concurrency slots, meaning that up to ${slots} agents can be active at once, including you.`;
   const body = checklistEnabled(turn.settings) ? base : withoutChecklist(base);
   const wait = c?.wait_enabled === false ? "" : released("wait") + "\n\n";
+  const directOnly =
+    agentVersion(turn) === "v2" &&
+    turn.model.multi_agent_tools_in_code_mode !== true
+      ? released("direct_only")
+      : "";
   const overrides =
     c?.model_overrides === false ? "" : "\n\n" + released("overrides");
   return (
-    body + "\n" + released("shared") + "\n" + wait + concurrency + overrides
+    body +
+    "\n" +
+    directOnly +
+    released("shared") +
+    "\n" +
+    wait +
+    concurrency +
+    overrides
   );
 }
 

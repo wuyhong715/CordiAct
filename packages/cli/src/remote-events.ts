@@ -51,8 +51,12 @@ function project(i: ThreadItem): Details | undefined {
     case "fileChange":
       return {
         type: "file_change",
-        changes: i.changes.map((c) => ({ path: c.path, kind: c.kind.type })),
-        status: i.status === "declined" ? "failed" : snake(i.status),
+        changes: i.changes.map((c) => ({
+          path: c.path,
+          path_uri: c.pathUri ?? null,
+          kind: c.kind.type,
+        })),
+        status: snake(i.status),
       };
     case "mcpToolCall":
       return {
