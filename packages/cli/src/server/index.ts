@@ -607,7 +607,9 @@ class Server {
             -32600,
             method + " requires experimentalApi capability",
           );
-        return profileRequest(this.settings, method, p);
+        return profileRequest(this.settings, method, p, (event, payload) =>
+          this.broadcast(event, payload),
+        );
       case "hooks/list": {
         const session =
           p.threadId == null

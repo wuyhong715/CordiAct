@@ -64,6 +64,7 @@ export async function profileRequest(
   settings: Settings,
   method: string,
   params: Dict,
+  notify?: (method: string, params: unknown) => void,
 ) {
   const manager = store(settings);
   switch (method) {
@@ -123,7 +124,9 @@ export async function profileRequest(
           result.reason ?? "profile transaction failed",
           result,
         );
-      return answer(result);
+      return answer(result, () =>
+        notify?.("plugin/transaction/completed", result),
+      );
     }
     default:
       throw new RpcError(-32601, "Unknown profile method " + method);
