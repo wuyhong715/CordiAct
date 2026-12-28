@@ -33,6 +33,11 @@ export interface Activation {
     name: string,
     listener: (event: unknown) => unknown | Promise<unknown>,
   ): void;
+  capability(name: string, provider: unknown): void;
+  decorateCapability(
+    name: string,
+    decorator: (provider: unknown) => unknown,
+  ): void;
   dispose(handler: () => void | Promise<void>): void;
 }
 export interface Plugin {

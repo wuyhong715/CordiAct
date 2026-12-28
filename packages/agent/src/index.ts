@@ -43,9 +43,12 @@ import { memoryTools } from "./memories/tools.ts";
 import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
+export { CapabilityRegistry } from "./capabilities.ts";
+export type { CapabilityMap, CapabilityDecorator } from "./capabilities.ts";
 export { EventBus } from "./event-bus.ts";
 export type { EventMap, EventName, EventListener } from "./event-bus.ts";
 export type { AgentEventMap } from "./plugins.ts";
+export type { AgentCapabilityMap } from "./plugins.ts";
 export {
   resolveEffectiveSettings,
   settingsPrecedence,
@@ -157,6 +160,9 @@ export function defaults() {
   plugins.tools("codex-dynamic", dynamicTools);
   plugins.tools("codex-multi-agent", agentTools);
   plugins.tools("codex-control", controlTools);
+  plugins.capabilities.provide("llm", sample);
+  plugins.capabilities.provide("systemPrompt", initialContext);
+  plugins.capabilities.provide("tools", (turn) => plugins.definitions(turn));
   return plugins;
 }
 async function installation(home: string, ephemeral: boolean) {

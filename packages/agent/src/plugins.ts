@@ -13,6 +13,7 @@ import type { autoReview } from "./loop/guardian.ts";
 import type { runTurn } from "./loop/run.ts";
 import type { Definition } from "./tools/router.ts";
 import { EventBus, type EventMap } from "./event-bus.ts";
+import { CapabilityRegistry } from "./capabilities.ts";
 
 export interface AgentEventMap extends EventMap {
   turn: ThreadEvent;
@@ -39,6 +40,11 @@ export interface AgentEventMap extends EventMap {
     error?: string;
   };
 }
+export interface AgentCapabilityMap {
+  llm: typeof sample;
+  systemPrompt: typeof initialContext;
+  tools: ToolFactory;
+}
 
 export interface Services {
   context: typeof initialContext;
@@ -61,6 +67,7 @@ type Listener = (
 export class Plugins {
   readonly #ctx = new Context();
   readonly events = new EventBus<AgentEventMap>();
+  readonly capabilities = new CapabilityRegistry<AgentCapabilityMap>();
   readonly #ids = new Set<string>();
   readonly #tools = new Map<string, Tool>();
   readonly #listeners = new Set<Listener>();
@@ -185,6 +192,20 @@ export class Plugins {
             fn as (event: AgentEventMap[keyof AgentEventMap]) => unknown,
           );
           this.#disposers.push(remove);
+        },
+        capability: (name, provider) => {
+          check();
+          this.#disposers.push(
+            this.capabilities.replaceExternal(name, provider),
+          );
+        },
+        decorateCapability: (name, decorator) => {
+          check();
+          if (typeof decorator !== "function")
+            throw Error("invalid capability decorator");
+          this.#disposers.push(
+            this.capabilities.decorateExternal(name, decorator),
+          );
         },
         dispose: (fn) => {
           check();

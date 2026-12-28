@@ -104,7 +104,9 @@ export async function compact(
     "user",
     text(settings.compact_prompt || prompt("compact/prompt")),
   );
-  const sample = turn.state.plugins.get("sample");
+  const sample = turn.state.plugins.capabilities.getOr("llm", () =>
+    turn.state.plugins.get("sample"),
+  );
   let summary = "";
   for (;;) {
     try {
@@ -147,12 +149,15 @@ export async function compact(
 }
 
 export async function prepare(turn: Turn) {
-  turn.context = await turn.state.plugins.get("context")(
-    turn.settings,
-    turn.options,
-    turn.model,
+  const context = turn.state.plugins.capabilities.getOr("systemPrompt", () =>
+    turn.state.plugins.get("context"),
   );
-  turn.router = new Router(turn, await turn.state.plugins.definitions(turn));
+  turn.context = await context(turn.settings, turn.options, turn.model);
+  const tools = turn.state.plugins.capabilities.getOr(
+    "tools",
+    () => (current: Turn) => turn.state.plugins.definitions(current),
+  );
+  turn.router = new Router(turn, await tools(turn));
   const namespaces = [
     ...new Set(turn.router.deferred().map((def) => def.namespace!)),
   ].sort();
@@ -240,7 +245,9 @@ export async function runTurn(turn: Turn, input: Content[]) {
         compacted = true;
       }
       turn.steps++;
-      const sample = turn.state.plugins.get("sample");
+      const sample = turn.state.plugins.capabilities.getOr("llm", () =>
+        turn.state.plugins.get("sample"),
+      );
       let batch;
       try {
         batch = await sample(turn, history.items);
