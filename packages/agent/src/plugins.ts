@@ -181,7 +181,7 @@ export class Plugins {
           )
             throw Error("invalid plugin event listener");
           const remove = this.events.on(
-            name as keyof AgentEventMap,
+            name as keyof AgentEventMap & string,
             fn as (event: AgentEventMap[keyof AgentEventMap]) => unknown,
           );
           this.#disposers.push(remove);

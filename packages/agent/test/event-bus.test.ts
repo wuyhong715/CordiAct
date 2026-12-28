@@ -39,7 +39,7 @@ describe("typed event bus", () => {
     expect(await bus.waterfall("value", 2)).toBe(6);
     bus.on("text", (value) => (value === "match" ? "handled" : undefined));
     bus.on("text", () => "fallback");
-    expect(await bus.bail<string>("text", "match")).toBe("handled");
+    expect(await bus.bail("text", "match")).toBe("handled");
   });
 
   it("bridges legacy thread events into the typed plugin bus", () => {

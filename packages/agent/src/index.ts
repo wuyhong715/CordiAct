@@ -46,6 +46,12 @@ import { Plugins } from "./plugins.ts";
 export { EventBus } from "./event-bus.ts";
 export type { EventMap, EventName, EventListener } from "./event-bus.ts";
 export type { AgentEventMap } from "./plugins.ts";
+export {
+  resolveEffectiveSettings,
+  settingsPrecedence,
+  type SettingsLayers,
+  type SettingsPatch,
+} from "./settings.ts";
 import type { Requests } from "./system.ts";
 import {
   userShell,
