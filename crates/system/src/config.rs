@@ -580,7 +580,7 @@ impl Settings {
             .user_agent(concat!(
                 "cordiact/",
                 env!("CARGO_PKG_VERSION"),
-                " (Linux; Codex 0.180.0 port)"
+                " (Linux; Codex 0.181.0-alpha.32 port)"
             ))
             .connect_timeout(std::time::Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
