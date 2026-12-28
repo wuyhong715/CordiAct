@@ -290,6 +290,10 @@ export class RuntimeComposition {
 
   async resolve(): Promise<ResolvedBundle[]> {
     const profile = await this.profile();
+    if (!compatible(profile.codex, this.codexVersion))
+      throw Error(
+        `profile ${profile.name} is incompatible with Codex ${this.codexVersion}`,
+      );
     const result: ResolvedBundle[] = [];
     for (const ref of profile.bundles) {
       if (ref.enabled === false) continue;
