@@ -359,7 +359,9 @@ pub(super) async fn forward(mut stream: ResponseStream, reply: &Reply) -> Result
             ResponseEvent::RateLimits(snapshot) => {
                 json!({"type":"limits", "snapshot":snapshot})
             }
-            ResponseEvent::Created { response_id } => json!({"type":"created", "id":response_id}),
+            ResponseEvent::Created { response_id, .. } => {
+                json!({"type":"created", "id":response_id})
+            }
             ResponseEvent::ServerModel(model) => json!({"type":"model", "model":model}),
             ResponseEvent::OutputItemAdded(item) => {
                 let item = serde_json::to_value(item)?;

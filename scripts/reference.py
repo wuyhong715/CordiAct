@@ -13,7 +13,16 @@ def fetch(program, directory, machine):
     digest = LOCK["oracles"][asset]
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         archive = Path(tmp) / asset
-        url = LOCK["release"].replace("/tag/", "/download/") + "/" + asset
+        # Include the locked digest in the query so a runner cannot receive a
+        # stale architecture-specific CDN object after a release asset was
+        # replaced. GitHub preserves the query through the download redirect.
+        url = (
+            LOCK["release"].replace("/tag/", "/download/")
+            + "/"
+            + asset
+            + "?sha256="
+            + digest.removeprefix("sha256:")
+        )
         subprocess.run(["curl", "--proto", "=https", "--fail", "--silent", "--show-error",
                         "--location", "--retry", "4", "--retry-all-errors",
                         "--max-time", "300", url, "-o", archive], check=True)
