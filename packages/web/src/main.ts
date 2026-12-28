@@ -211,6 +211,139 @@ function escapeHtml(value: string) {
   );
 }
 
+type Listener =
+  NonNullable<Bridge["subscribe"]> extends (listener: infer L) => () => void
+    ? L
+    : never;
+
+/** Same-origin browser bridge for the daemon-hosted workbench. Desktop shells
+ * can inject window.cordiact and take precedence over this implementation. */
+class LocalSocketBridge implements Bridge {
+  readonly #listeners = new Set<Listener>();
+  readonly #pending = new Map<
+    string,
+    { resolve: (value: unknown) => void; reject: (error: unknown) => void }
+  >();
+  readonly #queue: {
+    method: string;
+    params: Record<string, unknown>;
+    resolve: (value: unknown) => void;
+    reject: (error: unknown) => void;
+  }[] = [];
+  #socket?: WebSocket;
+  #initialized = false;
+  #next = 1;
+
+  constructor() {
+    this.#connect();
+  }
+
+  subscribe(listener: Listener) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  request(method: string, params: Record<string, unknown> = {}) {
+    return new Promise<unknown>((resolve, reject) => {
+      this.#queue.push({ method, params, resolve, reject });
+      this.#flush();
+    });
+  }
+
+  #connect() {
+    if (typeof WebSocket === "undefined" || !location.host) return;
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${scheme}//${location.host}/ws`);
+    this.#socket = socket;
+    socket.onopen = () => {
+      this.#send("initialize", {
+        clientInfo: { name: "cordiact-web", version: "0.3.0-alpha.2" },
+        capabilities: { experimentalApi: true },
+      }).then(
+        () => {
+          this.#initialized = true;
+          this.#flush();
+        },
+        () => socket.close(),
+      );
+    };
+    socket.onmessage = (message) => this.#message(message.data);
+    socket.onerror = () => undefined;
+    socket.onclose = () => {
+      if (this.#socket !== socket) return;
+      this.#socket = undefined;
+      this.#initialized = false;
+      for (const pending of this.#pending.values())
+        pending.reject(Error("CordiAct app-server disconnected"));
+      this.#pending.clear();
+      window.setTimeout(() => this.#connect(), 1000);
+    };
+  }
+
+  #send(method: string, params: Record<string, unknown>) {
+    const socket = this.#socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN)
+      return Promise.reject(Error("CordiAct app-server is unavailable"));
+    const id = "web-" + this.#next++;
+    const result = new Promise<unknown>((resolve, reject) =>
+      this.#pending.set(id, { resolve, reject }),
+    );
+    socket.send(JSON.stringify({ id, method, params }));
+    return result;
+  }
+
+  #flush() {
+    if (!this.#initialized) return;
+    while (this.#queue.length) {
+      const request = this.#queue.shift()!;
+      void this.#send(request.method, request.params).then(
+        request.resolve,
+        request.reject,
+      );
+    }
+  }
+
+  #message(raw: unknown) {
+    if (typeof raw !== "string") return;
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const message = value as Record<string, unknown>;
+    if (typeof message.method === "string") {
+      const params =
+        message.params && typeof message.params === "object"
+          ? (message.params as Record<string, unknown>)
+          : {};
+      for (const listener of this.#listeners)
+        listener({ method: message.method, params });
+      return;
+    }
+    if (typeof message.id !== "string") return;
+    const pending = this.#pending.get(message.id);
+    if (!pending) return;
+    this.#pending.delete(message.id);
+    if (message.error && typeof message.error === "object")
+      pending.reject(
+        Error(
+          String(
+            (message.error as Record<string, unknown>).message ?? "RPC error",
+          ),
+        ),
+      );
+    else pending.resolve(message.result);
+  }
+}
+
+if (
+  !window.cordiact &&
+  (location.protocol === "http:" || location.protocol === "https:")
+)
+  window.cordiact = new LocalSocketBridge();
+
 function renderNavItem(
   view: View,
   label: string,

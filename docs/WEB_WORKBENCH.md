@@ -29,6 +29,8 @@ corepack pnpm web:build
 
 宿主必须通过已有的本地 app-server 或桌面桥接层提供该接口。浏览器页面不直接读取凭据，也不绕过 Rust 沙盒和审批。远程连接仍遵守 `docs/APP_SERVER.md` 的认证和来源限制。
 
+由 daemon 托管的同源页面在没有桌面注入对象时，会自动连接当前 origin 的 `/ws`，先发送 `initialize`，再把请求和通知适配为 `window.cordiact`。桌面壳注入的 bridge 优先级更高。WebSocket 不接受 URL 查询参数中的 token，页面访问时应由 daemon 通过受保护的 HTTP 引导请求设置 HttpOnly cookie。
+
 ## 页面职责
 
 - **工作台**负责会话、消息流、计划、工具回执、审批卡和当前工作区状态的呈现。
