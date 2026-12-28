@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  appendPersistedEvent,
+  JsonlSessionEventStore,
   SessionEventLog,
   SessionProjection,
+  restoreSessionEventLog,
   type ThreadEvent,
 } from "../src/index.ts";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 
 describe("session event log", () => {
   it("appends stable records and replays defensive copies", () => {
@@ -64,5 +69,53 @@ describe("session event log", () => {
       type: "error",
       message: "legacy event",
     });
+  });
+
+  it("persists and restores through the optional JSONL provider", async () => {
+    const dir = await mkdtemp("/tmp/cordiact-events-");
+    try {
+      const store = new JsonlSessionEventStore<ThreadEvent>(
+        join(dir, "events.jsonl"),
+      );
+      const log = new SessionEventLog<ThreadEvent>();
+      await appendPersistedEvent(log, store, { type: "turn.started" }, 10);
+      await appendPersistedEvent(
+        log,
+        store,
+        { type: "error", message: "stored" },
+        20,
+      );
+      const restored = await restoreSessionEventLog(store);
+      expect(restored.records()).toEqual(log.records());
+      expect(
+        restored
+          .project({ errors: 0 }, (state, record) => ({
+            errors: state.errors + Number(record.event.type === "error"),
+          }))
+          .snapshot(),
+      ).toEqual({ errors: 1 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails clearly on malformed or non-contiguous JSONL", async () => {
+    const dir = await mkdtemp("/tmp/cordiact-events-");
+    try {
+      const path = join(dir, "broken.jsonl");
+      await writeFile(
+        path,
+        '{"sequence":2,"timestamp":1,"event":{"type":"turn.started"}}\n',
+      );
+      await expect(
+        new JsonlSessionEventStore<ThreadEvent>(path).read(),
+      ).rejects.toThrow("sequence");
+      await writeFile(path, "not-json\n");
+      await expect(
+        new JsonlSessionEventStore<ThreadEvent>(path).read(),
+      ).rejects.toThrow("JSON");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

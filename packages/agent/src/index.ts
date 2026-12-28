@@ -61,6 +61,10 @@ export type {
 export {
   SessionEventLog,
   SessionProjection,
+  JsonlSessionEventStore,
+  appendPersistedEvent,
+  restoreSessionEventLog,
+  type SessionEventPersistence,
   type SessionEventRecord,
   type SessionReducer,
 } from "./session-events.ts";
