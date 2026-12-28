@@ -10,7 +10,7 @@ CordiAct 采用 Rust 系统底座和 TypeScript Agent 上层。用户面对的 C
 
 ## 固定基线
 
-- 上游版本为 Codex `0.181.0-alpha.32`，提交 `cc8ab2ea5654c15673ca3095fee461c88429a0c3`。
+- 上游版本为 Codex `0.181.0-alpha.32`，提交 `f0f36e63beb5626729251413a2e4e615e088af39`。
 - 上游树位于 `.upstream/codex-rs`，由 `upstream/release.json` 的目录摘要、归档摘要、版本和代表性文件摘要锁定。
 - 上游 Rust Agent、CLI、TUI、app-server 和 app-server-client 不得成为 CordiAct 的产品依赖。上游可执行文件只用于隔离对照。
 - 官方源代码、许可证和 NOTICE 保持原文。移植代码在对应文件注释中标注上游路径和 Apache-2.0 来源。
