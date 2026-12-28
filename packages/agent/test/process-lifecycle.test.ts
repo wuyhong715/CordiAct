@@ -49,13 +49,14 @@ describe("process lifecycle", () => {
     lifecycle.transition(task, "started");
     lifecycle.transition(task, "cancelled", 9001);
     lifecycle.transition(task, "failed", 9001, "permission denied");
+    lifecycle.transition(task, "declined", 9001, "approval denied");
 
-    expect(lifecycle.state(task.processId)).toBe("failed");
+    expect(lifecycle.state(task.processId)).toBe("declined");
     expect(lifecycle.snapshot().at(-1)).toMatchObject({
-      status: "failed",
-      error: "permission denied",
+      status: "declined",
+      error: "approval denied",
     });
-    expect(seen).toEqual(["started", "cancelled", "failed"]);
+    expect(seen).toEqual(["started", "cancelled", "failed", "declined"]);
 
     lifecycle.clear();
     expect(lifecycle.snapshot()).toEqual([]);

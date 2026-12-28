@@ -121,7 +121,7 @@ function format(exec: Execution, max: number): Outcome {
 function commandEvent(
   turn: Turn,
   task: ShellTask,
-  status: "in_progress" | "completed" | "failed",
+  status: "in_progress" | "completed" | "failed" | "declined",
   exit_code: number | null = null,
 ) {
   turn.item(
@@ -363,13 +363,14 @@ async function execute(
       turn.scopedProcesses.add(result.session_id);
     return collect(turn, task, result, max);
   } catch (err) {
+    const declined = err instanceof Error && err.message === denied;
     processLifecycle(turn.state).transition(
       task,
-      signal.aborted ? "cancelled" : "failed",
+      declined ? "declined" : signal.aborted ? "cancelled" : "failed",
       undefined,
       err instanceof Error ? err.message : String(err),
     );
-    commandEvent(turn, task, "failed");
+    commandEvent(turn, task, declined ? "declined" : "failed");
     throw err;
   }
 }

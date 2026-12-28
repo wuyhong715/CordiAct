@@ -3,7 +3,13 @@
 import type { SessionState } from "../turn.ts";
 
 export type ProcessLifecycleStatus =
-  "started" | "running" | "completed" | "failed" | "cancelled" | "cleaned";
+  | "started"
+  | "running"
+  | "completed"
+  | "failed"
+  | "declined"
+  | "cancelled"
+  | "cleaned";
 
 export interface ProcessLifecycleEvent {
   readonly processId: number;
