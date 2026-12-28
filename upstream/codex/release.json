@@ -74,7 +74,7 @@
   "oracles": {
     "codex-aarch64-unknown-linux-musl.zst": "sha256:c7c138fe2493327187fa7ce3ed5bb45a4c81be737f68ee8e664f106ead71e113",
     "codex-x86_64-unknown-linux-musl.zst": "sha256:d4ddd81eec5665a908041873e21b1a433d4a917b40e946f3eec8c5df837d2596",
-    "bwrap-aarch64-unknown-linux-musl.zst": "sha256:0d1b2143575a45b4b48d67bbd0619bb4dccf2c20c3250d3f72d7b552f4ffd75",
+    "bwrap-aarch64-unknown-linux-musl.zst": "sha256:0d1b2143575a45b4b48d67bbd0619bb4dccf2c20c3250d3f72d7b552f4ffd75d",
     "bwrap-x86_64-unknown-linux-musl.zst": "sha256:f24f6f62b40bcf4ac0f40ec41d826bea036241923878637d26d6bae17cc59752",
     "codex-code-mode-host-aarch64-unknown-linux-musl.zst": "sha256:f5a0584ec4245b7b668cd14777763c3e8aad040dc9618545a02792e98cb27782",
     "codex-code-mode-host-x86_64-unknown-linux-musl.zst": "sha256:b8c7f8e127f27ddc53f7f8f2f8fec8e9e3a5969f57294b6b1e89e566009b7d6e",
