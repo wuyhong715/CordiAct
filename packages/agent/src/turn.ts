@@ -112,6 +112,7 @@ export class Turn {
     return this.state.nextItem();
   }
   emit(event: ThreadEvent, sourceId?: string, details?: DisplayDetails) {
+    this.history.recordEvent(event);
     this.state.plugins.emit(event);
     this.ui.event(event, {
       turnId: this.id,

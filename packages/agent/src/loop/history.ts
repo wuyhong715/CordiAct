@@ -42,6 +42,8 @@ import type { TurnPreferences } from "./preferences.ts";
 import type { Requests } from "../system.ts";
 import { message, text } from "./context.ts";
 import { forkPrefix, startOfTurn, type ForkBoundary } from "./fork.ts";
+import { SessionEventLog } from "../session-events.ts";
+import type { ThreadEvent } from "../types.ts";
 
 export interface ConversationDefaults {
   effort?: string;
@@ -645,6 +647,8 @@ export class History {
   items: InputItem[] = [];
   goal?: Goal;
   readonly savedTurns: SavedTurn[] = [];
+  /** Derived consumers can rebuild this view without changing rollout format. */
+  readonly eventLog = new SessionEventLog<ThreadEvent>();
   // Ephemeral sessions keep only their visible history in memory. Never
   // carry private response payloads through compaction for presentation.
   readonly #temporary: Dict[] = [];
@@ -659,6 +663,9 @@ export class History {
   }
   recordActivity(item: Item) {
     this.#activity.push(item);
+  }
+  recordEvent(event: ThreadEvent, timestamp = Date.now()) {
+    return this.eventLog.append(event, timestamp);
   }
   #file?: FileHandle;
   #rollout: Rollout;

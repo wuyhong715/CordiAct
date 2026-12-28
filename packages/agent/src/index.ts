@@ -58,6 +58,12 @@ export type {
   PromptRole,
   PromptSection,
 } from "./loop/prompt-sections.ts";
+export {
+  SessionEventLog,
+  SessionProjection,
+  type SessionEventRecord,
+  type SessionReducer,
+} from "./session-events.ts";
 import type { Requests } from "./system.ts";
 import {
   userShell,
@@ -305,6 +311,7 @@ export class Agent {
       if (input.approvedPlan !== undefined)
         await agent.preparePlan(input.approvedPlan);
       const event = { type: "thread.started" as const, thread_id: history.id };
+      history.recordEvent(event);
       plugins.emit(event);
       if (!options.side) interaction.event(event);
       if (!options.isolated && !options.noEnvironment)
