@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   access,
+  lstat,
   mkdir,
   open,
   readFile,
@@ -20,8 +21,20 @@ export interface CompositionTarget {
 }
 
 export type BundleSource =
-  | { type: "npm"; package: string; version: string; registry?: string }
-  | { type: "git"; url: string; commit: string; subdir?: string }
+  | {
+      type: "npm";
+      package: string;
+      version: string;
+      registry?: string;
+      integrity?: string;
+    }
+  | {
+      type: "git";
+      url: string;
+      commit: string;
+      subdir?: string;
+      integrity?: string;
+    }
   | { type: "local"; path: string };
 
 export interface BundleRef {
@@ -48,7 +61,7 @@ export interface BundleLayer {
 }
 
 export interface BundleManifest {
-  format: 1;
+  format: 1 | "cordiact.bundle/v1";
   id: string;
   version: string;
   compatibleCodex: string;
@@ -80,17 +93,20 @@ function source(value: unknown): BundleSource {
   switch (raw.type) {
     case "npm":
       if (
-        typeof raw.package !== "string" ||
-        !/^(@[\w.-]+\/)?[\w.-]+$/.test(raw.package) ||
+        typeof (raw.package ?? raw.name) !== "string" ||
+        !/^(@[\w.-]+\/)?[\w.-]+$/.test(String(raw.package ?? raw.name)) ||
         typeof raw.version !== "string" ||
         !/^[\w.+-]+$/.test(raw.version)
       )
         throw Error("npm bundle sources require an exact package version");
       return {
         type: "npm",
-        package: raw.package,
+        package: String(raw.package ?? raw.name),
         version: raw.version,
         ...(typeof raw.registry === "string" ? { registry: raw.registry } : {}),
+        ...(typeof raw.integrity === "string"
+          ? { integrity: raw.integrity }
+          : {}),
       };
     case "git":
       if (
@@ -105,6 +121,9 @@ function source(value: unknown): BundleSource {
         url: raw.url,
         commit: raw.commit,
         ...(typeof raw.subdir === "string" ? { subdir: raw.subdir } : {}),
+        ...(typeof raw.integrity === "string"
+          ? { integrity: raw.integrity }
+          : {}),
       };
     case "local":
       if (typeof raw.path !== "string" || !isAbsolute(raw.path))
@@ -146,18 +165,37 @@ export function parseBundle(value: unknown): BundleManifest {
   if (!value || typeof value !== "object")
     throw Error("invalid bundle manifest");
   const raw = value as Record<string, unknown>;
-  if (raw.format !== 1) throw Error("unsupported bundle format");
+  if (raw.format !== 1 && raw.format !== "cordiact.bundle/v1")
+    throw Error("unsupported bundle format");
   if (typeof raw.version !== "string" || !/^[\w.+-]+$/.test(raw.version))
     throw Error("invalid bundle version");
-  const layers = raw.layers;
+  const layers = Array.isArray(raw.layers)
+    ? raw.layers
+    : [
+        {
+          id: `${String(raw.id)}.default`,
+          order: 0,
+          enabled: true,
+          entry: raw.entry,
+          capabilities: raw.capabilities,
+          source: raw.source,
+        },
+      ];
   if (!Array.isArray(layers) || layers.length > 256)
     throw Error("bundle layers must be an array");
   return {
-    format: 1,
+    format: raw.format as 1 | "cordiact.bundle/v1",
     id: identifier(raw.id, "bundle id"),
-    version: raw.version,
+    version: String(raw.version),
     compatibleCodex:
-      typeof raw.compatibleCodex === "string" ? raw.compatibleCodex : "*",
+      typeof raw.compatibleCodex === "string"
+        ? raw.compatibleCodex
+        : raw.compatibility && typeof raw.compatibility === "object"
+          ? typeof (raw.compatibility as Record<string, unknown>).cordex ===
+            "string"
+            ? String((raw.compatibility as Record<string, unknown>).cordex)
+            : "*"
+          : "*",
     entry: typeof raw.entry === "string" ? raw.entry : undefined,
     layers: layers.map((item, index) => {
       if (!item || typeof item !== "object")
@@ -186,8 +224,31 @@ async function readJson(path: string) {
 
 async function digest(root: string) {
   const hash = createHash("sha256");
-  const manifest = await readFile(join(root, "bundle.json"));
+  const manifestPath = join(root, "bundle.json");
+  const manifest = await readFile(manifestPath);
   hash.update(manifest);
+  const raw = JSON.parse(manifest.toString("utf8")) as Record<string, unknown>;
+  if (Array.isArray(raw.files)) {
+    for (const item of raw.files) {
+      if (!item || typeof item !== "object")
+        throw Error("invalid bundle file entry");
+      const file = item as Record<string, unknown>;
+      if (typeof file.path !== "string" || typeof file.sha256 !== "string")
+        throw Error("bundle files require path and sha256");
+      const path = resolve(root, file.path);
+      if (!path.startsWith(root + "/"))
+        throw Error("bundle file escapes its root");
+      const status = await lstat(path);
+      if (!status.isFile() || status.isSymbolicLink())
+        throw Error("bundle files cannot be symlinks");
+      const actual = createHash("sha256")
+        .update(await readFile(path))
+        .digest("hex");
+      if (actual !== file.sha256)
+        throw Error(`bundle file checksum mismatch: ${file.path}`);
+      hash.update(`${file.path}\0${actual}\n`);
+    }
+  }
   return hash.digest("hex");
 }
 

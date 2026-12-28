@@ -51,6 +51,9 @@ function bundle(value: unknown): BundleRef {
         ...(source.registry == null
           ? {}
           : { registry: string(source.registry) }),
+        ...(source.integrity == null
+          ? {}
+          : { integrity: string(source.integrity) }),
       },
     };
   }
