@@ -67,6 +67,11 @@ export async function profileRequest(
   notify?: (method: string, params: unknown) => void,
 ) {
   const manager = store(settings);
+  const safeReason = (value: string) =>
+    value
+      .replaceAll(settings.home, "<home>")
+      .replace(/Bearer\s+\S+/gi, "Bearer <redacted>")
+      .slice(0, 512);
   switch (method) {
     case "profile/list": {
       const root = join(settings.home, "profiles");
@@ -93,37 +98,48 @@ export async function profileRequest(
     case "profile/transaction": {
       const name = string(params.name);
       const operation = string(params.operation);
-      const result = await manager.transact(name, (current) => {
-        const bundles = [...current.bundles];
-        if (operation === "install" || operation === "update") {
-          const next = bundle(params.bundle);
-          const index = bundles.findIndex((item) => item.id === next.id);
-          if (index >= 0) bundles[index] = next;
-          else bundles.push(next);
-        } else if (operation === "remove") {
-          const id = string(params.bundleId);
-          const index = bundles.findIndex((item) => item.id === id);
-          if (index < 0) throw Error("bundle is not installed");
-          bundles.splice(index, 1);
-        } else if (operation === "enable" || operation === "disable") {
-          const id = string(params.bundleId);
-          const index = bundles.findIndex((item) => item.id === id);
-          if (index < 0) throw Error("bundle is not installed");
-          bundles[index] = {
-            ...bundles[index]!,
-            enabled: operation === "enable",
-          };
-        } else {
-          throw Error("unknown profile transaction");
-        }
-        return { ...current, bundles } satisfies ProfileManifest;
-      });
-      if (result.status === "rolled-back")
+      const result = await manager.transact(
+        name,
+        (current) => {
+          const bundles = [...current.bundles];
+          if (operation === "install" || operation === "update") {
+            const next = bundle(params.bundle);
+            const index = bundles.findIndex((item) => item.id === next.id);
+            if (index >= 0) bundles[index] = next;
+            else bundles.push(next);
+          } else if (operation === "remove") {
+            const id = string(params.bundleId);
+            const index = bundles.findIndex((item) => item.id === id);
+            if (index < 0) throw Error("bundle is not installed");
+            bundles.splice(index, 1);
+          } else if (operation === "enable" || operation === "disable") {
+            const id = string(params.bundleId);
+            const index = bundles.findIndex((item) => item.id === id);
+            if (index < 0) throw Error("bundle is not installed");
+            bundles[index] = {
+              ...bundles[index]!,
+              enabled: operation === "enable",
+            };
+          } else {
+            throw Error("unknown profile transaction");
+          }
+          return { ...current, bundles } satisfies ProfileManifest;
+        },
+        (profile) => manager.validate(name, profile),
+      );
+      if (result.status === "rolled-back") {
+        notify?.("plugin/transaction/failed", {
+          operationId: result.operationId,
+          operation,
+          status: "failed",
+          reason: safeReason(result.reason ?? "profile transaction failed"),
+        });
         throw new RpcError(
           -32600,
           result.reason ?? "profile transaction failed",
           result,
         );
+      }
       return answer(result, () =>
         notify?.("plugin/transaction/completed", result),
       );

@@ -14,6 +14,9 @@ describe("local web host authentication", () => {
       true,
     );
     expect(host.authorize({ authorization: "Bearer wrong" }, "/")).toBe(false);
+    expect(
+      host.authorize({}, `/?token=${encodeURIComponent(host.token)}`, false),
+    ).toBe(false);
     expect(host.originAllowed("http://localhost:3000")).toBe(true);
     expect(host.originAllowed("http://evil.example")).toBe(false);
   });

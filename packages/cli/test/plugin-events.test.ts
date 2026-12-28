@@ -33,4 +33,29 @@ describe("plugin transaction notifications", () => {
       (events[0]?.[1] as { transactionId?: unknown }).transactionId,
     ).toEqual(expect.any(String));
   });
+
+  it("publishes a redacted failure event when a transaction is rejected", async () => {
+    const events: [string, unknown][] = [];
+    const manager = {
+      setEnabled: async () => {
+        throw Error("Bearer secret-token at /tmp/private/plugin");
+      },
+      settings: { home: "/tmp/private" },
+    } as unknown as Catalog;
+    await expect(
+      pluginRequest(
+        manager,
+        "plugin/setEnabled",
+        { id: "demo@local", enabled: true },
+        (method, params) => events.push([method, params]),
+      ),
+    ).rejects.toThrow("secret-token");
+    expect(events).toHaveLength(1);
+    expect(events[0]?.[0]).toBe("plugin/transaction/failed");
+    expect(events[0]?.[1]).toMatchObject({
+      operation: "plugin/setEnabled",
+      status: "failed",
+      reason: "Bearer <redacted> at <home>/plugin",
+    });
+  });
 });

@@ -42,11 +42,15 @@ async function privateToken(path: string) {
   return value;
 }
 
-function tokenFrom(headers: IncomingHttpHeaders, url: URL) {
+function tokenFrom(
+  headers: IncomingHttpHeaders,
+  url: URL,
+  allowQuery: boolean,
+) {
   const auth = headers.authorization;
   if (auth?.startsWith("Bearer ")) return auth.slice(7);
   const cookie = headers.cookie?.match(/(?:^|;\s*)cordiact_token=([^;]+)/)?.[1];
-  return cookie ?? url.searchParams.get("token") ?? "";
+  return cookie ?? (allowQuery ? url.searchParams.get("token") : null) ?? "";
 }
 
 export class WebHost {
@@ -73,9 +77,9 @@ export class WebHost {
       new Set(origins),
     );
   }
-  authorize(headers: IncomingHttpHeaders, rawUrl = "/") {
+  authorize(headers: IncomingHttpHeaders, rawUrl = "/", allowQuery = true) {
     const url = new URL(rawUrl, "http://127.0.0.1");
-    const supplied = tokenFrom(headers, url);
+    const supplied = tokenFrom(headers, url, allowQuery);
     const a = Buffer.from(supplied);
     const b = Buffer.from(this.token);
     return a.length === b.length && timingSafeEqual(a, b);

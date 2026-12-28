@@ -29,7 +29,7 @@ describe("profile and bundle composition", () => {
         compatibleCodex: "*",
         layers: [
           { id: "late", order: 20, entry: "late.mjs" },
-          { id: "early", order: 10, entry: "early.mjs" },
+          { id: "early", order: 10, entry: "early.mjs", after: "late" },
         ],
       }),
     );
@@ -46,12 +46,65 @@ describe("profile and bundle composition", () => {
     );
     const runtime = new RuntimeComposition(profile, "0.181.0-alpha.32");
     expect((await runtime.layers()).map((layer) => layer.id)).toEqual([
-      "early",
       "late",
+      "early",
     ]);
     expect(
       parseBundle({ format: 1, id: "demo", version: "1", layers: [] }).id,
     ).toBe("demo");
+  });
+
+  it("honors explicit layer dependencies and validates profile seams", async () => {
+    expect(
+      parseProfile({
+        format: "cordiact.profile/v1",
+        name: "dev",
+        bundles: [],
+        patch: {
+          patches: [
+            {
+              id: "tools-extra",
+              target: "tools",
+              operation: "extend",
+              plugin: "codex.defaults",
+            },
+          ],
+        },
+      }).patch,
+    ).toMatchObject({ patches: [{ id: "tools-extra", target: "tools" }] });
+    expect(() =>
+      parseProfile({
+        format: 1,
+        name: "dev",
+        bundles: [],
+        patch: {
+          patches: [
+            {
+              id: "bad",
+              target: "tools",
+              operation: "replace-all",
+              plugin: "codex.defaults",
+            },
+          ],
+        },
+      }),
+    ).toThrow("invalid profile patch operation");
+    expect(() =>
+      parseProfile({
+        format: 1,
+        name: "dev",
+        bundles: [
+          {
+            id: "remote",
+            source: {
+              type: "git",
+              url: "https://example.invalid/plugin.git",
+              commit: "0123456789012345678901234567890123456789",
+            },
+          },
+        ],
+      }),
+    ).toThrow("sha256 integrity");
   });
 
   it("commits valid profile edits and restores invalid edits", async () => {

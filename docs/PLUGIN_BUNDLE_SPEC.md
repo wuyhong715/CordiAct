@@ -73,6 +73,8 @@ patches:
 
 任一阶段失败都发出 `plugin/transaction/failed`，旧组合继续服务。回滚使用最近一次成功 revision。涉及 Rust、沙盒、凭据或存储边界的变更必须返回 `restart-required`，不得通过 HMR 强行加载。
 
+当前 `profile/transaction` 已实现候选 profile 的原子写入、bundle 兼容性、文件摘要、路径和 patch 图预检。npm 或 Git bundle 必须已经物化到 profile 的 `bundles/<id>`，并在来源中带与 bundle 内容摘要匹配的 `sha256-*` 完整性字段。市场下载和物化仍由 Catalog 事务负责，预检失败会恢复旧 `package.json` 并广播失败事件。
+
 ## 运行时约束
 
 - 插件代码运行在受信任 Node 进程，安装前必须展示来源和权限声明。

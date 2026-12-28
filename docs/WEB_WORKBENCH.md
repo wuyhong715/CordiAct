@@ -23,6 +23,10 @@ corepack pnpm web:build
 | 发送回合 | `turn/start`        | 传入 thread ID 与文本输入            |
 | 切换插件 | `plugin/setEnabled` | 仅改变显式插件配置，不替换内置 Agent |
 
+插件安装、卸载、市场变更和启停请求完成后，宿主广播
+`plugin/transaction/completed`，携带 `transactionId`、操作名、状态和脱敏结果。
+失败事务广播 `plugin/transaction/failed`，页面应保留旧状态并提示用户重试。
+
 宿主必须通过已有的本地 app-server 或桌面桥接层提供该接口。浏览器页面不直接读取凭据，也不绕过 Rust 沙盒和审批。远程连接仍遵守 `docs/APP_SERVER.md` 的认证和来源限制。
 
 ## 页面职责
@@ -38,4 +42,4 @@ corepack pnpm web:build
 
 ## 当前边界
 
-这一版完成了可运行的 Web UI 和插件页，以及对 app-server 的最小桥接契约。流式事件、完整 thread 恢复、桌面剪贴板和插件市场的真实网络操作仍应复用已有 CLI/app-server 服务，并在接入时加入同版本的协议对照测试。演示数据不会被写入会话日志。
+这一版完成了可运行的 Web UI 和插件页，以及对 app-server 的最小桥接契约。需要断线恢复的宿主应先调用实验接口 `thread/resume` 的 `includeEventStream`，再用 `thread/events/replay` 携带上次游标补齐通知。收到 `reset: true` 时以线程快照和未完成条目重建视图。插件市场的真实网络操作仍复用已有 CLI/app-server 服务。演示数据不会被写入会话日志。

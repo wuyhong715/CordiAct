@@ -79,7 +79,7 @@ TypeScript 不得直接执行模型命令、绕过 Rust 权限或读取用户凭
 
 ### Web 工作台
 
-Web 工作台只负责图形呈现和用户输入，不复制 Agent 循环或权限实现。它通过宿主注入的 `window.cordiact.request` 调用 app-server，所有命令、文件、模型和插件副作用仍经过 TypeScript Agent 与 Rust 系统底座。插件管理页可以展示和请求启停状态，但不能自行 import 插件、修改凭据、伪造审批或改变默认提示词。Web 的消息和审批状态必须由 app-server 通知恢复，演示数据只能在没有 bridge 时使用，不能进入生产日志。
+Web 工作台只负责图形呈现和用户输入，不复制 Agent 循环或权限实现。它通过宿主注入的 `window.cordiact.request` 调用 app-server，所有命令、文件、模型和插件副作用仍经过 TypeScript Agent 与 Rust 系统底座。插件管理页可以展示和请求启停状态，但不能自行 import 插件、修改凭据、伪造审批或改变默认提示词。插件事务必须通过 `plugin/transaction/completed` 或 `plugin/transaction/failed` 刷新状态。Web 的消息和审批状态必须由 app-server 通知恢复。断线恢复使用实验事件游标，超出有界窗口时按完整线程快照重建。演示数据只能在没有 bridge 时使用，不能进入生产日志。
 
 ## 依赖与边界规则
 

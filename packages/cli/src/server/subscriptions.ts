@@ -159,10 +159,18 @@ export class SessionPool {
     this.clients.delete(rpc);
     for (const [id, s] of this.sessions) {
       const channel = s.ui.rpc;
-      if (!(channel instanceof Channel)) continue;
-      channel.detach(rpc);
+      if (!(channel as { multiplexed?: boolean }).multiplexed) continue;
+      (
+        channel as typeof channel & {
+          detach(rpc: Connection): boolean;
+        }
+      ).detach(rpc);
       // A private dynamic-tool session cannot be resumed on another transport.
-      if (channel.empty && s.ephemeral && s.agent.state.options.isolated) {
+      if (
+        (channel as typeof channel & { empty: boolean }).empty &&
+        s.ephemeral &&
+        s.agent.state.options.isolated
+      ) {
         this.sessions.delete(id);
         await s.close().catch(() => {});
       }

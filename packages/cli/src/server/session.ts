@@ -37,6 +37,7 @@ import {
 } from "./connection.ts";
 import { McpEditor } from "./mcp.ts";
 import { ThreadUI } from "./interaction.ts";
+import { ThreadEventStream } from "./event-stream.ts";
 import { replay, goal, started, turn } from "./protocol.ts";
 
 function disabledPlugins(v: unknown) {
@@ -195,6 +196,7 @@ export class Session {
   readonly system: System;
   readonly ui: ThreadUI;
   readonly mcp: McpEditor;
+  readonly events: ThreadEventStream;
   readonly agent: Agent;
   readonly overrides: string[];
   #job?: Promise<void>;
@@ -205,6 +207,7 @@ export class Session {
   private constructor(
     system: System,
     ui: ThreadUI,
+    events: ThreadEventStream,
     agent: Agent,
     ephemeral: boolean,
     overrides: string[],
@@ -212,6 +215,7 @@ export class Session {
     this.overrides = overrides;
     this.system = system;
     this.ui = ui;
+    this.events = events;
     this.agent = agent;
     this.mcp = new McpEditor(system, agent.state.settings, ui.rpc, agent);
     this.#ephemeral = ephemeral;
@@ -301,7 +305,8 @@ export class Session {
           .filter(Boolean)
           .join("\n\n");
       const ephemeral = p.ephemeral === true || !!host.args.v.ephemeral;
-      const ui = new ThreadUI(rpc, host.originator);
+      const events = new ThreadEventStream(rpc);
+      const ui = new ThreadUI(events, host.originator);
       agent = await Agent.open({
         system,
         settings: config,
@@ -349,6 +354,7 @@ export class Session {
       const session = new Session(
         system,
         ui,
+        events,
         agent,
         !agent.state.history.path,
         overrides,

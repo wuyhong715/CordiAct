@@ -231,6 +231,7 @@ ChatGPT 后端可提供重置积分数量，暂不查询逐条积分、兑换积
 | 用户命令 | `thread/shellCommand`，客户端须确认沙盒外执行 |
 | 独立命令 | `command/exec`、`command/exec/write`、`command/exec/resize`、`command/exec/terminate` |
 | 会话 | `thread/start`、`thread/list`、`thread/loaded/list`、`thread/read`、`thread/turns/list`、`thread/resume`、`thread/fork`、`thread/unsubscribe` |
+| 恢复事件流 | 实验接口 `thread/events/replay`，以及 `thread/resume` 的 `eventCursor` / `includeEventStream` |
 | 历史与归档 | `thread/items/list`、`thread/name/set`、`thread/revert`、`thread/archive`、`thread/unarchive` |
 | 生成与补充指令 | `turn/start`、`turn/steer`、`turn/interrupt`、`thread/compact/start` |
 | 环境与设置 | `thread/settings/update`、`thread/settings/updated`、本地和空环境选择 |
@@ -244,6 +245,7 @@ ChatGPT 后端可提供重置积分数量，暂不查询逐条积分、兑换积
 - `review/start` 传入 `threadId` 和 `target`，后者的 `type` 可取 `uncommittedChanges`、`baseBranch`（附 `branch`）、`commit`（附 `sha` 和可选 `title`）或 `custom`（附 `instructions`）。在原线程接收 `enteredReviewMode`、`exitedReviewMode` 和已格式化的 `agentMessage`。可通过 `turn/interrupt` 中断。审查不会自动执行修复。
 - `thread/revert` 传入 `threadId` 和 `beforeTurnId`。中断正在执行的回合，将持久化历史替换成指定回合之前的内容，清空临时授权和代码单元。工作区文件保持原样。返回的 `thread.turns` 为空，使用返回的游标按降序读取保留的回合和条目。临时线程不支持回退。
 - `thread/turns/list` 默认倒序，`thread/items/list` 默认正序，均支持 `limit`、`cursor`、`sortDirection`。按回合读取条目时可以提供 `turnId` 和排除指定条目的 `{"type":"item","itemId":"..."}` 游标。已归档的会话需要在 `thread/list` 指定 `archived: true` 后才会列出。
+- 启用 `capabilities.experimentalApi` 后，已加载线程可以调用 `thread/events/replay`，传入 `threadId`、可选的数字 `cursor` 和 `limit`，返回 `{threadId, cursor, nextCursor, reset, events}`。每个事件含单调递增的 `sequence`、`emittedAtMs`、`method` 和不可变的 `params`。服务只在内存中保留最近 4,096 个通知，默认通知格式不会增加序列字段。事件参数可能包含会话文本，只能发送给已经通过 daemon 认证的宿主，不应写入浏览器日志或跨用户存储。`thread/resume` 传入 `eventCursor` 或 `includeEventStream: true` 时，会在恢复响应后向当前连接发送 `thread/events/replayed`，参数使用同样的页面结构。`reset: true` 表示游标早于保留窗口，客户端应以 `thread/resume` 返回的完整线程和未完成条目重建视图。daemon 重启后事件序列从零开始，旧游标同样需要按 reset 流程处理。
 - `skills/list` 返回已启用和已禁用的本地技能。设置 `enabled` 和 `name` 或 `path` 中的一项，调用 `skills/config/write` 更新用户设置。收到 `skills/changed` 后刷新目录。启用会移除指定选择器的禁用项，仍可能受其他选择器约束。
 - `turn/start` 接受文本、本地图片、内嵌图片和技能选择。`{"type":"skill","name":"testing","path":"/绝对路径/SKILL.md"}` 只接受目录中已启用的名称和路径组合。通用 `mention` 不会读取文件。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
 - 日志按 CordiAct 私有目录隔离。CLI 会话可恢复消息、公开摘要和部分工具活动，编辑器会话还保留协议条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。

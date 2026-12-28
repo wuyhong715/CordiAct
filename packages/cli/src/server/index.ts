@@ -45,6 +45,7 @@ import { listen } from "./listener.ts";
 import { localSocket, proxy } from "./wire.ts";
 import { pluginRequest } from "./plugins.ts";
 import { profileRequest } from "./profiles.ts";
+import type { ThreadEventPage } from "./event-stream.ts";
 import { websocketOptions } from "../executor.ts";
 import {
   describe,
@@ -55,6 +56,12 @@ import {
   turnPage,
 } from "./protocol.ts";
 import { type Host, Session } from "./session.ts";
+
+function eventStreamPage(session: Session, params: Dict) {
+  if (params.eventCursor == null && params.includeEventStream !== true)
+    return undefined;
+  return session.events.page(params.eventCursor, params.eventLimit);
+}
 
 class Server {
   readonly host: Host;
@@ -242,8 +249,19 @@ class Server {
         throw new RpcError(-32600, "cannot resume an isolated tool client");
       await active.access(p, true);
       const result = await active.response(!p.excludeTurns, true);
+      const eventStream = eventStreamPage(active, p);
       return answer(result, () => {
-        if (active.ui.rpc instanceof Channel) active.ui.rpc.attach(rpc);
+        if (active.events.multiplexed)
+          (
+            active.ui.rpc as typeof active.ui.rpc & {
+              attach(rpc: Connection): void;
+            }
+          ).attach(rpc);
+        if (eventStream)
+          rpc.notify("thread/events/replayed", {
+            threadId: active.id,
+            ...eventStream,
+          });
         this.queue.dispatch(active);
       });
     }
@@ -270,9 +288,15 @@ class Server {
     this.sessions.set(session.id, session);
     this.queue.bind(session);
     const payload = await session.response(!p.excludeTurns, kind === "resume");
+    const eventStream = eventStreamPage(session, p);
     return answer(payload, () => {
       if (kind !== "resume")
         this.broadcast("thread/started", { thread: payload.thread });
+      if (eventStream)
+        rpc.notify("thread/events/replayed", {
+          threadId: session.id,
+          ...eventStream,
+        });
       session.mcp.start();
       if (kind === "resume") this.queue.dispatch(session);
     });
@@ -578,6 +602,7 @@ class Server {
           ),
           method,
           p,
+          this.broadcast.bind(this),
         );
       case "marketplace/add":
       case "marketplace/remove":
@@ -598,6 +623,7 @@ class Server {
           ),
           method,
           p,
+          this.broadcast.bind(this),
         );
       case "profile/list":
       case "profile/read":
@@ -670,6 +696,20 @@ class Server {
         return this.#open(p, "fork");
       case "thread/resume":
         return this.#open(p, "resume");
+      case "thread/events/replay": {
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            "thread/events/replay requires experimentalApi capability",
+          );
+        const id = string(p.threadId, "threadId");
+        const session = this.sessions.get(id);
+        if (!session) throw new RpcError(-32600, "thread is not loaded");
+        return answer({
+          threadId: id,
+          ...session.events.page(p.cursor, p.limit),
+        } satisfies { threadId: string } & ThreadEventPage);
+      }
       case "thread/list":
         return answer(await this.#summary(p));
       case "thread/loaded/list":
@@ -865,8 +905,12 @@ class Server {
         const id = string(p.threadId);
         const active = this.sessions.get(id);
         if (!active) return answer({ status: "notLoaded" });
-        if (active.ui.rpc instanceof Channel) {
-          const removed = active.ui.rpc.detach(rpc);
+        if (active.events.multiplexed) {
+          const removed = (
+            active.ui.rpc as typeof active.ui.rpc & {
+              detach(rpc: Connection): boolean;
+            }
+          ).detach(rpc);
           return answer({ status: removed ? "unsubscribed" : "notSubscribed" });
         }
         await active.close();

@@ -170,7 +170,7 @@ export async function listen(
     if (webSocket) {
       if (
         !web.originAllowed(req.headers.origin) ||
-        !web.authorize(req.headers, req.url)
+        !web.authorize(req.headers, req.url, false)
       )
         return deny(socket, 403);
     } else if (req.headers.origin != null) return deny(socket, 403);

@@ -194,34 +194,83 @@ export async function pluginRequest(
   p: Dict,
   notify?: (method: string, params: unknown) => void,
 ) {
+  const transactionId = randomUUID();
+  const reason = (error: unknown) => {
+    const value =
+      error instanceof Error ? error.message : "plugin transaction failed";
+    return value
+      .replaceAll(manager.settings.home, "<home>")
+      .replace(/Bearer\s+\S+/gi, "Bearer <redacted>")
+      .slice(0, 512);
+  };
   const completed = (result: unknown, operation = method) =>
-    answer(result, () =>
-      notify?.("plugin/transaction/completed", {
-        transactionId: randomUUID(),
-        operation,
-        status: "completed",
-        result,
-      }),
-    );
+    answer(result, () => {
+      const partial =
+        record(result) &&
+        Array.isArray(result.errors) &&
+        result.errors.length > 0;
+      notify?.(
+        partial ? "plugin/transaction/failed" : "plugin/transaction/completed",
+        partial
+          ? {
+              transactionId,
+              operation,
+              status: "failed",
+              reason: "one or more marketplace upgrades failed",
+            }
+          : {
+              transactionId,
+              operation,
+              status: "completed",
+              result,
+            },
+      );
+    });
+  const failed = (operation = method, error: unknown): never => {
+    notify?.("plugin/transaction/failed", {
+      transactionId,
+      operation,
+      status: "failed",
+      reason: reason(error),
+    });
+    throw error;
+  };
+  const run = async <T>(operation: string, task: () => Promise<T>) => {
+    try {
+      return await task();
+    } catch (error) {
+      return failed(operation, error);
+    }
+  };
   switch (method) {
     case "plugin/setEnabled":
       return completed(
-        await manager.setEnabled(string(p.id), p.enabled === true),
+        await run(method, () =>
+          manager.setEnabled(string(p.id), p.enabled === true),
+        ),
       );
     case "marketplace/add":
       return completed(
-        await manager.addMarket(
-          string(p.source),
-          optional(p.refName),
-          strings(p.sparsePaths),
+        await run(method, () =>
+          manager.addMarket(
+            string(p.source),
+            optional(p.refName),
+            strings(p.sparsePaths),
+          ),
         ),
       );
     case "marketplace/remove":
-      return completed(await manager.removeMarket(string(p.marketplaceName)));
+      return completed(
+        await run(method, () =>
+          manager.removeMarket(string(p.marketplaceName)),
+        ),
+      );
     case "marketplace/upgrade":
-      return completed(await manager.upgrade(optional(p.marketplaceName)));
+      return completed(
+        await run(method, () => manager.upgrade(optional(p.marketplaceName))),
+      );
     case "plugin/uninstall":
-      await manager.remove(string(p.pluginId));
+      await run(method, () => manager.remove(string(p.pluginId)));
       return completed({ pluginId: string(p.pluginId) });
     case "plugin/reconcile": {
       // Local installs take effect synchronously. Report changed remote packages
@@ -270,7 +319,9 @@ export async function pluginRequest(
     if (!plugin) throw new RpcError(-32600, "unknown plugin or marketplace");
     if (method === "plugin/read")
       return answer({ plugin: await detail(c, path, plugin) });
-    const result = await manager.install(plugin.entry.pluginId, path);
+    const result = await run(method, () =>
+      manager.install(plugin.entry.pluginId, path),
+    );
     return completed({ authPolicy: result.authPolicy, appsNeedingAuth: [] });
   }
   const suggestions = new Set(strings(p.installSuggestionPluginNames));

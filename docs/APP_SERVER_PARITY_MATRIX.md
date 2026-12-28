@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | `initialize`、`initialized` | 迁移中 | clientInfo、capabilities 和通知选择 |
 | `thread/start` | 迁移中 | cwd、模型、沙盒、审批、环境和动态工具 |
-| `thread/resume` | 迁移中 | 未完成 item replay 已接入，sequence cursor 和权限恢复仍需对照 |
+| `thread/resume` | 迁移中 | 未完成 item replay、实验恢复事件游标已接入，权限恢复仍需对照 |
+| `thread/events/replay` | CordiAct 扩展 | 有界内存事件日志和 reset 标记用于 Web/桌面断线恢复，不改变默认 Codex 通知 |
 | `thread/read` | 迁移中 | metadata、turns、items 和分页 |
 | `thread/loaded/list` | 已对齐 | 当前连接中的线程和子线程 |
 | `thread/closed` | 迁移中 | 登录、daemon 关闭和显式关闭原因 |
