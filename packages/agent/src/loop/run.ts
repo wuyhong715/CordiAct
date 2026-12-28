@@ -23,6 +23,7 @@ import {
 } from "../types.ts";
 import { accountGoal } from "../tools/control.ts";
 import { closeSessions } from "../tools/agents.ts";
+import { processLifecycle } from "../tools/background.ts";
 import { Router } from "../tools/router.ts";
 import { message, projectPath, text } from "./context.ts";
 import { interrupted, normalize } from "./history.ts";
@@ -354,10 +355,11 @@ export async function runTurn(turn: Turn, input: Content[]) {
     } finally {
       // Long-lived PTYs cannot extend a turn-scoped grant to a later turn.
       for (const session_id of turn.scopedProcesses) {
-        if (turn.state.processes.delete(session_id))
-          await turn.system
-            .call("process/close", { session_id })
-            .catch(() => {});
+        const task = turn.state.processes.get(session_id);
+        if (!task) continue;
+        turn.state.processes.delete(session_id);
+        await turn.system.call("process/close", { session_id }).catch(() => {});
+        processLifecycle(turn.state).transition(task, "cleaned", session_id);
       }
     }
   }

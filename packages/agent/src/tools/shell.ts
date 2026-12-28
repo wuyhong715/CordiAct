@@ -8,7 +8,12 @@ import {
   preparePermissions,
   shellSpec,
 } from "./permissions.ts";
-import { owned, processId, type ShellTask } from "./background.ts";
+import {
+  owned,
+  processId,
+  processLifecycle,
+  type ShellTask,
+} from "./background.ts";
 import { directSpec } from "../assets.ts";
 import { integer, object, string, type Dict } from "../types.ts";
 import type { Turn } from "../turn.ts";
@@ -258,6 +263,7 @@ async function execute(
     sourceId,
   };
   commandEvent(turn, task, "in_progress");
+  processLifecycle(turn.state).transition(task, "started");
   try {
     const { check, prompt, extra, escalated, full } = await inspectCommand(
       turn,
@@ -309,6 +315,11 @@ async function execute(
           ({ session_id }) => {
             registered = session_id;
             turn.state.processes.set(session_id, task);
+            processLifecycle(turn.state).transition(
+              task,
+              "running",
+              session_id,
+            );
           },
         );
         return result;
@@ -320,6 +331,12 @@ async function execute(
             await turn.system
               .call("process/close", { session_id: registered })
               .catch(() => {});
+          if (!result)
+            processLifecycle(turn.state).transition(
+              task,
+              "cleaned",
+              registered,
+            );
         }
       }
     };
@@ -337,10 +354,21 @@ async function execute(
     ) {
       result = await run(true, true);
     }
+    if (result.session_id == null)
+      processLifecycle(turn.state).transition(
+        task,
+        result.exit_code === 0 ? "completed" : "failed",
+      );
     if (result.session_id != null && (extra || turn.grants.length))
       turn.scopedProcesses.add(result.session_id);
     return collect(turn, task, result, max);
   } catch (err) {
+    processLifecycle(turn.state).transition(
+      task,
+      signal.aborted ? "cancelled" : "failed",
+      undefined,
+      err instanceof Error ? err.message : String(err),
+    );
     commandEvent(turn, task, "failed");
     throw err;
   }
@@ -376,7 +404,16 @@ export function shellTools(turn: Turn): Definition[] {
           { session_id, chars, yield_time_ms },
           inv.signal,
         );
-        if (result.session_id == null) turn.state.processes.delete(session_id);
+        if (result.session_id == null) {
+          turn.state.processes.delete(session_id);
+          processLifecycle(turn.state).transition(
+            task,
+            result.exit_code === 0 ? "completed" : "failed",
+            session_id,
+          );
+        } else {
+          processLifecycle(turn.state).transition(task, "running", session_id);
+        }
         return collect(turn, task, result, max);
       },
     },

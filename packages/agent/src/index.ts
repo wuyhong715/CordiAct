@@ -95,6 +95,13 @@ import { codeTools } from "./tools/code.ts";
 import { dynamicCatalog, dynamicTools } from "./tools/dynamic.ts";
 export { dynamicCatalog };
 export { background, terminate, clean } from "./tools/background.ts";
+export {
+  ProcessLifecycle,
+  processLifecycle,
+  type ProcessLifecycleEvent,
+  type ProcessLifecycleListener,
+  type ProcessLifecycleStatus,
+} from "./tools/background.ts";
 export { timeline } from "./loop/activities.ts";
 export { injections } from "./loop/injection.ts";
 export { accountLimits, statusLimits } from "./loop/rate-limits.ts";

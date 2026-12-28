@@ -2,6 +2,91 @@
 // process_manager.rs (Apache-2.0). Only this thread's handles may be exposed.
 import type { SessionState } from "../turn.ts";
 
+export type ProcessLifecycleStatus =
+  "started" | "running" | "completed" | "failed" | "cancelled" | "cleaned";
+
+export interface ProcessLifecycleEvent {
+  readonly processId: number;
+  readonly sessionId?: number;
+  readonly taskId: string;
+  readonly sourceId: string;
+  readonly command: string;
+  readonly cwd: string;
+  readonly status: ProcessLifecycleStatus;
+  readonly error?: string;
+  readonly at: number;
+}
+
+export type ProcessLifecycleListener = (event: ProcessLifecycleEvent) => void;
+
+/** Typed, session-scoped lifecycle projection for terminal jobs. */
+export class ProcessLifecycle {
+  readonly #states = new Map<number, ProcessLifecycleEvent>();
+  readonly #history: ProcessLifecycleEvent[] = [];
+  readonly #listeners = new Set<ProcessLifecycleListener>();
+
+  on(listener: ProcessLifecycleListener): () => void {
+    if (typeof listener !== "function")
+      throw Error("invalid process lifecycle listener");
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  transition(
+    task: ShellTask,
+    status: ProcessLifecycleStatus,
+    sessionId?: number,
+    error?: string,
+  ): ProcessLifecycleEvent {
+    const event: ProcessLifecycleEvent = {
+      processId: task.processId,
+      ...(sessionId === undefined ? {} : { sessionId }),
+      taskId: task.id,
+      sourceId: task.sourceId,
+      command: task.command,
+      cwd: task.cwd,
+      status,
+      ...(error ? { error } : {}),
+      at: Date.now(),
+    };
+    this.#states.set(task.processId, event);
+    this.#history.push(event);
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener(event);
+      } catch {
+        this.#listeners.delete(listener);
+      }
+    }
+    return event;
+  }
+
+  state(processId: number) {
+    return this.#states.get(processId)?.status;
+  }
+
+  snapshot() {
+    return [...this.#history];
+  }
+
+  clear() {
+    this.#states.clear();
+    this.#history.length = 0;
+    this.#listeners.clear();
+  }
+}
+
+const lifecycles = new WeakMap<SessionState, ProcessLifecycle>();
+export function processLifecycle(state: SessionState) {
+  let lifecycle = lifecycles.get(state);
+  if (!lifecycle) {
+    lifecycle = new ProcessLifecycle();
+    lifecycles.set(state, lifecycle);
+    state.processLifecycle = lifecycle;
+  }
+  return lifecycle;
+}
+
 export interface ShellTask {
   id: string;
   processId: number;
@@ -35,7 +120,12 @@ export async function background(state: SessionState) {
     if (state.processes.get(id) !== task) continue;
     // Exited processes still have an unread final write_stdin response.
     // Only discard an entry if the host has already forgotten its handle.
-    if (!running.has(id)) state.processes.delete(id);
+    if (!running.has(id)) {
+      processLifecycle(state).transition(task, "cleaned", id);
+      state.processes.delete(id);
+    }
+    if (running.get(id))
+      processLifecycle(state).transition(task, "running", id);
     if (running.get(id))
       active.push({
         itemId: task.sourceId,
@@ -52,9 +142,15 @@ export async function background(state: SessionState) {
 export async function terminate(state: SessionState, id: number) {
   const pair = owned(state, id);
   if (!pair) return false;
-  const [session_id] = pair;
+  const [session_id, task] = pair;
+  const lifecycle = processLifecycle(state);
+  lifecycle.transition(task, "cancelled", session_id);
   state.processes.delete(session_id);
-  return state.system.call<boolean>("process/close", { session_id });
+  const closed = await state.system.call<boolean>("process/close", {
+    session_id,
+  });
+  lifecycle.transition(task, "cleaned", session_id);
+  return closed;
 }
 export async function clean(state: SessionState) {
   const items = [...state.processes.values()];
