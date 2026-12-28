@@ -2,6 +2,7 @@
 // processors. Resolve user-selected manifests in the same catalog as the CLI.
 import { join, relative, resolve, isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import type { PluginSummary } from "@codex-v2/PluginSummary";
 import type { PluginInterface } from "@codex-v2/PluginInterface";
 import type { PluginDetail } from "@codex-v2/PluginDetail";
@@ -187,12 +188,28 @@ async function detail(
   return result;
 }
 
-export async function pluginRequest(manager: Catalog, method: string, p: Dict) {
+export async function pluginRequest(
+  manager: Catalog,
+  method: string,
+  p: Dict,
+  notify?: (method: string, params: unknown) => void,
+) {
+  const completed = (result: unknown, operation = method) =>
+    answer(result, () =>
+      notify?.("plugin/transaction/completed", {
+        transactionId: randomUUID(),
+        operation,
+        status: "completed",
+        result,
+      }),
+    );
   switch (method) {
     case "plugin/setEnabled":
-      return answer(await manager.setEnabled(string(p.id), p.enabled === true));
+      return completed(
+        await manager.setEnabled(string(p.id), p.enabled === true),
+      );
     case "marketplace/add":
-      return answer(
+      return completed(
         await manager.addMarket(
           string(p.source),
           optional(p.refName),
@@ -200,12 +217,12 @@ export async function pluginRequest(manager: Catalog, method: string, p: Dict) {
         ),
       );
     case "marketplace/remove":
-      return answer(await manager.removeMarket(string(p.marketplaceName)));
+      return completed(await manager.removeMarket(string(p.marketplaceName)));
     case "marketplace/upgrade":
-      return answer(await manager.upgrade(optional(p.marketplaceName)));
+      return completed(await manager.upgrade(optional(p.marketplaceName)));
     case "plugin/uninstall":
       await manager.remove(string(p.pluginId));
-      return answer({});
+      return completed({ pluginId: string(p.pluginId) });
     case "plugin/reconcile": {
       // Local installs take effect synchronously. Report changed remote packages
       // only when there is a remote reconciler for this provider.
@@ -254,7 +271,7 @@ export async function pluginRequest(manager: Catalog, method: string, p: Dict) {
     if (method === "plugin/read")
       return answer({ plugin: await detail(c, path, plugin) });
     const result = await manager.install(plugin.entry.pluginId, path);
-    return answer({ authPolicy: result.authPolicy, appsNeedingAuth: [] });
+    return completed({ authPolicy: result.authPolicy, appsNeedingAuth: [] });
   }
   const suggestions = new Set(strings(p.installSuggestionPluginNames));
   const marketplaces: PluginMarketplaceEntry[] = [];

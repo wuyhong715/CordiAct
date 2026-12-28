@@ -326,56 +326,56 @@ function connectBridge() {
   const bridge = window.cordiact;
   if (bridgeConnected || !bridge) return;
   bridgeConnected = true;
-  void bridge
-    .request?.("plugin/list", { cwds: [], marketplaceKinds: ["local"] })
-    .then((value) => {
-      if (!value || typeof value !== "object") return;
-      const marketplaces = (value as { marketplaces?: unknown }).marketplaces;
-      if (!Array.isArray(marketplaces)) return;
-      const rows = marketplaces.flatMap((marketplace) => {
-        if (!marketplace || typeof marketplace !== "object") return [];
-        const items = (marketplace as { plugins?: unknown }).plugins;
-        if (!Array.isArray(items)) return [];
-        return items.flatMap((item) => {
-          if (!item || typeof item !== "object") return [];
-          const plugin = item as Record<string, unknown>;
-          const id = typeof plugin.id === "string" ? plugin.id : undefined;
-          const name = typeof plugin.name === "string" ? plugin.name : id;
-          if (!id || !name) return [];
-          const info = plugin.interface;
-          const description =
-            info &&
-            typeof info === "object" &&
-            typeof (info as { shortDescription?: unknown }).shortDescription ===
-              "string"
-              ? (info as { shortDescription: string }).shortDescription
-              : "本地插件能力";
-          return [
-            {
-              id,
-              name,
-              description,
-              source:
-                typeof plugin.source === "object" ? "本地市场" : "CordiAct",
-              version:
-                typeof plugin.localVersion === "string"
-                  ? plugin.localVersion
-                  : "local",
-              scope: "按插件声明",
-              tools: 0,
-              enabled: plugin.enabled === true,
-              verified: plugin.installPolicy === "INSTALLED_BY_DEFAULT",
-              accent: "blue" as const,
-            },
-          ];
-        });
+  const loadPlugins = async () => {
+    const value = await bridge
+      .request?.("plugin/list", { cwds: [], marketplaceKinds: ["local"] })
+      .catch(() => undefined);
+    if (!value || typeof value !== "object") return;
+    const marketplaces = (value as { marketplaces?: unknown }).marketplaces;
+    if (!Array.isArray(marketplaces)) return;
+    const rows = marketplaces.flatMap((marketplace) => {
+      if (!marketplace || typeof marketplace !== "object") return [];
+      const items = (marketplace as { plugins?: unknown }).plugins;
+      if (!Array.isArray(items)) return [];
+      return items.flatMap((item) => {
+        if (!item || typeof item !== "object") return [];
+        const plugin = item as Record<string, unknown>;
+        const id = typeof plugin.id === "string" ? plugin.id : undefined;
+        const name = typeof plugin.name === "string" ? plugin.name : id;
+        if (!id || !name) return [];
+        const info = plugin.interface;
+        const description =
+          info &&
+          typeof info === "object" &&
+          typeof (info as { shortDescription?: unknown }).shortDescription ===
+            "string"
+            ? (info as { shortDescription: string }).shortDescription
+            : "本地插件能力";
+        return [
+          {
+            id,
+            name,
+            description,
+            source: typeof plugin.source === "object" ? "本地市场" : "CordiAct",
+            version:
+              typeof plugin.localVersion === "string"
+                ? plugin.localVersion
+                : "local",
+            scope: "按插件声明",
+            tools: 0,
+            enabled: plugin.enabled === true,
+            verified: plugin.installPolicy === "INSTALLED_BY_DEFAULT",
+            accent: "blue" as const,
+          },
+        ];
       });
-      if (rows.length) {
-        state.plugins = rows;
-        render();
-      }
-    })
-    .catch(() => undefined);
+    });
+    if (rows.length) {
+      state.plugins = rows;
+      render();
+    }
+  };
+  void loadPlugins();
   if (!bridge.subscribe) return;
   bridge.subscribe((event) => {
     const { method, params } = event;
@@ -409,6 +409,8 @@ function connectBridge() {
       if (plugin && typeof params.enabled === "boolean")
         plugin.enabled = params.enabled;
       render();
+    } else if (method === "plugin/transaction/completed") {
+      void loadPlugins();
     }
   });
 }
