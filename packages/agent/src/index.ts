@@ -57,6 +57,48 @@ export {
   type ProfileManifest,
   type ResolvedBundle,
 } from "./composition.ts";
+export { CapabilityRegistry } from "./capabilities.ts";
+export type { CapabilityMap, CapabilityDecorator } from "./capabilities.ts";
+export { ToolPipeline } from "./tools/pipeline.ts";
+export type {
+  ToolCall,
+  ToolCallContext,
+  ToolCallResult,
+  ToolNext,
+  ToolPipelineMiddleware,
+} from "./tools/pipeline.ts";
+export { EventBus } from "./event-bus.ts";
+export type { EventMap, EventName, EventListener } from "./event-bus.ts";
+export {
+  ApprovalLifecycle,
+  type ApprovalLifecycleEvent,
+  type ApprovalLifecycleListener,
+  type ApprovalLifecycleStatus,
+} from "./approval-lifecycle.ts";
+export type { AgentEventMap } from "./plugins.ts";
+export type { AgentCapabilityMap } from "./plugins.ts";
+export {
+  resolveEffectiveSettings,
+  settingsPrecedence,
+  type SettingsLayers,
+  type SettingsPatch,
+} from "./settings.ts";
+export { PromptSectionAssembler } from "./loop/prompt-sections.ts";
+export type {
+  PromptMessage,
+  PromptRole,
+  PromptSection,
+} from "./loop/prompt-sections.ts";
+export {
+  SessionEventLog,
+  SessionProjection,
+  JsonlSessionEventStore,
+  appendPersistedEvent,
+  restoreSessionEventLog,
+  type SessionEventPersistence,
+  type SessionEventRecord,
+  type SessionReducer,
+} from "./session-events.ts";
 import type { Requests } from "./system.ts";
 import {
   userShell,
@@ -73,6 +115,13 @@ import { codeTools } from "./tools/code.ts";
 import { dynamicCatalog, dynamicTools } from "./tools/dynamic.ts";
 export { dynamicCatalog };
 export { background, terminate, clean } from "./tools/background.ts";
+export {
+  ProcessLifecycle,
+  processLifecycle,
+  type ProcessLifecycleEvent,
+  type ProcessLifecycleListener,
+  type ProcessLifecycleStatus,
+} from "./tools/background.ts";
 export { timeline } from "./loop/activities.ts";
 export { injections } from "./loop/injection.ts";
 export { accountLimits, statusLimits } from "./loop/rate-limits.ts";
@@ -146,6 +195,9 @@ export function defaults() {
   plugins.tools("codex-dynamic", dynamicTools);
   plugins.tools("codex-multi-agent", agentTools);
   plugins.tools("codex-control", controlTools);
+  plugins.capabilities.provide("llm", sample);
+  plugins.capabilities.provide("systemPrompt", initialContext);
+  plugins.capabilities.provide("tools", (turn) => plugins.definitions(turn));
   return plugins;
 }
 async function installation(home: string, ephemeral: boolean) {
@@ -316,6 +368,7 @@ export class Agent {
       if (input.approvedPlan !== undefined)
         await agent.preparePlan(input.approvedPlan);
       const event = { type: "thread.started" as const, thread_id: history.id };
+      history.recordEvent(event);
       plugins.emit(event);
       if (!options.side) interaction.event(event);
       if (!options.isolated && !options.noEnvironment)

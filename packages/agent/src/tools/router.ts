@@ -5,6 +5,7 @@ import { directSpec } from "../assets.ts";
 import { searchTools, namespaceDescription } from "./search.ts";
 import { receipt } from "../loop/history.ts";
 import type { Turn } from "../turn.ts";
+import type { ToolCallContext } from "./pipeline.ts";
 import {
   object,
   string,
@@ -295,9 +296,27 @@ export class Router {
         ? def.run(input, inv)
         : toolHook(this.turn, def, input, inv);
     };
+    const context: ToolCallContext = {
+      turn: this.turn,
+      call: {
+        name: def.namespace
+          ? def.namespace + "." + (def.spec.name ?? "")
+          : (def.spec.name ?? ""),
+        input,
+        callId: inv.callId,
+        nested: inv.nested,
+      },
+      invocation: inv,
+      threadId: this.turn.history.id,
+      cwd: this.turn.settings.root,
+      sandbox: this.turn.settings.sandbox,
+      signal: inv.signal,
+    };
+    const execute = () =>
+      this.turn.state.plugins.toolPipeline.execute(context, fn);
     // An orchestration cell awaits its own nested calls. It must not hold the lane.
-    if (def.code) return fn();
-    return this.#lane.schedule(def.parallel === true, fn);
+    if (def.code) return execute();
+    return this.#lane.schedule(def.parallel === true, execute);
   }
   async #one(call: Call): Promise<InputItem> {
     if (call.type === "tool_search_call") {

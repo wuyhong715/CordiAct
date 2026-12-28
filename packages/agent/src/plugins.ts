@@ -4,7 +4,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { realpath } from "node:fs/promises";
-import type { Plugin, Tool } from "@cordiact/sdk";
+import type { Plugin, Tool, ToolMiddleware } from "@cordiact/sdk";
 import type { Turn } from "./turn.ts";
 import type { ThreadEvent } from "./types.ts";
 import type { initialContext } from "./loop/context.ts";
@@ -13,6 +13,51 @@ import type { autoReview } from "./loop/guardian.ts";
 import type { runTurn } from "./loop/run.ts";
 import type { Definition } from "./tools/router.ts";
 import type { RuntimeComposition } from "./composition.ts";
+import { EventBus, type EventMap } from "./event-bus.ts";
+import { CapabilityRegistry } from "./capabilities.ts";
+import { ToolPipeline } from "./tools/pipeline.ts";
+import {
+  ApprovalLifecycle,
+  type ApprovalLifecycleEvent,
+  type ApprovalLifecycleStatus,
+} from "./approval-lifecycle.ts";
+
+export interface AgentEventMap extends EventMap {
+  turn: ThreadEvent;
+  step: {
+    id: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+  tool: {
+    id: string;
+    name: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+  session: {
+    id: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+  approval: {
+    id: string;
+    approved: boolean;
+    kind: string;
+    status?: ApprovalLifecycleStatus;
+    reason?: string;
+  };
+  llm: {
+    id: string;
+    phase: "started" | "completed" | "failed";
+    error?: string;
+  };
+}
+export interface AgentCapabilityMap {
+  llm: typeof sample;
+  systemPrompt: typeof initialContext;
+  tools: ToolFactory;
+}
 
 export interface Services {
   context: typeof initialContext;
@@ -34,11 +79,26 @@ type Listener = (
 ) => void | Promise<void>;
 export class Plugins {
   readonly #ctx = new Context();
+  readonly events = new EventBus<AgentEventMap>();
+  readonly capabilities = new CapabilityRegistry<AgentCapabilityMap>();
+  readonly toolPipeline = new ToolPipeline();
+  readonly approvals = new ApprovalLifecycle();
   readonly #ids = new Set<string>();
   readonly #tools = new Map<string, Tool>();
   readonly #listeners = new Set<Listener>();
   readonly #providers = new Map<string, ToolFactory>();
   readonly #disposers: (() => void | Promise<void>)[] = [];
+  constructor() {
+    this.approvals.on((event: ApprovalLifecycleEvent) => {
+      this.events.emit("approval", {
+        id: event.id,
+        approved: event.status === "approved",
+        kind: event.kind,
+        status: event.status,
+        ...(event.reason ? { reason: event.reason } : {}),
+      });
+    });
+  }
   #register(id: string) {
     if (
       typeof id !== "string" ||
@@ -98,6 +158,7 @@ export class Plugins {
     return [...this.#ids];
   }
   emit(event: ThreadEvent) {
+    this.events.emit("turn", event);
     for (const listener of this.#listeners) {
       try {
         // Observers cannot delay a turn or terminate it via an unhandled
@@ -111,6 +172,11 @@ export class Plugins {
         this.#listeners.delete(listener);
       }
     }
+  }
+  toolMiddleware(middleware: ToolMiddleware) {
+    if (typeof middleware !== "function")
+      throw Error("invalid tool middleware");
+    this.#disposers.push(this.toolPipeline.useExternal(middleware));
   }
   async load(path: string) {
     if (!isAbsolute(path))
@@ -144,6 +210,38 @@ export class Plugins {
           if (typeof fn !== "function") throw Error("invalid plugin listener");
           this.#listeners.add(fn);
         },
+        on: (name, fn) => {
+          check();
+          if (
+            typeof name !== "string" ||
+            !/^[a-z][a-z0-9_.-]{0,63}$/.test(name) ||
+            typeof fn !== "function"
+          )
+            throw Error("invalid plugin event listener");
+          const remove = this.events.on(
+            name as keyof AgentEventMap & string,
+            fn as (event: AgentEventMap[keyof AgentEventMap]) => unknown,
+          );
+          this.#disposers.push(remove);
+        },
+        capability: (name, provider) => {
+          check();
+          this.#disposers.push(
+            this.capabilities.replaceExternal(name, provider),
+          );
+        },
+        decorateCapability: (name, decorator) => {
+          check();
+          if (typeof decorator !== "function")
+            throw Error("invalid capability decorator");
+          this.#disposers.push(
+            this.capabilities.decorateExternal(name, decorator),
+          );
+        },
+        toolMiddleware: (middleware) => {
+          check();
+          this.toolMiddleware(middleware);
+        },
         dispose: (fn) => {
           check();
           if (typeof fn !== "function") throw Error("invalid plugin disposer");
@@ -155,7 +253,8 @@ export class Plugins {
     }
   }
   /** Apply a profile's ordered TS layers. Rust-owned capabilities are rejected
-   * by RuntimeComposition before this method is called. */
+   * by RuntimeComposition before this method is called. Any partial activation
+   * is reverted when composition reports failure. */
   async apply(composition: RuntimeComposition) {
     const ids = new Set(this.#ids);
     const tools = new Map(this.#tools);
@@ -180,8 +279,12 @@ export class Plugins {
     }
     return result;
   }
+
   async close() {
     this.#listeners.clear();
+    this.events.clear();
+    this.toolPipeline.clear();
+    this.approvals.clear();
     const cleanup = this.#disposers.splice(0).reverse();
     cleanup.push(() => this.#ctx.fiber.dispose());
     const errors: unknown[] = [];
