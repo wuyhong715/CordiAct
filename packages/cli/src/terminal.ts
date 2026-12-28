@@ -3,7 +3,7 @@
 import { createInterface } from "node:readline/promises";
 import { line, safe } from "./sanitize.ts";
 import { exportTranscript, copySelection } from "./transcript.ts";
-import { relative } from "node:path";
+import { relative, resolve as resolvePath } from "node:path";
 import {
   type Access,
   type PermissionChange,
@@ -360,7 +360,9 @@ export class Terminal implements Interaction {
     this.account(event);
     if (this.args.v.json) {
       if (event.type === "turn.failed") this.#reported = true;
-      process.stdout.write(JSON.stringify(event) + "\n");
+      process.stdout.write(
+        JSON.stringify(jsonEvent(event, this.args.root)) + "\n",
+      );
       return;
     }
     switch (event.type) {
@@ -1012,4 +1014,27 @@ export class Terminal implements Interaction {
   failure(e: unknown) {
     if (!this.#reported) this.notice(errorText(e));
   }
+}
+
+function jsonEvent(event: ThreadEvent, root: string): ThreadEvent {
+  if (!("item" in event)) return event;
+  const item = event.item;
+  if (item.type === "file_change" && Array.isArray(item.changes)) {
+    return {
+      ...event,
+      item: {
+        ...item,
+        changes: item.changes.map((change) => ({
+          ...change,
+          path_uri:
+            change.path_uri ??
+            `env://local${resolvePath(root, String(change.path))}`,
+        })),
+      },
+    } as ThreadEvent;
+  }
+  if (item.type === "command_execution" && item.status === "declined") {
+    return { ...event, item: { ...item, status: "failed" } } as ThreadEvent;
+  }
+  return event;
 }

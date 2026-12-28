@@ -46,7 +46,7 @@ function project(i: ThreadItem): Details | undefined {
         command: i.command,
         aggregated_output: i.aggregatedOutput ?? "",
         exit_code: i.exitCode ?? null,
-        status: snake(i.status),
+        status: i.status === "declined" ? "failed" : snake(i.status),
       };
     case "fileChange":
       return {
