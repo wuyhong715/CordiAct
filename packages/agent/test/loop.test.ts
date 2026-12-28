@@ -94,7 +94,7 @@ describe("tool scheduling", () => {
 });
 describe("release source and user controls", () => {
   it("distinguishes direct and code-mode models", () => {
-    expect(assets.codex).toBe("0.180.0");
+    expect(assets.codex).toBe("0.181.0-alpha.32");
     expect(modelInfo("gpt-6.3-astra").tool_mode).toBe("code_mode_only");
     expect(modelInfo("gpt-5.5").tool_mode).toBeNull();
     expect(modelInfo("third-party").slug).toBe("third-party");

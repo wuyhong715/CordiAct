@@ -1,5 +1,5 @@
 {
-  "source": "OpenAI Codex rust-v0.180.0 (Apache-2.0)",
+  "source": "OpenAI Codex rust-v0.181.0-alpha.32 (Apache-2.0)",
   "switches": {
     "strict-config": true,
     "cloud": true,

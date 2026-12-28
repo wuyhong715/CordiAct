@@ -43,6 +43,20 @@ import { memoryTools } from "./memories/tools.ts";
 import { sample } from "./loop/model.ts";
 import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
+import { RuntimeComposition } from "./composition.ts";
+export {
+  RuntimeComposition,
+  ProfileStore,
+  parseProfile,
+  parseBundle,
+  type BundleManifest,
+  type BundleLayer,
+  type BundleRef,
+  type BundleSource,
+  type CompositionStatus,
+  type ProfileManifest,
+  type ResolvedBundle,
+} from "./composition.ts";
 import type { Requests } from "./system.ts";
 import {
   userShell,
@@ -174,6 +188,18 @@ export class Agent {
         throw Error("isolation requires a fresh ephemeral thread");
       if (!options.isolated)
         for (const path of input.plugins ?? []) await plugins.load(path);
+      if (options.profile) {
+        if (!/^[a-z][a-z0-9._-]{0,127}$/.test(options.profile))
+          throw Error("invalid profile name");
+        const composition = new RuntimeComposition(
+          join(settings.home, "profiles", options.profile),
+          assets.version,
+        );
+        const status = await plugins.apply(composition);
+        if (status.status === "restart-required")
+          throw Error("profile requires daemon restart: " + status.reason);
+        if (status.status === "failed") throw Error(status.reason);
+      }
       await ensureModels(system, settings);
       history = await History.create(
         system,

@@ -1,4 +1,4 @@
-// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/protocol/src/models.rs
+// Adapted from OpenAI Codex rust-v0.181.0-alpha.32, codex-rs/protocol/src/models.rs
 // and codex-rs/exec/src/exec_events.rs (Apache-2.0).
 import type { GuardianApprovalReview } from "@codex-v2/GuardianApprovalReview";
 import type { Approval, Sandbox } from "@cordiact/sdk";
@@ -352,6 +352,8 @@ export interface Goal {
   updatedAt: number;
 }
 export interface SessionOptions {
+  /** User profile name. The default profile is the built-in Codex composition. */
+  profile?: string;
   launch?: {
     source: "exec" | "cli" | "appServer";
     threadSource?: string;

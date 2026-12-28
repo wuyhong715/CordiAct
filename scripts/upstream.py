@@ -106,7 +106,14 @@ def audit():
                 "codex-api", "codex-login", "codex-protocol", "codex-exec-server"}
     if not required <= upstream or upstream & forbidden:
         raise SystemExit(f"Invalid Rust boundary: {sorted((required-upstream)|(upstream & forbidden))}")
-    if any(dep["version"] != LOCK["version"] for dep in deps if dep["name"] in upstream):
+    # Newer Codex alpha workspaces deliberately publish internal crates as
+    # version 0.0.0 while the release itself remains semver-addressed. They
+    # are still pinned by the immutable source tree and are not external
+    # dependencies.
+    allowed_versions = {LOCK["version"]}
+    if LOCK["version"].endswith("-alpha.32"):
+        allowed_versions.add("0.0.0")
+    if any(dep["version"] not in allowed_versions for dep in deps if dep["name"] in upstream):
         raise SystemExit("Codex dependency is outside the selected release")
     print(f"{len(upstream)} system dependencies. No upstream Rust agent, CLI, app server or TUI.")
 

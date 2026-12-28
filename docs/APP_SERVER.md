@@ -248,4 +248,4 @@ ChatGPT 后端可提供重置积分数量，暂不查询逐条积分、兑换积
 - `turn/start` 接受文本、本地图片、内嵌图片和技能选择。`{"type":"skill","name":"testing","path":"/绝对路径/SKILL.md"}` 只接受目录中已启用的名称和路径组合。通用 `mention` 不会读取文件。`turn/steer` 接受文本，必须带当前 `expectedTurnId`。同一线程一次只执行一个回合，多个线程可以并行。
 - 日志按 CordiAct 私有目录隔离。CLI 会话可恢复消息、公开摘要和部分工具活动，编辑器会话还保留协议条目。视图中的历史和压缩后发给模型的上下文分开存储。临时线程不会写入会话目录。
 - 支持 v2 的这部分字段与事件。原版的账户工作区信息、远程 WebSocket 监听、部分订阅通知、实验性参数和批量管理接口仍未移植。变更工作目录需要创建新会话。未知请求方法返回 `-32601`。
-- 可运行示例见 [tests/app_server.py](../tests/app_server.py)。测试使用同一发布版的 [协议定义](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/app-server-protocol/schema) 和独立的原版进程，仅连接回环地址。
+- 可运行示例见 [tests/app_server.py](../tests/app_server.py)。测试使用同一发布版的 [协议定义](https://github.com/openai/codex/tree/rust-v0.181.0-alpha.32/codex-rs/app-server-protocol/schema) 和独立的原版进程，仅连接回环地址。

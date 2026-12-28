@@ -1,7 +1,7 @@
-// Adapted from OpenAI Codex rust-v0.180.0, codex-rs/core/src/context_manager/
+// Adapted from OpenAI Codex rust-v0.181.0-alpha.32, codex-rs/core/src/context_manager/
 // history.rs and normalize.rs, and codex-rs/rollout/src/recorder.rs (Apache-2.0).
 import { isDeepStrictEqual } from "node:util";
-import { randomUUIDv7 } from "node:crypto";
+import { randomUUID, randomUUIDv7 } from "node:crypto";
 import { constants } from "node:fs";
 import {
   link,
@@ -81,6 +81,7 @@ const results = new Set([
 ]);
 export const interrupted =
   "Tool execution interrupted before completion. Check current state before retrying.";
+const newId = typeof randomUUIDv7 === "function" ? randomUUIDv7 : randomUUID;
 
 // Keep one output per tool call. Never replay a pending operation during resume.
 // Responses rejects orphaned receipts and missing pairs, even on interrupted turns.
@@ -130,7 +131,7 @@ export function receipt(
     };
   return {
     type: outputType(type),
-    id: (type === "custom_tool_call" ? "ctco_" : "fco_") + randomUUIDv7(),
+    id: (type === "custom_tool_call" ? "ctco_" : "fco_") + newId(),
     call_id,
     output,
   };

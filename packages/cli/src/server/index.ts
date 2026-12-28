@@ -1,4 +1,4 @@
-// OpenAI Codex rust-v0.180.0 app-server/src/message_processor.rs and v2
+// OpenAI Codex rust-v0.181.0-alpha.32 app-server/src/message_processor.rs and v2
 // protocol adapted to the CordiAct TypeScript runtime (Apache-2.0).
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -44,6 +44,7 @@ import { answer, Connection, RpcError, type Wire } from "./connection.ts";
 import { listen } from "./listener.ts";
 import { localSocket, proxy } from "./wire.ts";
 import { pluginRequest } from "./plugins.ts";
+import { profileRequest } from "./profiles.ts";
 import { websocketOptions } from "../executor.ts";
 import {
   describe,
@@ -308,6 +309,67 @@ class Server {
       type: "notLoaded",
     });
   }
+  async #metadata(p: Dict) {
+    const rows = await listSessions(
+      this.settings,
+      10000,
+      "",
+      true,
+      p.archived === true,
+    );
+    const data = rows.map((row) => ({
+      threadId: row.id,
+      cwd: row.cwd,
+      model: row.model,
+      modelProvider: row.model_provider ?? this.settings.provider,
+      source: row.source ?? "appServer",
+      createdAt: Date.parse(row.timestamp),
+      updatedAt: (row.updatedAt ?? 0) * 1000,
+      name: row.name ?? null,
+      title: row.title ?? null,
+      memoryMode: row.memory_mode ?? "disabled",
+    }));
+    return answer(page(data, p));
+  }
+  async #memory(p: Dict) {
+    const id = string(p.threadId, "threadId");
+    const session = this.sessions.get(id);
+    if (!session?.agent.state.memory)
+      return answer({ threadId: id, mode: "disabled", entries: [] });
+    const snapshot = session.agent.state.memory.workspace.snapshot();
+    const path = p.path == null ? undefined : string(p.path);
+    const entries = [...snapshot]
+      .filter(([name]) => !path || name === path || name.startsWith(path + "/"))
+      .map(([name, content]) => ({ path: name, content }));
+    return answer({ threadId: id, mode: "enabled", entries });
+  }
+  async #memoryMode(p: Dict) {
+    const id = string(p.threadId, "threadId");
+    const session = this.sessions.get(id);
+    if (!session) throw new RpcError(-32600, "thread is not loaded");
+    const mode = string(p.mode);
+    if (mode !== "enabled" && mode !== "disabled" && mode !== "polluted")
+      throw new RpcError(-32600, "invalid memory mode");
+    if (mode === "enabled") {
+      const identity = await this.system.call<{ scope: string }>(
+        "memory/scope",
+      );
+      session.agent.state.history.configureMemory(identity.scope);
+    } else session.agent.state.history.excludeMemory(mode);
+    return answer({ threadId: id, mode });
+  }
+  async #searchStream(p: Dict) {
+    const result = await this.#summary(p);
+    if (p.requestId != null)
+      this.broadcast("thread/search/partial", {
+        requestId: p.requestId,
+        data: result.data.map((thread) => ({
+          thread,
+          snippet: thread.preview ?? "",
+        })),
+      });
+    return answer(result);
+  }
   async #skills(p: Dict) {
     const requested =
       Array.isArray(p.cwds) && p.cwds.length ? p.cwds : [this.host.args.root];
@@ -526,6 +588,7 @@ class Server {
       case "plugin/installed":
       case "plugin/reconcile":
       case "plugin/uninstall":
+      case "plugin/setEnabled":
         return pluginRequest(
           new Catalog(
             this.system,
@@ -536,6 +599,15 @@ class Server {
           method,
           p,
         );
+      case "profile/list":
+      case "profile/read":
+      case "profile/transaction":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        return profileRequest(this.settings, method, p);
       case "hooks/list": {
         const session =
           p.threadId == null
@@ -617,6 +689,52 @@ class Server {
             : null;
         return answer({ thread, readState: state });
       }
+      case "thread/memory/read":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        return this.#memory(p);
+      case "thread/memoryMode/set":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        return this.#memoryMode(p);
+      case "memory/status":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        return answer({
+          enabled: this.settings.memories?.use_memories === true,
+          generate: this.settings.memories?.generate_memories === true,
+        });
+      case "memory/reset":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        await this.system.call("memory/reset", {});
+        return answer({});
+      case "thread/metadata/list":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        return this.#metadata(p);
+      case "thread/search/stream":
+        if (!rpc.experimental)
+          throw new RpcError(
+            -32600,
+            method + " requires experimentalApi capability",
+          );
+        return this.#searchStream(p);
       case "thread/readState/update": {
         if (!rpc.experimental)
           throw new RpcError(
@@ -757,6 +875,7 @@ class Server {
     if (
       ![
         "turn/start",
+        "turn/settings/update",
         "review/start",
         "turn/interrupt",
         "turn/steer",
@@ -816,6 +935,7 @@ class Server {
     }
     if (method === "turn/start") return s.start(p);
     if (method === "thread/settings/update") return s.update(p);
+    if (method === "turn/settings/update") return s.update(p);
     if (method === "review/start") return s.review(p);
     if (method === "turn/interrupt") return s.interrupt(p);
     if (method === "turn/steer") return s.steer(p);

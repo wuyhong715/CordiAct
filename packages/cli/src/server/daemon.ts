@@ -1,11 +1,11 @@
-// Adapted from OpenAI Codex rust-v0.180.0 app-server-daemon/src/{lib,
+// Adapted from OpenAI Codex rust-v0.181.0-alpha.32 app-server-daemon/src/{lib,
 // launch,settings,backend/pid}.rs. The PID backend talks only to the local
 // Unix socket and launches a self-contained CordiAct package.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
 import { open, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { createInterface } from "node:readline/promises";
 import { appHome, assets, record, System } from "@cordiact/agent";
@@ -179,6 +179,8 @@ class Backend {
         CODEX_HOME: this.home,
         CORDIACT_SYSTEM: dist.binary,
         CORDIACT_MANAGED_DAEMON: "1",
+        CORDIACT_WEB_ROOT:
+          process.env.CORDIACT_WEB_ROOT ?? join(dirname(dist.module), "web"),
       };
       return spawn(
         dist.node,

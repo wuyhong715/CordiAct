@@ -1,5 +1,5 @@
 // Command scopes and long/short forms extracted from OpenAI Codex
-// rust-v0.180.0 by scripts/cli_contract.py (Apache-2.0).
+// rust-v0.181.0-alpha.32 by scripts/cli_contract.py (Apache-2.0).
 import release from "../../../upstream/codex/cli.json" with { type: "json" };
 
 interface Scope {
@@ -150,7 +150,12 @@ export function cliHelp(route: string, short = false) {
   const extra = route
     ? ""
     : "\n\nCordiAct 扩展\n  sessions   查看会话，可使用 --archived 和 --all\n  models     查看模型\n  skills     查看技能\n  plugins    查看已加载的 TypeScript 服务\n  --plugin <PATH>  加载受信任的 TS / JS 插件，可重复\n  --provider <NAME>  选择模型服务\n  --max-steps <N>  限制采样次数\n\n默认数据目录为 ~/.cordiact/codex，可用 CORDIACT_HOME 指定。";
-  return title + "  ·  Codex 0.180.0 参数参考（移植中）\n\n" + upstream + extra;
+  return (
+    title +
+    "  ·  Codex 0.181.0-alpha.32 参数参考（移植中）\n\n" +
+    upstream +
+    extra
+  );
 }
 
 export function tokens(argv: string[]) {

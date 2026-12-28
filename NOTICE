@@ -2,7 +2,7 @@ CordiAct
 Copyright 2026 CordiAct contributors
 
 CordiAct is an independent Apache-2.0 port. Portions of its TypeScript
-implementation are adapted from OpenAI Codex rust-v0.180.0. The systems
+implementation are adapted from OpenAI Codex rust-v0.181.0-alpha.32. The systems
 runtime links selected unmodified Rust crates from that release.
 
 OpenAI Codex

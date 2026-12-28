@@ -12,6 +12,7 @@ import type { sample } from "./loop/model.ts";
 import type { autoReview } from "./loop/guardian.ts";
 import type { runTurn } from "./loop/run.ts";
 import type { Definition } from "./tools/router.ts";
+import type { RuntimeComposition } from "./composition.ts";
 
 export interface Services {
   context: typeof initialContext;
@@ -152,6 +153,32 @@ export class Plugins {
     } finally {
       open = false;
     }
+  }
+  /** Apply a profile's ordered TS layers. Rust-owned capabilities are rejected
+   * by RuntimeComposition before this method is called. */
+  async apply(composition: RuntimeComposition) {
+    const ids = new Set(this.#ids);
+    const tools = new Map(this.#tools);
+    const providers = new Map(this.#providers);
+    const listeners = new Set(this.#listeners);
+    const disposerCount = this.#disposers.length;
+    const result = await composition.apply(
+      this as unknown as import("./composition.ts").CompositionTarget,
+    );
+    if (result.status === "failed") {
+      this.#ids.clear();
+      for (const id of ids) this.#ids.add(id);
+      this.#tools.clear();
+      for (const [id, tool] of tools) this.#tools.set(id, tool);
+      this.#providers.clear();
+      for (const [id, provider] of providers) this.#providers.set(id, provider);
+      this.#listeners.clear();
+      for (const listener of listeners) this.#listeners.add(listener);
+      const cleanup = this.#disposers.splice(disposerCount).reverse();
+      for (const dispose of cleanup)
+        await Promise.resolve(dispose()).catch(() => undefined);
+    }
+    return result;
   }
   async close() {
     this.#listeners.clear();

@@ -1,4 +1,4 @@
-// Port of OpenAI Codex rust-v0.180.0 app-server plugin and marketplace
+// Port of OpenAI Codex rust-v0.181.0-alpha.32 app-server plugin and marketplace
 // processors. Resolve user-selected manifests in the same catalog as the CLI.
 import { join, relative, resolve, isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
@@ -189,6 +189,8 @@ async function detail(
 
 export async function pluginRequest(manager: Catalog, method: string, p: Dict) {
   switch (method) {
+    case "plugin/setEnabled":
+      return answer(await manager.setEnabled(string(p.id), p.enabled === true));
     case "marketplace/add":
       return answer(
         await manager.addMarket(

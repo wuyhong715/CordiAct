@@ -1,6 +1,6 @@
 # CordiAct
 
-为 CordiHost 和 Linux 开发者提供的开源编程助手。当前版本 `0.3.0-alpha.2` 正从 [OpenAI Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) 移植。Apache-2.0。
+为 CordiHost 和 Linux 开发者提供的开源编程助手。当前版本 `0.3.0-alpha.2` 正从 [OpenAI Codex 0.181.0-alpha.32](https://github.com/openai/codex/releases/tag/rust-v0.181.0-alpha.32) 移植。Apache-2.0。
 
 Rust 底座提供官方登录、Responses 流、进程、PTY、沙盒、补丁和 MCP 连接能力。TypeScript 插件负责编程对话、模型循环、工具调度、会话和终端交互。运行时不依赖已安装的 Codex 客户端，内置的 `app-server` 接口也由 TypeScript 实现。
 
@@ -155,7 +155,7 @@ trust_level = "trusted"
 
 ### 功能开关
 
-`cordiact features list` 显示 0.180.0 的 255 个配置开关和当前设置，加 `--json` 可查看默认值。这个目录包含已移除的开关、其他平台和依赖托管服务的功能。开关状态只表示配置值，实际可用范围见[移植记录](docs/PORTING.md)。用 `cordiact features enable 名称` 或 `cordiact features disable 名称` 更新用户配置，重新启动后生效。仅本次生效的设置仍使用 `--enable` 和 `--disable`。启用记忆前请查看下方的费用和数据说明。
+`cordiact features list` 显示 0.181.0-alpha.32 的 266 个配置开关和当前设置，加 `--json` 可查看默认值。这个目录包含已移除的开关、其他平台和依赖托管服务的功能。开关状态只表示配置值，实际可用范围见[移植记录](docs/PORTING.md)。用 `cordiact features enable 名称` 或 `cordiact features disable 名称` 更新用户配置，重新启动后生效。仅本次生效的设置仍使用 `--enable` 和 `--disable`。启用记忆前请查看下方的费用和数据说明。
 
 | 开关 | 作用 |
 |---|---|

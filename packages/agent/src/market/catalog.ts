@@ -1,4 +1,4 @@
-// Port of OpenAI Codex rust-v0.180.0 core-plugins/src/{installed_marketplaces,
+// Port of OpenAI Codex rust-v0.181.0-alpha.32 core-plugins/src/{installed_marketplaces,
 // manager,marketplace_add,marketplace_remove,marketplace_upgrade}.rs (Apache-2.0).
 // The installation cache and user config move together. Sources are never
 // removed, even when a user adds a local Git working directory.
@@ -423,6 +423,15 @@ export class Catalog {
         await replaceTree(base, undefined, tmp, commit);
       else await commit();
       return selected;
+    });
+  }
+  async setEnabled(id: string, enabled: boolean) {
+    selection(id);
+    return this.#mutate(join(this.home, "plugins"), async (s) => {
+      if (!s.config.plugins || !Object.hasOwn(s.config.plugins, id))
+        throw Error("plugin is not installed: " + id);
+      await this.#write(s, "plugins", id, { enabled });
+      return { pluginId: id, enabled };
     });
   }
 }

@@ -1,4 +1,4 @@
-// Adapted from Codex rust-v0.180.0 app-server-transport/src/transport/{websocket,daemon}.
+// Adapted from Codex rust-v0.181.0-alpha.32 app-server-transport/src/transport/{websocket,daemon}.
 // Authority for a remote connection comes from the upgrade, never an RPC field.
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -22,6 +22,7 @@ import { websocketOptions } from "../executor.ts";
 import { safe } from "../sanitize.ts";
 import { MAX_FRAME, type Wire } from "./connection.ts";
 import { loopback, localSocket, wire } from "./wire.ts";
+import { WebHost } from "./web-host.ts";
 
 function deny(socket: Duplex, code: number) {
   const message =
@@ -122,6 +123,19 @@ export async function listen(
   if (addr && !loopback(addr.host) && !args.v["ws-auth"])
     throw Error("监听非回环地址需要 --ws-auth");
   const system = new System(binary, args.root, appHome());
+  const web = process.env.CORDIACT_WEB_ROOT
+    ? await WebHost.open(
+        process.env.CORDIACT_WEB_ROOT,
+        process.env.CORDIACT_WEB_TOKEN_FILE ?? join(appHome(), "web-token"),
+        (
+          process.env.CORDIACT_WEB_ORIGINS ??
+          "http://127.0.0.1,http://localhost"
+        )
+          .split(",")
+          .map((value) => value.trim())
+          .filter(Boolean),
+      )
+    : undefined;
   const multiplex = new WebSocketServer({
     noServer: true,
     perMessageDeflate: false,
@@ -130,6 +144,13 @@ export async function listen(
   const jobs = new Set<Promise<void>>();
   const peers = new Set<Duplex>();
   const http = createServer((req, res) => {
+    if (web) {
+      void web.request(req, res).catch(() => {
+        if (!res.headersSent) res.statusCode = 500;
+        res.end();
+      });
+      return;
+    }
     const check = req.url === "/healthz" || req.url === "/readyz";
     res.statusCode =
       req.headers.origin != null
@@ -145,12 +166,19 @@ export async function listen(
     s.on("error", () => s.destroy());
   });
   http.on("upgrade", (req, socket, head) => {
-    if (req.headers.origin != null) return deny(socket, 403);
+    const webSocket = web && req.url?.split("?")[0] === "/ws";
+    if (webSocket) {
+      if (
+        !web.originAllowed(req.headers.origin) ||
+        !web.authorize(req.headers, req.url)
+      )
+        return deny(socket, 403);
+    } else if (req.headers.origin != null) return deny(socket, 403);
     const stopping = req.url?.split("?")[0] === "/daemon/shutdown";
     if (stopping && (!path || !shutdown)) return deny(socket, 403);
     if (signal.aborted || peers.size > 128) return deny(socket, 400);
     void (async () => {
-      if (protectedSocket) {
+      if (protectedSocket && !webSocket) {
         const authorized = await system.call<boolean>(
           "transport/authorize",
           { authorization: req.headers.authorization },
@@ -211,6 +239,12 @@ export async function listen(
         aliasCreated = true;
       }
       const bound = http.address();
+      if (web && bound && typeof bound !== "string") {
+        const host = bound.address === "::" ? "127.0.0.1" : bound.address;
+        const bracketed = host.includes(":") ? `[${host}]` : host;
+        web.allowOrigin(`http://${bracketed}:${bound.port}`);
+        web.allowOrigin(`http://localhost:${bound.port}`);
+      }
       const url =
         typeof bound === "string"
           ? "unix://" + path

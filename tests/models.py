@@ -144,7 +144,7 @@ class Models(unittest.TestCase):
             self.assertEqual(debug_models(a,BIN),expected)
             self.assertEqual(len(calls),2)
             self.assertEqual(calls[0][:2],calls[1][:2])
-            self.assertEqual(calls[1][:2],("/v1/index?route=local&client_version=0.180.0","Bearer fixture-directory-token"))
+            self.assertEqual(calls[1][:2],("/v1/index?route=local&client_version=0.181.0-alpha.32","Bearer fixture-directory-token"))
             cache=a.codex/"models_cache.json"
             self.assertEqual(cache.stat().st_mode & 0o777,0o600)
             self.assertNotIn(a.env["FIXTURE_TOKEN"],cache.read_text())

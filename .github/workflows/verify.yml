@@ -36,6 +36,7 @@ jobs:
       CORDIACT_BWRAP: ${{ github.workspace }}/../reference/bwrap
       RUSTUP_TOOLCHAIN: "1.101.0"
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      NODE_OPTIONS: --max-old-space-size=2048
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -196,7 +197,7 @@ jobs:
           python3 tests/directory.py || failed=1
           exit "$failed"
       - name: Preserve Linux test executables for parity debugging
-        if: failure() && github.ref == 'refs/heads/port/release-0.180.0-parity' && matrix.machine == 'x86_64'
+        if: failure() && github.ref == 'refs/heads/port/release-0.181.0-alpha.32-parity' && matrix.machine == 'x86_64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Test-only-x86_64

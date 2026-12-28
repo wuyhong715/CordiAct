@@ -1,4 +1,4 @@
-//! OpenAI Codex rust-v0.180.0 codex-api/endpoint/models.rs and
+//! OpenAI Codex rust-v0.181.0-alpha.32 codex-api/endpoint/models.rs and
 //! models-manager/src/cache.rs. The caller chooses when to read or refresh.
 //! Only explicitly configured, same-origin catalogs use this transport.
 use super::{Settings, authorize, transport_provider};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io::Read, os::unix::fs::OpenOptionsExt, path::Path, sync::Arc, time::Duration};
 
-const VERSION: &str = "0.180.0";
+const VERSION: &str = "0.181.0-alpha.32";
 const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

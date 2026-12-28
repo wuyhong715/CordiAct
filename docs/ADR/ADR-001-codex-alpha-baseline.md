@@ -4,7 +4,7 @@
 
 ## 背景
 
-CordiAct 需要持续移植官方 Codex，同时保留 Rust 系统底座和 TypeScript Agent 上层。现有实现以 `rust-v0.180.0` 为基线。上游已经发布 `rust-v0.181.0-alpha.32`，其中包含 app-server 恢复、线程元数据、搜索流、MCP 状态和 daemon 生命周期的更新。
+CordiAct 需要持续移植官方 Codex，同时保留 Rust 系统底座和 TypeScript Agent 上层。现有实现以 `rust-v0.181.0-alpha.32` 为基线。上游已经发布 `rust-v0.181.0-alpha.32`，其中包含 app-server 恢复、线程元数据、搜索流、MCP 状态和 daemon 生命周期的更新。
 
 如果只更新版本字符串，参数、提示词、事件顺序和存储格式会出现隐性分叉。需要把上游提交和可验证的资产清单一起锁定，并允许预发布版兼容变化进入迁移窗口。
 

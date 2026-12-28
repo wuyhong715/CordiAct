@@ -1,4 +1,4 @@
-// Adapted from OpenAI Codex rust-v0.180.0 app-server/src/bespoke_event_handling.rs
+// Adapted from OpenAI Codex rust-v0.181.0-alpha.32 app-server/src/bespoke_event_handling.rs
 // and app-server-protocol/src/protocol/v2 (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
 import type { GuardianApprovalReviewAction } from "@codex-v2/GuardianApprovalReviewAction";
@@ -91,6 +91,17 @@ export class ThreadUI implements Interaction {
   }
   get ids() {
     return { threadId: this.id, turnId: this.active?.id };
+  }
+  /** Alpha app-server resume semantics replay every unfinished item so a
+   * reconnecting editor can rebuild its live view without guessing state. */
+  replayPending() {
+    const startedAtMs = Date.now();
+    for (const item of this.#pending.values())
+      this.rpc.notify("item/started", {
+        ...this.ids,
+        item: { ...item, startedAtMs, completedAtMs: null },
+        startedAtMs,
+      });
   }
   describe(include = true) {
     const { history, settings, options } = this.agent.state;

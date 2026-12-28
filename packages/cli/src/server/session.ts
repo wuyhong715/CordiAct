@@ -1,5 +1,5 @@
 // Port of the session-facing subset of app-server/src/codex_message_processor
-// and app-server/src/turn_state.rs from OpenAI Codex rust-v0.180.0 (Apache-2.0).
+// and app-server/src/turn_state.rs from OpenAI Codex rust-v0.181.0-alpha.32 (Apache-2.0).
 import { randomUUIDv7 } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { selection, type Selection } from "./environment.ts";
@@ -128,6 +128,7 @@ function sessionOptions(p: Dict) {
   const effort = optional(inner?.reasoning_effort) ?? optional(p.effort);
   const tier = optional(p.serviceTier);
   const summary = optional(p.summary);
+  const profile = optional(p.profile);
   if (
     summary !== undefined &&
     !["auto", "none", "concise", "detailed"].includes(summary)
@@ -142,6 +143,7 @@ function sessionOptions(p: Dict) {
     throw new RpcError(-32600, "invalid model, effort or service tier");
   return {
     model,
+    profile,
     effort,
     summary,
     tier,
@@ -330,6 +332,7 @@ export class Session {
             ],
           },
           model: optional(p.model) ?? host.args.v.model ?? "",
+          profile: optional(p.profile),
           effort: host.args.v.effort,
           maxSteps: host.args.maxSteps,
           subagents: !isolated && !host.args.v["no-subagents"],
@@ -387,6 +390,7 @@ export class Session {
         ? { isolatedDynamicTools: true }
         : {}),
     };
+    if (resume) this.ui.replayPending();
     return resume
       ? {
           ...payload,

@@ -111,7 +111,7 @@ def main():
         install()
         current = (prefix/"opt/cordiact/current").resolve()
         manifest = json.loads((VOLUMES/"manifest.json").read_text())
-        assert manifest["codex"] == "0.180.0"
+        assert manifest["codex"] == "0.181.0-alpha.32"
         assert all(Path(path).name not in {"codex","codex-code-mode-host","codex-exec-server","codex-app-server"}
                    for path in manifest["files"])
         assert (current/"share/licenses/codex/NOTICE").exists()
@@ -119,7 +119,7 @@ def main():
         # The client must work with no Node, npm, external Codex, or development overrides on PATH.
         api.env.update(PATH=system_path(), NODE_OPTIONS="--require=missing.cjs")
         binary=prefix/"bin/cordiact"
-        assert "0.180.0" in api.run(binary, "--version").stdout
+        assert "0.181.0-alpha.32" in api.run(binary, "--version").stdout
         p=api.run(binary, "exec", "--json", "--ephemeral", "-m", "gpt-6.3-astra", "installed")
         assert "installed" in p.stdout and "turn.completed" in p.stdout
         assert json.loads(api.run(binary,"doctor","--json").stdout)["system"]

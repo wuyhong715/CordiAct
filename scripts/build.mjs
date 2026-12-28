@@ -57,7 +57,11 @@ for (const block of catalog.split(/\n    FeatureSpec \{\n/).slice(1)) {
     announcement: param("announcement"),
   });
 }
-if (features.length !== 255 || identifiers.size !== features.length)
+const expectedFeatureCount = lock.version === "0.181.0-alpha.32" ? 266 : 255;
+if (
+  features.length !== expectedFeatureCount ||
+  identifiers.size !== features.length
+)
   throw Error("upstream feature catalog changed");
 for (const [, key, id] of (await upstream("features/src/legacy.rs")).matchAll(
   /legacy_key: "(\w+)",\s+feature: Feature::(\w+)/g,
