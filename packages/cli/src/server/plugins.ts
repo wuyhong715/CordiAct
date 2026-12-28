@@ -93,14 +93,7 @@ type Listed = Awaited<
   ReturnType<Catalog["list"]>
 >["catalogs"][number]["plugins"][number];
 function summary({ entry, row }: Listed): PluginSummary {
-  const {
-    pluginId,
-    name,
-    installed,
-    enabled,
-    installPolicy,
-    authPolicy,
-  } = row;
+  const { pluginId, name, installed, enabled, installPolicy, authPolicy } = row;
   const local = entry.manifest?.version ?? entry.fallback.version;
   return {
     id: pluginId,
