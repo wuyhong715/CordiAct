@@ -1,6 +1,6 @@
 # Codex 0.181.0-alpha.32 移植记录
 
-基线为 [OpenAI Codex rust-v0.181.0-alpha.32](https://github.com/openai/codex/releases/tag/rust-v0.181.0-alpha.32)，提交 [cc8ab2ea](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3)。版本号、发布日期、发布归档和代表性文件的摘要见 [release.json](../upstream/codex/release.json)。所有上游路径均相对于 `codex-rs/`。
+基线为 [OpenAI Codex rust-v0.181.0-alpha.32](https://github.com/openai/codex/releases/tag/rust-v0.181.0-alpha.32)，提交 [f0f36e63](https://github.com/openai/codex/tree/f0f36e63beb5626729251413a2e4e615e088af39)。版本号、发布日期、发布归档和代表性文件的摘要见 [release.json](../upstream/codex/release.json)。所有上游路径均相对于 `codex-rs/`。
 
 ## 架构治理
 
