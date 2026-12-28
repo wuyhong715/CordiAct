@@ -15,6 +15,24 @@ export interface ToolContext {
   readonly signal: AbortSignal;
   readonly sandbox: Sandbox;
 }
+export interface ToolCall {
+  readonly name: string;
+  readonly input: unknown;
+  readonly callId: string;
+  readonly nested: boolean;
+}
+export interface ToolCallContext extends ToolContext {
+  readonly call: ToolCall;
+}
+export interface ToolCallResult {
+  readonly output: unknown;
+  readonly value?: unknown;
+  readonly failed?: boolean;
+}
+export type ToolMiddleware = (
+  context: ToolCallContext,
+  next: () => Promise<ToolCallResult>,
+) => ToolCallResult | Promise<ToolCallResult>;
 export interface Tool {
   readonly name: string;
   readonly description: string;
@@ -38,6 +56,8 @@ export interface Activation {
     name: string,
     decorator: (provider: unknown) => unknown,
   ): void;
+  /** Wrap every tool execution in registration order. */
+  toolMiddleware(middleware: ToolMiddleware): void;
   dispose(handler: () => void | Promise<void>): void;
 }
 export interface Plugin {

@@ -45,6 +45,14 @@ import { compact, prepare, runTurn } from "./loop/run.ts";
 import { Plugins } from "./plugins.ts";
 export { CapabilityRegistry } from "./capabilities.ts";
 export type { CapabilityMap, CapabilityDecorator } from "./capabilities.ts";
+export { ToolPipeline } from "./tools/pipeline.ts";
+export type {
+  ToolCall,
+  ToolCallContext,
+  ToolCallResult,
+  ToolNext,
+  ToolPipelineMiddleware,
+} from "./tools/pipeline.ts";
 export { EventBus } from "./event-bus.ts";
 export type { EventMap, EventName, EventListener } from "./event-bus.ts";
 export type { AgentEventMap } from "./plugins.ts";
