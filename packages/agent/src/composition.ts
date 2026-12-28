@@ -44,7 +44,7 @@ export interface BundleRef {
 }
 
 export interface ProfileManifest {
-  format: 1;
+  format: 1 | "cordiact.profile/v1";
   name: string;
   codex: string;
   bundles: BundleRef[];
@@ -138,12 +138,13 @@ export function parseProfile(value: unknown): ProfileManifest {
   if (!value || typeof value !== "object")
     throw Error("invalid profile manifest");
   const raw = value as Record<string, unknown>;
-  if (raw.format !== 1) throw Error("unsupported profile format");
+  if (raw.format !== 1 && raw.format !== "cordiact.profile/v1")
+    throw Error("unsupported profile format");
   const bundles = raw.bundles;
   if (!Array.isArray(bundles) || bundles.length > 256)
     throw Error("profile bundles must be an array");
   return {
-    format: 1,
+    format: raw.format as 1 | "cordiact.profile/v1",
     name: identifier(raw.name, "profile name"),
     codex: typeof raw.codex === "string" ? raw.codex : "*",
     bundles: bundles.map((item) => {
