@@ -52,6 +52,12 @@ export {
   type SettingsLayers,
   type SettingsPatch,
 } from "./settings.ts";
+export { PromptSectionAssembler } from "./loop/prompt-sections.ts";
+export type {
+  PromptMessage,
+  PromptRole,
+  PromptSection,
+} from "./loop/prompt-sections.ts";
 import type { Requests } from "./system.ts";
 import {
   userShell,

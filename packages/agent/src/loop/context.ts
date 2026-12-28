@@ -10,6 +10,8 @@ export { skills } from "./skills.ts";
 import { assets, type Model } from "../assets.ts";
 import { permissionText } from "./permission-prompt.ts";
 import type { Content, InputItem, SessionOptions, Settings } from "../types.ts";
+import { PromptSectionAssembler } from "./prompt-sections.ts";
+export { PromptSectionAssembler } from "./prompt-sections.ts";
 
 export const text = (value: string): Content => ({
   type: "input_text",
@@ -232,21 +234,41 @@ export async function initialContext(
   const list =
     c.skills?.include_instructions === false ? [] : await skills(c, dirs);
   const base = baseInstructions(c, options, model);
-  const parts = [];
-  if (c.instructions) parts.push(text(c.instructions));
   const rows = catalog(list, c, model);
-  if (rows) parts.push(text(rows));
   const permissions = permissionText(c, options, model);
-  if (permissions) parts.push(text(permissions));
   const mode = collaboration(c, options, model);
-  if (mode) parts.push(text(mode));
-  return [
-    message("developer", text(base)),
-    message("developer", ...parts),
-    message(
-      "user",
+  const assembler = new PromptSectionAssembler(message);
+  assembler.add({
+    id: "base",
+    role: "developer",
+    mergeKey: "base",
+    order: 10,
+    content: [text(base)],
+  });
+  for (const [id, body] of [
+    ["instructions", c.instructions],
+    ["skills", rows],
+    ["permissions", permissions],
+    ["collaboration", mode],
+  ] as const) {
+    if (body)
+      assembler.add({
+        id,
+        role: "developer",
+        mergeKey: "developer",
+        order: 20,
+        content: [text(body)],
+      });
+  }
+  assembler.add({
+    id: "environment",
+    role: "user",
+    mergeKey: "environment",
+    order: 30,
+    content: [
       ...(docs ? [text(docs)] : []),
       text(environment(c, options.noEnvironment)),
-    ),
-  ];
+    ],
+  });
+  return assembler.assemble();
 }
