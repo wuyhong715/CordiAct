@@ -100,6 +100,7 @@ function summary({ entry, row }: Listed): PluginSummary {
     remotePluginId: null,
     version: null,
     localVersion: typeof local === "string" ? local : null,
+    installedPath: null,
     name,
     shareContext: null,
     source: source(entry.source),
