@@ -1,12 +1,40 @@
 #!/usr/bin/env python3
 """Fetch version-matched test executables and the separate bubblewrap utility."""
 import argparse
+import json
 import platform
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.request import Request, urlopen
 from upstream import LOCK, sha
 
+
+def api_asset_url(asset):
+    endpoint = (
+        "https://api.github.com/repos/"
+        + LOCK["project"]
+        + "/releases/tags/"
+        + LOCK["tag"]
+    )
+    request = Request(
+        endpoint,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "cordiact-reference-fetch",
+        },
+    )
+    with urlopen(request, timeout=30) as response:
+        release = json.load(response)
+    for candidate in release.get("assets", []):
+        if candidate.get("name") == asset:
+            return (
+                "https://api.github.com/repos/"
+                + LOCK["project"]
+                + "/releases/assets/"
+                + str(candidate["id"])
+            )
+    raise SystemExit("Release asset is missing: " + asset)
 
 def fetch(program, directory, machine):
     asset = f"{program}-{machine}-unknown-linux-musl.zst"
@@ -23,11 +51,40 @@ def fetch(program, directory, machine):
             + "?sha256="
             + digest.removeprefix("sha256:")
         )
-        subprocess.run(["curl", "--proto", "=https", "--fail", "--silent", "--show-error",
-                        "--location", "--retry", "4", "--retry-all-errors",
-                        "--max-time", "300", url, "-o", archive], check=True)
+        curl = [
+            "curl",
+            "--proto",
+            "=https",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--retry",
+            "4",
+            "--retry-all-errors",
+            "--max-time",
+            "300",
+        ]
+        subprocess.run([*curl, url, "-o", archive], check=True)
         if "sha256:" + sha(archive) != digest:
-            raise SystemExit("Invalid checksum for " + asset)
+            # Some ARM runners can receive a stale release-assets CDN object.
+            # The REST asset endpoint resolves the canonical object directly.
+            subprocess.run(
+                [
+                    *curl,
+                    "--header",
+                    "Accept: application/octet-stream",
+                    api_asset_url(asset),
+                    "-o",
+                    archive,
+                ],
+                check=True,
+            )
+        actual = "sha256:" + sha(archive)
+        if actual != digest:
+            raise SystemExit(
+                f"Invalid checksum for {asset}: expected {digest}, got {actual}"
+            )
         out = Path(tmp) / program
         subprocess.run(["zstd", "-q", "-d", archive, "-o", out], check=True)
         out.chmod(0o755)
