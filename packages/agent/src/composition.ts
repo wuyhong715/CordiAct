@@ -353,6 +353,9 @@ export class RuntimeComposition {
           const path = resolve(bundle.root, entry);
           if (!path.startsWith(bundle.root + "/"))
             throw Error("bundle entry escapes its root");
+          const entryStat = await lstat(path);
+          if (!entryStat.isFile() || entryStat.isSymbolicLink())
+            throw Error("bundle entry must be a regular file");
           await target.load(path);
         }
       }
