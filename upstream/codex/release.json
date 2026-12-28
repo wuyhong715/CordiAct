@@ -72,13 +72,13 @@
     "collaboration-mode-templates/templates/plan.md": "d6d46c2d460a9d91ada2167605a8dfc56efde6b2ab61e101444c736c6fd6960a"
   },
   "oracles": {
-    "codex-aarch64-unknown-linux-musl.zst": "sha256:86a0ec0e3dbf19e3e8c202006d9d373f901bea4b4448725e0bdbb0f617fb9f76",
-    "codex-x86_64-unknown-linux-musl.zst": "sha256:f23628aea0d7a2f5c42e74dcd844cb3694fc950871a4eefcae456fb91889892d",
-    "bwrap-aarch64-unknown-linux-musl.zst": "sha256:0d1b2143575a45b4b48d67bbd0619bb4dccf2c20c3250d3f72d7b552f4ffd75d",
-    "bwrap-x86_64-unknown-linux-musl.zst": "sha256:6f122933bd4cb7113d11aec2db1b8ba2977ff11b961b26fec65950057aafe28c",
-    "codex-code-mode-host-aarch64-unknown-linux-musl.zst": "sha256:61a8ff5b6fcd450c02ed18e01eb3e166038893dab7ca0d61cc16f1835aa444cb",
-    "codex-code-mode-host-x86_64-unknown-linux-musl.zst": "sha256:a80f727ee1738e0814640e747b6d3c10b9becd88d9db1e1c5be27c86ff37982b",
-    "codex-exec-server-aarch64-unknown-linux-musl.zst": "sha256:f6c319c450120c3af399b4b6b7408c2c8535c88864f4a7c6f648a88987662265",
-    "codex-exec-server-x86_64-unknown-linux-musl.zst": "sha256:c65d68c4e9de36535b54eaf4ba19752aaa554c39351015b24e0b19d23c414148"
+    "codex-aarch64-unknown-linux-musl.zst": "sha256:c7c138fe2493327187fa7ce3ed5bb45a4c81be737f68ee8e664f106ead71e113",
+    "codex-x86_64-unknown-linux-musl.zst": "sha256:d4ddd81eec5665a908041873e21b1a433d4a917b40e946f3eec8c5df837d2596",
+    "bwrap-aarch64-unknown-linux-musl.zst": "sha256:0d1b2143575a45b4b48d67bbd0619bb4dccf2c20c3250d3f72d7b552f4ffd75",
+    "bwrap-x86_64-unknown-linux-musl.zst": "sha256:f24f6f62b40bcf4ac0f40ec41d826bea036241923878637d26d6bae17cc59752",
+    "codex-code-mode-host-aarch64-unknown-linux-musl.zst": "sha256:f5a0584ec4245b7b668cd14777763c3e8aad040dc9618545a02792e98cb27782",
+    "codex-code-mode-host-x86_64-unknown-linux-musl.zst": "sha256:b8c7f8e127f27ddc53f7f8f2f8fec8e9e3a5969f57294b6b1e89e566009b7d6e",
+    "codex-exec-server-aarch64-unknown-linux-musl.zst": "sha256:7436b73ce7c2f1f9e179bf152fb10196b15b54fc4e444b41a640b2dd497c31d2",
+    "codex-exec-server-x86_64-unknown-linux-musl.zst": "sha256:0b46188cef9d3221b0528c9115ca0e49336e1f1766d66fcb5cacca5f39669e80"
   }
 }
